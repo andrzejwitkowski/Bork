@@ -3,11 +3,14 @@
 
 Run in a clean worktree, as one guarded job: `scripts/guarded.sh python3 docs/mir/data/565/mutate.py [number..]`.
 A mutant listed with a reason is equivalent: it changes no verdict, and the reason says why.
-Every command is first run without a mutation: one that is red on its own can catch nothing. A command that does not end
-(a mutant can loop the planner) is killed with everything it started and reported as TIMEOUT, not as caught.
+A mutant is `caught` only when the test named for it ran and failed. A build that fails, a run that reaches no result, no
+test run at all, another test failing, a refusal or a timeout are each reported as what they are and fail the script.
+Every command is first run without a mutation: one whose named test does not pass on its own can catch nothing. A command
+that does not end (a mutant can loop the planner) is killed with everything it started. `test_mutate.py` tests these rules.
 The source file is restored after every mutation."""
 import os
 import pathlib
+import re
 import signal
 import subprocess
 import sys
@@ -20,15 +23,15 @@ CARGO = ["cargo", "test", "--features", "codegen"]
 
 
 def matrix():
-    return CARGO + ["--test", "closure_writes", "the_plan"], {}
+    return CARGO + ["--test", "closure_writes", "the_plan"], {}, "the_plan_places_each_object_of_the_matrix_as_it_says"
 
 
 def runs(*names):
-    return CARGO + ["--test", "closure_writes", "every_fixture"], {"CLOSURE_WRITES": ",".join(names)}
+    return CARGO + ["--test", "closure_writes", "every_fixture"], {"CLOSURE_WRITES": ",".join(names)}, "every_fixture_runs_clean_in_all_modes"
 
 
 def unit(name):
-    return CARGO + ["--lib", name], {}
+    return CARGO + ["--lib", name], {}, name
 
 
 MUTATIONS = [
@@ -85,6 +88,14 @@ MUTATIONS = [
      "                Fact::FieldCaps(..) => {}", matrix()),
     ("the index is built in the first round only", PLAN,
      "        st.index = Index::of(st);", "        if sites.is_empty() {\n            st.index = Index::of(st);\n        }", matrix()),
+    ("a store through OUTSIDE promotes nothing", PLAN,
+     "            if unnamed {\n                st.hold(OUTSIDE, Held::Caps(i, c));\n            }\n", "", unit("a_closure_stored_through_an_owner_nobody_can_name")),
+    ("a named owner beside OUTSIDE loses the fact", PLAN,
+     "            if !owners.is_empty() && complete {\n                for &o in", "            if proves(&owners) && complete {\n                for &o in", unit("a_known_owner_beside_outside")),
+    ("a read beside OUTSIDE drops what the named owners hold", PLAN,
+     "        if owners.is_empty() || !complete {\n            return cur", "        if !proves(&owners) || !complete {\n            return cur", unit("a_closure_read_through_a_known_owner")),
+    ("a result holding something from OUTSIDE is Fresh", PLAN,
+     "        if !outside && !(seeds", "        if !(seeds", unit("not_fresh")),
     ("nothing is open", PLAN, "        st.open.insert((id, l));", "        let _ = l;", runs("owner_from_payload", "mixed_known_unknown", "id_call")),
 ]
 
@@ -103,13 +114,35 @@ def run_limited(cmd, env):
         raise
 
 
+def verdict(code, log, expected):
+    """What one run says. `code` is None on a timeout; `expected` names the test that has to decide."""
+    if code is None:
+        return "TIMEOUT"
+    if "guarded: BLOCKED" in log:
+        return "BLOCKED"
+    if "could not compile" in log:
+        return "DID NOT COMPILE"
+    results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed", log, re.M)
+    if not results:
+        return "NO RESULT"
+    if sum(int(p) + int(f) for p, f in results) == 0:
+        return "NOT RUN"
+    outcomes = {o for name, o in re.findall(r"^test (\S+)(?: - should panic)? \.\.\. (ok|FAILED)$", log, re.M) if expected in name}
+    if "FAILED" in outcomes:
+        return "caught" if code != 0 else "INCONSISTENT"
+    if outcomes == {"ok"}:
+        # The named test passed: whatever else went wrong is not this rule's test.
+        return "SURVIVED" if code == 0 else "OTHER FAILURE"
+    return "NOT RUN"
+
+
 def main():
     # So that a stopped run restores the file it mutated.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     only = sys.argv[1:]
     out = []
     baseline = {}
-    for i, (name, path, old, new, (cmd, env), *equivalent) in enumerate(MUTATIONS):
+    for i, (name, path, old, new, (cmd, env, expected), *equivalent) in enumerate(MUTATIONS):
         if only and str(i) not in only:
             continue
         source = pathlib.Path(path)
@@ -118,11 +151,10 @@ def main():
             out.append(f"{i}\tBAD PATTERN ({text.count(old)})\t{name}")
             print(out[-1], flush=True)
             continue
-        key = (tuple(cmd), tuple(env.items()))
+        key = (tuple(cmd), tuple(env.items()), expected)
         if key not in baseline:
             code, log = run_limited(cmd, env)
-            # A filter that matches no test passes too, and proves nothing either.
-            baseline[key] = code == 0 and "test result: ok. 0 passed" not in log
+            baseline[key] = verdict(code, log, expected) == "SURVIVED"
         if not baseline[key]:
             out.append(f"{i}\tBASELINE RED\t{name}\t{' '.join(cmd[4:])}")
             print(out[-1], flush=True)
@@ -132,20 +164,21 @@ def main():
             code, log = run_limited(cmd, env)
         finally:
             source.write_text(text)
-        if code is None:
-            verdict = "TIMEOUT"
-        elif code == 0:
-            verdict = "equivalent" if equivalent else "SURVIVED"
-        elif "could not compile" in log:
-            verdict = "DID NOT COMPILE"
-        else:
-            verdict = "caught"
-        out.append(f"{i}\t{verdict}\t{name}\t{' '.join(cmd[4:])} {env.get('CLOSURE_WRITES', '')}".rstrip())
+        said = verdict(code, log, expected)
+        if said == "SURVIVED" and equivalent:
+            said = "equivalent"
+        out.append(f"{i}\t{said}\t{name}\t{' '.join(cmd[4:])} {env.get('CLOSURE_WRITES', '')}".rstrip())
         if equivalent:
             out[-1] += f"\n\t{equivalent[0]}"
         print(out[-1], flush=True)
-    counts = {v: sum(o.split("\t")[1] == v for o in out) for v in ("caught", "equivalent", "SURVIVED", "DID NOT COMPILE", "BASELINE RED", "TIMEOUT")}
+    counts = {}
+    for line in out:
+        said = line.split("\t")[1]
+        counts[said] = counts.get(said, 0) + 1
     print(f"{len(out)} mutations: {counts}")
+    if not out or set(counts) - {"caught", "equivalent"}:
+        sys.exit(1)
 
 
-main()
+if __name__ == "__main__":
+    main()

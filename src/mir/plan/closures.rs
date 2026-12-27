@@ -205,7 +205,7 @@ impl Index {
 
 impl State {
     /// Everything `seeds` reach: objects, references, and what closures in fields captured.
-    fn reach_all(&self, seeds: &Origins) -> Origins {
+    pub(super) fn reach_all(&self, seeds: &Origins) -> Origins {
         let mut out = Origins::new();
         let mut work: Vec<NodeId> = seeds.iter().copied().collect();
         while let Some(n) = work.pop() {
@@ -607,6 +607,113 @@ mod tests {
         let (bodies, tcx) = lower("class P { n: i32 }\nclass RA { x: ArenaRef<P> }\nfun mk(): RA { return RA(P(1)) }\nfun main(): i32 {\n    val a = mk()\n    return if val v = a.x { v.n } else { 0 }\n}\n");
         let (st, _) = settle(&bodies, &tcx);
         assert!(st.obj.class_of().iter().any(|(n, c)| c == "P" && st.program.contains(n)), "what the returned object holds outlives `mk`");
+    }
+
+    /// A closure stored into (or read out of) `h.f` when the owners of `h` are the ones given: what `analyse_caps` then knows.
+    struct FieldStore {
+        st: State,
+        n: NodeId,
+        h: Option<NodeId>,
+    }
+
+    fn field_store(known: bool, outside: bool, read: bool) -> FieldStore {
+        let body = if read {
+            "    val g = h.f\n    return run(g)\n"
+        } else {
+            "    h.f = move (n) { -> if val x = n { x.id } else { 0 } }\n    return 0\n"
+        };
+        let src = format!("class N {{ id: i32 }}\nclass H {{ f: () -> i32 }}\nfun run(f: () -> i32): i32 {{ return f() }}\nfun main(): i32 {{\n    var h = H({{ -> 1 }})\n    val n: ArenaRef<N> = N(7)\n{body}}}\n");
+        let (mut bodies, tcx) = lower(&src);
+        let id = bodies.iter().position(|b| b.name == "main").unwrap();
+        let node = |class: &str, b: &Body| {
+            b.blocks.iter().flat_map(|k| &k.stmts).find_map(|s| match &s.kind {
+                StmtKind::Alloc { kind: AllocKind::Object { class: c }, .. } if c == class => s.node,
+                _ => None,
+            })
+        };
+        let (n, h) = (node("N", &bodies[id]).unwrap(), node("H", &bodies[id]));
+        if !known {
+            for block in &mut bodies[id].blocks {
+                block.stmts.retain(|s| !matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::Object { class }, .. } if class == "H"));
+            }
+        }
+        let mut st = State::default();
+        crate::mir::plan::seed_params(&bodies, &tcx, &mut st);
+        let local = |name: &str| Local(bodies[id].locals.iter().position(|d| d.name.as_deref() == Some(name)).unwrap() as u32);
+        if outside {
+            st.caps.rebound.insert((id, local("h")));
+            st.org.entry((id, local("h"))).or_default().insert(OUTSIDE);
+        }
+        if read {
+            // Stored by somebody else; only the read is looked at here.
+            st.hold(h.unwrap(), Held::Caps(0, &Origins::from([n])));
+        }
+        let mut sites = HashMap::new();
+        crate::mir::plan::analyse(&bodies[id], id, &tcx, &mut st, &mut sites, &Facts::new());
+        assert!(st.obj.fcaps().keys().all(|(o, _)| *o != OUTSIDE), "OUTSIDE owns no fact");
+        FieldStore { st, n, h: h.filter(|_| known) }
+    }
+
+    impl FieldStore {
+        fn known_owner_holds(&self) -> bool {
+            self.st.obj.fcaps().get(&(self.h.unwrap(), 0)).is_some_and(|t| t.contains(&self.n))
+        }
+    }
+
+    #[test]
+    fn a_closure_stored_through_an_owner_nobody_can_name_outlives_everything() {
+        let only = field_store(false, true, false);
+        assert!(only.st.program.contains(&only.n), "OUTSIDE alone promotes what is stored");
+        assert!(only.st.obj.bad_all().contains(&0), "and the field is unresolved in every object");
+    }
+
+    #[test]
+    fn a_known_owner_beside_outside_keeps_its_facts() {
+        let mixed = field_store(true, true, false);
+        assert!(mixed.known_owner_holds(), "the owner that is named still holds what the closure captured");
+        assert!(mixed.st.program.contains(&mixed.n));
+    }
+
+    /// An empty set of owners is not `OUTSIDE`: the store taints no field. (`n` itself is still promoted here by the older
+    /// `confine_as` rule on the closure's environment, #585.)
+    #[test]
+    fn an_owner_not_known_yet_is_not_outside() {
+        let empty = field_store(false, false, false);
+        assert!(!empty.st.obj.bad_all().contains(&0) && empty.st.obj.fcaps().is_empty(), "{:?}", empty.st.obj.fcaps());
+    }
+
+    #[test]
+    fn a_closure_read_through_a_known_owner_beside_outside_keeps_what_it_captured() {
+        for outside in [false, true] {
+            let read = field_store(true, outside, true);
+            assert!(read.st.program.contains(&read.n), "outside {outside}: what the closure passed to `run` captured escapes");
+        }
+    }
+
+    /// `Fresh` says the result holds only what the callee built: a field a closure filled from outside says otherwise.
+    #[test]
+    fn a_result_that_holds_something_from_outside_is_not_fresh() {
+        let src = "class N { id: i32 }\nclass H { link: ArenaRef<N> }\nfun mk(n: i32): H {\n    var h = H(None)\n    val g: FnMut(ArenaRef<N>) -> unit = { q -> h.link = q }\n    g(N(n))\n    return h\n}\nfun main(): i32 {\n    val a = mk(7)\n    return if val x = a.link { x.id } else { 0 }\n}\n";
+        let (bodies, tcx) = lower(src);
+        let plan = derive_memory_plan(&bodies, &tcx);
+        assert_eq!(plan.result_origins.get("mk"), None, "{:?}", plan.result_origins);
+    }
+
+    #[test]
+    fn a_result_whose_field_closure_captured_something_from_outside_is_not_fresh() {
+        let src = "class H { f: () -> i32 }\nfun mk(): H { return H({ -> 1 }) }\nfun main(): i32 {\n    val a = mk()\n    return a.f()\n}\n";
+        let (bodies, tcx) = lower(src);
+        let fresh = |outside: bool| {
+            let (mut st, sites) = settle(&bodies, &tcx);
+            if outside {
+                let h = *sites.iter().find(|(_, a)| a.class_name == "H").unwrap().0;
+                st.hold(h, Held::Caps(0, &Origins::from([OUTSIDE])));
+                st.index = Index::of(&st);
+            }
+            crate::mir::plan::plan_of(&bodies, &tcx, st, sites).result_origins.contains_key("mk")
+        };
+        assert!(fresh(false), "the control: `mk` builds all it returns");
+        assert!(!fresh(true));
     }
 
     /// The closure body of `block` with its store into the captured `w` replaced by `edit`: the planner must still see `n` written.

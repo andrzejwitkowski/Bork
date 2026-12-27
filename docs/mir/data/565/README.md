@@ -55,6 +55,9 @@ the callee's own (the depth cap of `clone_node`), whose return carries what the 
 ## Cost
 
 `cost.txt` (planner only, release, 7 rounds, one core). Gate: at most 5 % over the base.
+The maintainer accepted the costs over it on 2026-12-27 (`read`, `write`, `nest`, as the numbers below say them); they are
+not to be optimised before the refactoring, and are followed in #586. The whole `bork build` moves by at most 1.9 % on
+the same programs (`compile.txt`).
 
 - `corpus`, `plain`, `chain`: held, +0.9 to +4.9 %.
 - `read` (closures that only read): **over**, +19.5 to +22 %. On 1600 functions (+7.9 ms): the static capture analysis

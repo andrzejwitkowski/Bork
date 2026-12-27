@@ -558,7 +558,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         };
         let Proj::Field(i) = p.proj[k] else { unreachable!() };
         let (owners, complete) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj[..k]);
-        if !proves(&owners) || !complete {
+        if owners.is_empty() || !complete {
             return cur.get(&p.local).cloned().unwrap_or_default();
         }
         if is_obj_place {
@@ -570,7 +570,10 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             }
             return owners_caps(cur, st, p.local, next);
         }
-        owners.into_iter().filter_map(|o| st.obj.fcaps().get(&(o, i))).flatten().copied().collect()
+        // Beside an owner nobody can name, what the named ones hold is still read, and so is what this local was given.
+        let mut out = if owners.contains(&OUTSIDE) { cur.get(&p.local).cloned().unwrap_or_default() } else { Origins::new() };
+        out.extend(owners.into_iter().filter_map(|o| st.obj.fcaps().get(&(o, i))).flatten().copied());
+        out
     };
     let store_caps = |cur: &mut HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &mut State, dst: &Place, c: &Origins| {
         if dst.is_bare() || class_handle_slot(body, tcx, dst).is_some() {
@@ -587,11 +590,18 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         if let Some(k) = dst.proj.iter().rposition(|pr| matches!(pr, Proj::Field(_))) {
             let Proj::Field(i) = dst.proj[k] else { unreachable!() };
             let (owners, complete) = st.walk_nested(org_of(cur_org, st, dst.local), &dst.proj[..k]);
-            if proves(&owners) && complete {
-                for o in owners {
+            // Through an owner nobody can name, what is stored lives for the whole program; the named owners hold it as before.
+            let unnamed = owners.contains(&OUTSIDE);
+            if unnamed {
+                st.hold(OUTSIDE, Held::Caps(i, c));
+            }
+            if !owners.is_empty() && complete {
+                for &o in owners.iter().filter(|o| **o != OUTSIDE) {
                     st.hold(o, Held::Caps(i, c));
                 }
-                return;
+                if !unnamed {
+                    return;
+                }
             }
         }
         for l in holders_of(body, dst.local) {
@@ -1906,7 +1916,9 @@ fn plan_of(bodies: &[Body], tcx: &TyCtx, st: State, sites: HashMap<NodeId, Arena
             continue;
         }
         let seeds = st.org.get(&(id, body.ret)).cloned().unwrap_or_default();
-        if !(seeds.iter().chain(st.reach(&seeds).iter()).any(|n| st.virt.contains_key(n))) {
+        // Nor something nobody can name, also not in a closure one of its fields holds.
+        let outside = seeds.contains(&OUTSIDE) || st.reach_all(&seeds).contains(&OUTSIDE);
+        if !outside && !(seeds.iter().chain(st.reach(&seeds).iter()).any(|n| st.virt.contains_key(n))) {
             result_origins.insert(body.name.clone(), RetOrigin::Fresh);
         }
     }
