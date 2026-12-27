@@ -1,0 +1,299 @@
+diff --git a/src/mir/lease/model.rs b/src/mir/lease/model.rs
+index a1ee026..b6eb586 100644
+--- a/src/mir/lease/model.rs
++++ b/src/mir/lease/model.rs
+@@ -1,48 +1,265 @@
+-//! #569: where the facts of a variable live whose address a closure has. This one is the compiler as it is: such a variable gets no facts of its own, and
+-//! nothing of `addressed.rs` runs. `r3.patch` and `k.patch` replace this file and touch no other.
++//! #569, K: one cell for each variable a closure may write, outside of the states. It is opened where the address is exposed and never closed (RFC 0009 §5.1,
++//! variant B). While a cell is open the state has only a copy of it, with the version it was taken at: a block starts with an up-to-date one.
+ 
++use std::cell::{Cell, RefCell};
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+-use super::addressed::{Facts, Value};
+-use super::{join, Ctx, Local, S};
++use super::addressed::{Facts, Held, Value};
++use super::e0::{planted, solver_skips, tally, Broken};
++use super::{join, unknown, unproven, Ctx, Local, Tg, S};
+ 
+-pub(super) const ACTIVE: bool = false;
++pub(super) const ACTIVE: bool = true;
+ 
+-/// The part of the state of a block.
++/// The variables whose cell is open here: a closure that may write them was made on some path.
+ #[derive(Clone, PartialEq, Eq, Default)]
+-pub(super) struct Flow;
++pub(super) struct Flow {
++    /// With the version of the cell the state has a copy of (0: none).
++    open: BTreeMap<Local, u32>,
++}
+ 
+-/// What is kept for the whole body, outside of the states.
+ #[derive(Default)]
+-pub(super) struct Shared;
++pub(super) struct Shared {
++    cells: RefCell<BTreeMap<Local, (Facts, u32)>>,
++    /// The blocks that took a copy.
++    readers: RefCell<BTreeMap<Local, BTreeSet<usize>>>,
++    /// The ones that took it before the cell grew.
++    again: RefCell<BTreeSet<usize>>,
++    /// The cells whose copy in the state at hand is not up to date.
++    stale: RefCell<BTreeSet<Local>>,
++    /// The blocks that are written down as readers, with the number of cells that were open. That only grows.
++    seen: RefCell<BTreeSet<(usize, usize)>>,
++    frozen: Cell<bool>,
++    broken: RefCell<BTreeSet<String>>,
++}
+ 
+ impl Flow {
+-    pub(super) fn join(_: &Flow, _: &Flow) -> Flow {
+-        Flow
++    pub(super) fn join(a: &Flow, b: &Flow) -> Flow {
++        // Two copies of one version are the same. Otherwise `model_join` takes a new one.
++        let mut open = a.open.clone();
++        for (l, v) in &b.open {
++            open.entry(*l).and_modify(|w| *w = if w == v { *v } else { 0 }).or_insert(0);
++        }
++        Flow { open }
+     }
+ }
+ 
+ impl Ctx<'_> {
+-    pub(super) fn model_open(&self, _: &S, _: Local) -> bool { false }
+-    pub(super) fn model_entry(&self, _: &mut S, _: Local) {}
+-    pub(super) fn model_enter(&self, _: usize, _: &mut S) {}
+-    pub(super) fn model_leave(&self, _: &mut S) {}
+-    pub(super) fn model_created(&self, _: &mut S) {}
+-    pub(super) fn model_expose(&self, _: &mut S, _: Local) {}
+-    pub(super) fn model_written(&self, _: &mut S, _: Local, _: Vec<Value>) {}
+-    pub(super) fn model_defined(&self, _: &mut S, _: Local, _: Facts, _: Facts) {}
+-    pub(super) fn model_propagate(&self, _: &mut S, _: Vec<Local>) {}
+-    pub(super) fn model_object(&self, _: &mut S, _: Local, _: bool) {}
+-    pub(super) fn model_settle(&self, _: &mut S) {}
+-    pub(super) fn model_join(&self, old: &S, new: &S) -> S { join(old, new) }
+-    /// The blocks to analyse again because something they read outside of their own state has grown.
+-    pub(super) fn model_requeue(&self) -> BTreeSet<usize> { BTreeSet::new() }
+-    /// From here on nothing grows: what would is a finding of the replay.
+-    pub(super) fn model_freeze(&self) {}
+-    pub(super) fn model_broken(&self) -> Vec<String> { Vec::new() }
++    pub(super) fn model_open(&self, st: &S, l: Local) -> bool {
++        st.addr.open.contains_key(&l)
++    }
++
++    pub(super) fn model_entry(&self, st: &mut S, l: Local) {
++        if self.addressed.is_written(l) {
++            self.model_expose(st, l);
++        }
++    }
++
++    pub(super) fn model_enter(&self, bi: usize, st: &mut S) {
++        if st.addr.open.is_empty() {
++            return;
++        }
++        self.read_by(bi, st);
++        let cells = self.model.cells.borrow();
++        let stale = st.addr.open.iter().filter(|(l, v)| cells.get(l).is_some_and(|c| c.1 != **v)).map(|(l, _)| *l).collect();
++        drop(cells);
++        self.model.stale.replace(stale);
++        self.copy_cells(st);
++    }
++
++    /// Every block in which a cell is open reads it: its facts are part of what the block starts with.
++    fn read_by(&self, bi: usize, st: &S) {
++        let frozen = self.model.frozen.get();
++        if !frozen && !self.model.seen.borrow_mut().insert((bi, st.addr.open.len())) {
++            return;
++        }
++        for l in st.addr.open.keys().filter(|l| self.model.cells.borrow().contains_key(l)) {
++            let known = self.model.readers.borrow().get(l).is_some_and(|r| r.contains(&bi));
++            if frozen && !known {
++                self.model.broken.borrow_mut().insert(format!("reader\t_{}\tbb{bi} reads the cell and is not written down", l.0));
++            }
++            if !frozen && !planted(Broken::Reader) {
++                self.model.readers.borrow_mut().entry(*l).or_default().insert(bi);
++            }
++        }
++    }
++
++    /// The copies are no part of what a state says: they are taken out where two states are compared.
++    pub(super) fn model_leave(&self, st: &mut S) {
++        st.addr.open.values_mut().for_each(|v| *v = 0);
++        for l in st.addr.open.keys() {
++            if self.has_cell(*l) {
++                st.refs.remove(l);
++                st.ref_old.remove(l);
++                st.carrier.remove(l);
++                if self.addressed.holds(*l, Held::Ref) {
++                    st.pv.remove(l);
++                }
++                st.caps.remove(l);
++                st.caps_opaque.remove(l);
++            }
++        }
++    }
++
++    fn has_cell(&self, l: Local) -> bool {
++        self.addressed.var(l).is_some_and(|v| matches!(v.held, Held::Ref | Held::Callable))
++    }
++
++    /// An arena is made. If that can happen twice, the cells may name the one before: the marks this put on the copies belong into the cells. Where it cannot, a
++    /// cell that names the arena already only knows what comes later, and the copies are taken anew.
++    pub(super) fn model_created(&self, st: &mut S) {
++        let again = self.addressed.in_loop(self.addressed.block.get() as usize);
++        for l in st.addr.open.keys().copied().filter(|l| st.ref_old.contains_key(l)).collect::<Vec<_>>() {
++            if again {
++                self.raise(st, l, self.addr_facts(st, l));
++            }
++            self.model.stale.borrow_mut().insert(l);
++        }
++        self.copy_cells(st);
++    }
++
++    /// The address of `l` is given away: from here on its value is one of the cell, the one it has now included.
++    pub(super) fn model_expose(&self, st: &mut S, l: Local) {
++        if st.addr.open.insert(l, 0).is_none() {
++            self.model.stale.borrow_mut().insert(l);
++            self.raise(st, l, self.addr_facts(st, l));
++        }
++    }
++
++    pub(super) fn model_written(&self, st: &mut S, l: Local, values: Vec<Value>) {
++        for v in values {
++            self.closure_raise(st, l, v);
++        }
++        // Read from here on, with what this very closure writes: not a reader that has to be told.
++        self.read_by(self.addressed.block.get() as usize, st);
++        self.copy_cells(st);
++    }
++
++    /// A closure may write this value: it is checked, and a part of the contract if the variable is one of the caller.
++    fn closure_raise(&self, st: &S, l: Local, (tg, old): Value) {
++        self.closure_writes(l, &tg);
++        self.raise(st, l, Facts { tg: Some(tg), old, carrier: Some(Tg::new()), pairs: None });
++    }
++
++    fn closure_writes(&self, l: Local, tg: &Tg) {
++        self.addr_check(l, tg);
++        if self.is_param(l) {
++            self.note_write(l, tg);
++        }
++    }
++
++    /// The cell of `l` holds these facts as well, and every cell a closure copies it to.
++    fn raise(&self, st: &S, l: Local, more: Facts) {
++        let mut work = vec![(l, more)];
++        while let Some((l, more)) = work.pop() {
++            let Some(tg) = more.tg.filter(|_| self.has_cell(l)) else { continue };
++            let (was, version) = self.model.cells.borrow().get(&l).cloned().unwrap_or_default();
++            let mut carrier = was.carrier.clone().unwrap_or_default();
++            for o in more.carrier.unwrap_or_else(unknown) {
++                self.add_target(l, &mut carrier, o);
++            }
++            let carried = carrier != was.carrier.clone().unwrap_or_default();
++            let before = Facts { carrier: Some(carrier), pairs: None, ..was.clone() };
++            let first = was.tg.is_none().then(|| Facts { tg: Some(Tg::new()), ..before.clone() });
++            let Some(now) = self.grown(st, l, before.clone(), &(tg, more.old)).or(first).or(carried.then_some(before)) else { continue };
++            if self.model.frozen.get() {
++                self.model.broken.borrow_mut().insert(format!("raise\t_{}\tmore than its cell holds, in bb{}", l.0, self.addressed.block.get()));
++                continue;
++            }
++            tally(|c| c.grows += 1);
++            let value = (now.tg.clone().unwrap_or_default(), now.old.clone());
++            self.model.cells.borrow_mut().insert(l, (now, version + 1));
++            self.model.again.borrow_mut().extend(self.model.readers.borrow().get(&l).into_iter().flatten());
++            self.model.stale.borrow_mut().insert(l);
++            for to in self.addressed.to(l) {
++                tally(|c| c.edges += 1);
++                self.closure_writes(*to, &value.0);
++                work.push((*to, Facts { tg: Some(value.0.clone()), old: value.1.clone(), carrier: Some(Tg::new()), pairs: None }));
++            }
++        }
++    }
++
++    /// The state gets what the open cells hold, and nothing that would prove more: whose arena protects the target, and which object it is, is not known of a
++    /// value somebody else may have written.
++    fn copy_cells(&self, st: &mut S) {
++        for l in self.model.stale.take() {
++            let Some((f, version)) = self.model.cells.borrow().get(&l).cloned().filter(|_| st.addr.open.contains_key(&l)) else { continue };
++            st.addr.open.insert(l, version);
++            let pairs = planted(Broken::Protection).then(|| self.target_pairs_of(st, None, f.tg.as_ref())).flatten();
++            self.set_addr_facts(st, l, Facts { pairs, ..f });
++        }
++    }
++
++    pub(super) fn model_defined(&self, st: &mut S, l: Local, _: Facts, now: Facts) {
++        self.model.stale.borrow_mut().insert(l);
++        self.raise(st, l, Facts { tg: now.tg.or_else(|| Some(unknown())), ..now });
++        self.copy_cells(st);
++    }
++
++    /// Variables of this body's own: what it assigns to them goes into the cells a closure copies them to.
++    pub(super) fn model_propagate(&self, st: &mut S, work: Vec<Local>) {
++        for a in work {
++            let f = self.addr_facts(st, a);
++            let Some(tg) = f.tg else { continue };
++            for to in self.addressed.to(a).iter().filter(|to| st.addr.open.contains_key(to)) {
++                tally(|c| c.edges += 1);
++                self.closure_raise(st, *to, (tg.clone(), f.old.clone()));
++            }
++        }
++        self.copy_cells(st);
++    }
++
++    /// HomeProof (RFC 0009 §5.3). `kept`: whoever writes the object now is proven to keep it in the arena it was in. The closure proves that by its contract, the
++    /// creator at its assignment. Without that nothing is known of where it lies.
++    pub(super) fn model_object(&self, st: &mut S, l: Local, kept: bool) {
++        if kept || !st.addr.open.contains_key(&l) {
++            return;
++        }
++        st.f.remove(&l);
++        st.placed.remove(&l);
++        st.fv.remove(&l);
++        st.oid.remove(&l);
++        st.pv.insert(l, BTreeSet::from([unproven()]));
++    }
++
++    pub(super) fn model_settle(&self, st: &mut S) {
++        for &(a, v) in self.addr_edges() {
++            let from = self.model.cells.borrow().get(&a).map(|c| c.0.clone()).filter(|_| st.addr.open.contains_key(&v));
++            if let Some(f) = from {
++                self.closure_raise(st, v, (f.tg.unwrap_or_default(), f.old));
++            }
++        }
++    }
++
++    /// Where only one side has the address given away, the other one brings in the value it had: a value of the cell from here on.
++    pub(super) fn model_join(&self, old: &S, new: &S) -> S {
++        for (one, other) in [(old, new), (new, old)] {
++            for l in other.addr.open.keys().filter(|l| !one.addr.open.contains_key(l)) {
++                if !solver_skips(Broken::Seed) {
++                    self.raise(one, *l, self.addr_facts(one, *l));
++                }
++            }
++        }
++        let mut st = join(old, new);
++        self.join_private(old, new, &mut st, |l| !old.addr.open.contains_key(&l) && !new.addr.open.contains_key(&l));
++        self.model.stale.replace(st.addr.open.iter().filter(|(_, v)| **v == 0).map(|(l, _)| *l).collect());
++        self.copy_cells(&mut st);
++        st
++    }
++
++    pub(super) fn model_requeue(&self) -> BTreeSet<usize> {
++        self.model.again.take()
++    }
++
++    pub(super) fn model_freeze(&self) {
++        self.model.frozen.set(true);
++    }
++
++    pub(super) fn model_broken(&self) -> Vec<String> {
++        self.model.broken.take().into_iter().collect()
++    }
+ 
+     /// The facts that live outside of the states, for the comparison of the orders.
+     pub(super) fn model_cells(&self) -> BTreeMap<Local, Facts> {
+-        BTreeMap::new()
++        self.model.cells.borrow().iter().map(|(l, c)| (*l, c.0.clone())).collect()
+     }
+ }

@@ -1,0 +1,31 @@
+# name	program	edits	exit code	verdict of both variants. From the tests of the prototype of revision 3; added after expected.tsv was frozen, by its rules
+b_twice	b_twice	-	0	accepted
+b_twice_scoped	b_twice	scope:main:N:0	0	refused
+b_chain	b_chain	-	0	accepted
+b_chain_scoped	b_chain	scope:main:N:0	0	refused
+b_cycle	b_cycle	-	0	accepted
+b_cycle_scoped	b_cycle	scope:main:N:0	0	refused
+b_between	b_between	-	0	accepted
+b_between_scoped	b_between	scope:main:N:0	0	refused
+b_source_after	b_source_after	-	0	accepted
+b_source_after_scoped	b_source_after	scope:main:N:0	0	refused
+b_one_path	b_one_path	-	0	accepted
+b_one_path_scoped	b_one_path	scope:main:N:0	0	refused
+b_one_path_further	b_one_path_further	-	0	accepted
+b_one_path_further_scoped	b_one_path_further	scope:main:N:0	0	refused
+b_two_paths	b_two_paths	-	0	accepted
+b_two_paths_scoped	b_two_paths	scope:main:N:0	0	refused
+b_loop	b_loop	-	0	accepted
+b_loop_scoped	b_loop	scope:main:N:0	0	refused
+b_closed_value	b_closed_value	-	0	accepted
+b_closed_value_scoped	b_closed_value	scope:main:N:0	0	refused
+b_rebound	b_rebound	-	7	refused
+b_replaced	b_replaced	-	7	refused
+b_vec	b_vec	-	7	refused
+home_creator	home_creator	-	9	accepted
+home_creator_scoped	home_creator	scope:main:N:1	9	refused
+# HomeProof: K has to lose the home, R3 keeps what it knew of the old object (section 7 of revision 3 says so): verdict of R3 / verdict of K
+home_closure_other	home_literal	scope:main:N:1+home-current:main$closure0	9	accepted/refused
+home_creator_beside	home_creator	beside:main:Q:1:N:0	9	accepted/refused
+b_closed_source	b_closed_source	-	0	accepted
+b_closed_source_scoped	b_closed_source	scope:main:N:0	0	refused

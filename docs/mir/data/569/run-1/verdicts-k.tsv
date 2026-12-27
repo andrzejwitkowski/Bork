@@ -1,0 +1,135 @@
+CASE	p1	p1	-	accepted	refused	7 / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p1.bork:11:12 [bytes 268..276] allocation #4 at 0x.. size 4, arena #3 (handle a / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p1.bork:11:12 [bytes 268..276] allocation #4 at 0x.. size 4, arena #3 (handle a / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p1.bork:11:12 [bytes 268..276] allocation #4 at 0x.. size 4, arena #3 (handle a
+CASE	p1_control_direct_store	p1_control_direct_store	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+CASE	p1_control_inline	p1_control_inline	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+CASE	p1_control_top_level	p1_control_top_level	-	accepted	7	7 / 7 / 7 / 7
+CASE	p2	p2	-	accepted	refused	0 / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p2.bork:12:12 [bytes 313..321] allocation #4 at 0x.. size 4, arena #4 (handle a / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p2.bork:12:12 [bytes 313..321] allocation #4 at 0x.. size 4, arena #4 (handle a / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p2.bork:12:12 [bytes 313..321] allocation #4 at 0x.. size 4, arena #4 (handle a
+CASE	p3	p3	-	accepted	refused	7 / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p3.bork:10:12 [bytes 183..191] allocation #3 at 0x.. size 4, arena #3 (handle a / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p3.bork:10:12 [bytes 183..191] allocation #3 at 0x.. size 4, arena #3 (handle a / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p3.bork:10:12 [bytes 183..191] allocation #3 at 0x.. size 4, arena #3 (handle a
+CASE	p3_control_no_closure	p3_control_no_closure	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
+CASE	p4	p4	-	accepted	7	7 / 7 / 7 / 7
+CASE	p4_scoped	p4	scope:main:N:1	refused	refused	-	main: bb0[21]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(9)) is not proven	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(9)) is passed to a call
+CASE	p4_loop	p4_loop	-	accepted	14	14 / 14 / 14 / 14
+CASE	p4_loop_scoped	p4_loop	scope:main:N:1	refused	refused	-	main: bb2[18]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(18)) is not proven	main: bb2: Conf: a Ref that may point into scoped arena Dyn(Local(18)) is passed to a call
+CASE	p5	p5	-	accepted	7	7 / 7 / 7 / 7
+CASE	p5_scoped	p5	scope:main:N:1	refused	refused	-	main: bb0[19]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+CASE	p5_loop	p5_loop	-	accepted	14	14 / 14 / 14 / 14
+CASE	p5_loop_scoped	p5_loop	scope:main:N:1	refused	refused	-	main: bb2[16]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(16)) is not proven	main: bb2: Conf: a Ref that may point into scoped arena Dyn(Local(16)) is passed to a call
+CASE	p6_source	p6_source	-	accepted	7	7 / 7 / 7 / 7
+CASE	p7	p7	-	accepted	7	7 / 7 / 7 / 7
+CASE	p7_fresh	p7	fresh:mk	accepted	7	7 / 7 / 7 / 7
+CASE	p7_control_outer	p7_control_outer	-	frontend	refused	-	assigning a value whose bytes live in an inner region to `b` is not supported: that arena is freed before `b` goes out of scope
+CASE	g_T1	g	no-origins	accepted	0	0 / 0 / 0 / 0
+CASE	g_T2	g	no-origins+plan-drop:Node:1	accepted	0	0 / 0 / 0 / 0
+CASE	g_Z1	g	no-origins+plan-scoped:Wrap:0	refused	refused	-	main: bb1[23]: Conf: Create: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb1[24]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb5[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb8[2]: Conf: observation _21 is registered in Lex(RegionId(3)), outside Scope(parent r1) of its target	main: bb11[2]: Conf: observation _26 is registered in Lex(RegionId(4)), outside Scope(parent r1) of its target
+CASE	g_Z2	g	no-origins+merge:main:Wrap:0:Node:0	accepted	1	1 / 1 / 1 / 1
+CASE	ice_577	ice_577	-	refused	2	-	main: bb0[17]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(2)) is not proven
+CASE	p5_none	p5_none	-	accepted	7	7 / 7 / 7 / 7
+CASE	p5_none_scoped	p5_none	scope:main:N:0	refused	refused	-	main: bb0[14]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(4)) is not proven	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(4)) is passed to a call
+CASE	p5_byvalue	p5_byvalue	-	accepted	7	7 / 7 / 7 / 7
+CASE	p5_byvalue_scoped	p5_byvalue	scope:main:N:1	refused	refused	-	main: bb0[18]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(6)) is not proven	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(6)) is passed to a call
+CASE	p5_ref	p5_ref	-	accepted	7	7 / 7 / 7 / 7
+CASE	p5_ref_scoped	p5_ref	scope:main:N:1	refused	refused	-	main: bb0[15]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(7))	main: bb0[19]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(7)) is passed to a call
+CASE	p4_none	p4_none	-	accepted	7	7 / 7 / 7 / 7
+CASE	p4_none_scoped	p4_none	scope:main:N:0	refused	refused	-	main: bb0[16]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(6)) is not proven	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(6)) is passed to a call
+CASE	p7_unknown	p7	unknown:mk	accepted	7	7 / 7 / 7 / 7
+CASE	p7_block	p7_block	-	accepted	7	7 / 7 / 7 / 7
+CASE	p7_block_unknown	p7_block	unknown:mk	accepted	7	7 / 7 / 7 / 7
+CASE	p7_block_control	p7_block_control	-	accepted	7	7 / 7 / 7 / 7
+CASE	p5_task	p5_task	-	accepted	7	7 / 7 / 7 / 7
+CASE	p5_task_scoped	p5_task	scope:main:N:1	refused	refused	-	main: bb0[18]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(6)) is not proven	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(6)) is passed to a call
+CASE	p7_block_scoped	p7_block	plan-scoped:N:1	accepted	refused	0 / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p7_block.bork:14:12 [bytes 258..264] allocation #1 at 0x.. size 4, arena #4 (ha / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p7_block.bork:14:12 [bytes 258..264] allocation #1 at 0x.. size 4, arena #4 (ha / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p7_block.bork:14:12 [bytes 258..264] allocation #1 at 0x.. size 4, arena #4 (ha
+CASE	p7_block_scoped_unknown	p7_block	plan-scoped:N:1+unknown:mk	refused	refused	-	main: bb4[3]: SP: _2 points into dynamic arena _4 that has no protected strong root at the safepoint
+CASE	p7_block_control_scoped	p7_block_control	plan-scoped:N:0	refused	refused	-	main: bb4[3]: SP: _2 points into dynamic arena _4 that has no protected strong root at the safepoint
+CASE	p7_block_control_scoped_fresh	p7_block_control	plan-scoped:N:0+fresh:mk	accepted	refused	0 / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p7_block_control.bork:9:12 [bytes 193..199] allocation #1 at 0x.. size 4, arena / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p7_block_control.bork:9:12 [bytes 193..199] allocation #1 at 0x.. size 4, arena / !signal: 6 (SIGABRT) (core dumped) Bork DebugDiag: invalid handle access at 0x.. size 1, state UnusedInPool access: p7_block_control.bork:9:12 [bytes 193..199] allocation #1 at 0x.. size 4, arena
+CASE	p4_none_owner	p4_none	owner:main:0	accepted	7	7 / 7 / 7 / 7
+CASE	p4_none_scoped_owner	p4_none	scope:main:N:0+owner:main:0	refused	refused	-	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(6)) is passed to a call
+CASE	p5_none_scoped_owner	p5_none	scope:main:N:0+owner:main:0	refused	refused	-	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(4)) is passed to a call
+CASE	rev_adapt	rev_adapt	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_adapt_scoped_owner	rev_adapt	scope:main:N:0+owner:main:0	accepted	refused	signal: 6 (SIGABRT) (core dumped) / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo
+CASE	rev_adapt_before	rev_adapt_before	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_adapt_before_scoped_owner	rev_adapt_before	scope:main:N:0+owner:main:0	accepted	refused	signal: 6 (SIGABRT) (core dumped) / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo
+CASE	rev_nested	rev_nested	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_nested_scoped_owner	rev_nested	scope:main:N:0+owner:main:0	accepted	refused	signal: 6 (SIGABRT) (core dumped) / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo
+CASE	rev_nested_before	rev_nested_before	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_nested_before_scoped_owner	rev_nested_before	scope:main:N:0+owner:main:0	accepted	refused	signal: 6 (SIGABRT) (core dumped) / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo
+CASE	rev_write	rev_write	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_write_before	rev_write_before	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_write_nested	rev_write_nested	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_write_scoped_owner	rev_write	scope:main:N:0+owner:main:0	refused	refused	-	main: bb6[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	rev_write_before_scoped_owner	rev_write_before	scope:main:N:0+owner:main:0	refused	refused	-	main: bb6[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	rev_write_nested_scoped_owner	rev_write_nested	scope:main:N:0+owner:main:0	refused	refused	-	main: bb6[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	s7_block	s7_block	-	refused	7	-	main: bb6[2]: Conf: observation _13 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	s7_closure	s7_closure	-	refused	3	-	main: bb8[2]: Conf: observation _17 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb2: Conf: a closure may store a reference that may point into a scoped arena into `_3`, which lives outside the scope of every one
+CASE	s7_pair_outer	s7_pair_outer	-	refused	7	-	main: bb6[2]: Conf: observation _15 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	s7_swap	s7_swap	-	refused	7	-	main: bb7[2]: Conf: observation _15 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_3`, which lives outside the scope of every one
+CASE	s7_byvalue	s7_byvalue	-	refused	7	-	main: bb6[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	s7_returns	s7_returns	-	refused	7	-	make: bb1[1]: Conf: Rehome: counted lease Sink -> scoped arena Dyn(Local(3)) is outside Scope(parent r0)	make: bb1: Conf: a Ref that may point into scoped arena Dyn(Local(3)) is returned
+CASE	s7_callable	s7_callable	-	refused	7	-	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_3`, which lives outside the scope of every one	main$closure2: bb0: Conf: a closure environment from a local region is stored in `_1`, a variable of the caller
+CASE	i533	i533	-	accepted	0	0 / 0 / 0 / 0
+CASE	i533_scoped	i533	scope:main:N:0	refused	0	-	main: bb6[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	i533_other	i533_other	-	accepted	0	0 / 0 / 0 / 0
+CASE	i533_other_scoped	i533_other	scope:main:N:0	refused	0	-	main: bb6[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)	main: bb6[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(11)) is outside Scope(parent r1)
+CASE	ok_ref	ok_ref	-	accepted	7	7 / 7 / 7 / 7
+CASE	ok_cursor	ok_cursor	-	accepted	2	2 / 2 / 2 / 2
+CASE	ok_cursor_outside	ok_cursor_outside	-	accepted	2	2 / 2 / 2 / 2
+CASE	ok_counter	ok_counter	-	accepted	4	4 / 4 / 4 / 4
+CASE	ok_object	ok_object	-	accepted	5	5 / 5 / 5 / 5
+CASE	ok_callable	ok_callable	-	accepted	2	2 / 2 / 2 / 2
+CASE	ok_passed	ok_passed	-	accepted	7	7 / 7 / 7 / 7
+CASE	ok_argument	ok_argument	-	accepted	7	7 / 7 / 7 / 7
+CASE	ok_field	ok_field	-	accepted	7	7 / 7 / 7 / 7
+CASE	ok_push	ok_push	-	accepted	7	7 / 7 / 7 / 7
+CASE	loop_565	loop_565	-	refused	21	-	main: bb2: Conf: a Ref that may point into scoped arena Dyn(Local(4)) is passed to a call	main: bb6: Conf: a Ref that may point into scoped arena Dyn(Local(4)) is passed to a call
+CASE	loop_565_free	loop_565	free:main:N:0	accepted	21	21 / 21 / 21 / 21
+CASE	d1	d1	-	accepted	1	1 / 1 / 1 / 1
+CASE	d2	d2	-	accepted	0	0 / 0 / 0 / 0
+CASE	d3	d3	-	refused	1	-	main: bb2: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	d4	d4	-	refused	1	-	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call	main: bb2[0]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(2)) is not proven
+CASE	d5	d5	-	refused	1	-	main: bb1: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	d6	d6	-	refused	1	-	main: bb4: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	d7	d7	-	refused	1	-	main: bb2: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	p4_none_scoped_owner	p4_none	scope:main:N:0+owner:main:0	refused	7	-	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(6)) is passed to a call
+CASE	p5_none_scoped_owner	p5_none	scope:main:N:0+owner:main:0	refused	7	-	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(4)) is passed to a call
+CASE	rev_write	rev_write	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_write_scoped_owner	rev_write	scope:main:N:0+owner:main:0	refused	7	-	main: bb6[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	rev_write_before	rev_write_before	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_write_before_scoped_owner	rev_write_before	scope:main:N:0+owner:main:0	refused	7	-	main: bb6[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	rev_write_nested	rev_write_nested	-	accepted	7	7 / 7 / 7 / 7
+CASE	rev_write_nested_scoped_owner	rev_write_nested	scope:main:N:0+owner:main:0	refused	7	-	main: bb6[2]: Conf: observation _16 is registered in Lex(RegionId(2)), outside Scope(parent r1) of its target	main: bb1: Conf: a closure may store a reference that may point into a scoped arena into `_2`, which lives outside the scope of every one
+CASE	rev_adapt_scoped_owner	rev_adapt	scope:main:N:0+owner:main:0	accepted	7	signal: 6 (SIGABRT) (core dumped) / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo
+CASE	rev_nested_scoped_owner	rev_nested	scope:main:N:0+owner:main:0	accepted	7	signal: 6 (SIGABRT) (core dumped) / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo / !signal: 6 (SIGABRT) (core dumped) BORK_LEASE_AUDIT violation I5' thread '<unnamed>' panicked at crates/bork_runtime/src/arena.rs:2695:5: I5': an adaptive Ref must target a free dynamic arena, fo
+CASE	x565_env_i32_churn	x565_env_i32_churn	-	refused	5	-	main$closure2: bb0: Conf: a closure environment from a local region is stored in `_1`, a variable of the caller
+CASE	x565_conv2	x565_conv2	-	refused	0	-	main: bb6[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	d4_owner	d4	owner:main:1	refused	1	-	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	home_literal	home_literal	-	accepted	9	9 / 9 / 9 / 9
+CASE	home_literal_scoped	home_literal	scope:main:N:1	accepted	9	9 / 9 / 9 / 9
+CASE	home_factory	home_factory	-	accepted	9	9 / 9 / 9 / 9
+CASE	home_factory_scoped	home_factory	scope:main:N:1	accepted	9	9 / 9 / 9 / 9
+CASE	b_twice	b_twice	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_twice_scoped	b_twice	scope:main:N:0	refused	0	-	main: bb7[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_chain	b_chain	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_chain_scoped	b_chain	scope:main:N:0	refused	0	-	main: bb8[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_cycle	b_cycle	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_cycle_scoped	b_cycle	scope:main:N:0	refused	0	-	main: bb1[23]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb1[23]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(7))	main: bb1[24]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb8[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_between	b_between	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_between_scoped	b_between	scope:main:N:0	refused	0	-	main: bb6[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_source_after	b_source_after	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_source_after_scoped	b_source_after	scope:main:N:0	refused	0	-	main: bb1[19]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb1[19]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(7))	main: bb1[20]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb6[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_one_path	b_one_path	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_one_path_scoped	b_one_path	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb4[2]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(7))	main: bb4[3]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb10[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_one_path_further	b_one_path_further	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_one_path_further_scoped	b_one_path_further	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb4[2]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(7))	main: bb4[3]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb11[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_two_paths	b_two_paths	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_two_paths_scoped	b_two_paths	scope:main:N:0	refused	0	-	main: bb10[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_loop	b_loop	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_loop_scoped	b_loop	scope:main:N:0	refused	0	-	main: bb10[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_closed_value	b_closed_value	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_closed_value_scoped	b_closed_value	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb4[2]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(7))	main: bb4[3]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb9[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)	main: bb9[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)
+CASE	b_rebound	b_rebound	-	refused	7	-	main: bb1: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	b_replaced	b_replaced	-	refused	7	-	main: bb1: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	b_vec	b_vec	-	refused	7	-	main: bb3: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+CASE	home_creator	home_creator	-	accepted	9	9 / 9 / 9 / 9
+CASE	home_creator_scoped	home_creator	scope:main:N:1	refused	9	-	main: bb1[8]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(16)) is not proven
+CASE	home_closure_other	home_literal	scope:main:N:1+home-current:main$closure0	refused	9	-	main: bb1[8]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(15)) is not proven
+CASE	home_creator_beside	home_creator	beside:main:Q:1:N:0	refused	9	-	main: bb0: SP: _11 has no proven protection path at the call (its provenance is unknown)
+CASE	b_closed_source	b_closed_source	-	accepted	0	0 / 0 / 0 / 0
+CASE	b_closed_source_scoped	b_closed_source	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb4[2]: I5': Rehome: an adaptive Ref is made into scoped arena Dyn(Local(7))	main: bb4[3]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven	main: bb9[4]: Conf: Store: counted lease Dyn(Local(2)) -> scoped arena Dyn(Local(7)) is outside Scope(parent r1)

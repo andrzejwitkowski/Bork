@@ -1,0 +1,2248 @@
+diff --git a/src/mir/lease.rs b/src/mir/lease.rs
+index 2170fbd..a16a544 100644
+--- a/src/mir/lease.rs
++++ b/src/mir/lease.rs
+@@ -21,19 +21,27 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+ 
+ use super::body::*;
+ 
+-mod storage;
++mod addressed;
++pub mod e0;
++mod model;
+ mod calls;
++mod storage;
+ #[cfg(test)]
+ mod buf_tests;
+ #[cfg(test)]
+ mod call_tests;
+ #[cfg(test)]
++mod e0_tests;
++#[cfg(test)]
++mod p6_tests;
++#[cfg(test)]
+ mod scale_tests;
+ #[cfg(test)]
+ mod storage_laws;
+ #[cfg(test)]
+ mod storage_model;
+-use calls::{BufEffects, BufResult, Contracts, OwnerReq};
++use addressed::Addressed;
++use calls::{BufEffects, BufResult, Contracts, OwnerReq, Writes};
+ use storage::{Bufs, Fact, Store};
+ use crate::ty::{TyCtx, TyData, TyId};
+ 
+@@ -47,6 +55,7 @@ pub(super) type Found = Vec<(BlockId, Option<usize>, String)>;
+ /// A forward fixpoint from the entry block (unreachable blocks are never analysed): `step` advances a block's state,
+ /// `edges` gives the state on each outgoing edge, `join` merges two states at a block entry. Returns the violations
+ /// of the settled states, once per block in order.
++#[cfg(test)]
+ fn fixpoint<S: Clone + PartialEq>(
+     entry: S,
+     step: &dyn Fn(usize, &mut S, &mut Report),
+@@ -444,6 +453,12 @@ struct S {
+     /// #530: the objects that are in the arena `f` names (must-fact): a parameter, an allocation of this body, a result its callee built. A
+     /// callee may also hand on an object of a caller's, and `f` then says where it was told to allocate.
+     placed: BTreeSet<Local>,
++    /// #569: what the model of the variables a closure has the address of keeps in the state (`model.rs`).
++    addr: model::Flow,
++    /// #569: sites whose names may lead to an object this body does not know, since a closure or an assignment may have replaced it (`Ctx::unsure`).
++    unsure: BTreeSet<u32>,
++    /// #569: objects proven to lie in the arena of the object another variable holds (`home(x)`), if these callees return an object of their sink.
++    homed: BTreeMap<Local, (Local, BTreeSet<String>)>,
+ }
+ 
+ fn agree<V: Copy + PartialEq>(a: &BTreeMap<Local, V>, b: &BTreeMap<Local, V>) -> BTreeMap<Local, V> {
+@@ -648,6 +663,9 @@ fn join(a: &S, b: &S) -> S {
+         repeated: a.repeated.union(&b.repeated).copied().collect(),
+         adap_open: a.adap_open || b.adap_open,
+         placed: a.placed.intersection(&b.placed).copied().collect(),
++        addr: model::Flow::join(&a.addr, &b.addr),
++        unsure: a.unsure.union(&b.unsure).copied().collect(),
++        homed: a.homed.iter().filter_map(|(l, (h, x))| b.homed.get(l).filter(|(k, _)| h == k).map(|(_, y)| (*l, (*h, x.union(y).cloned().collect())))).collect(),
+     }
+ }
+ 
+@@ -662,6 +680,9 @@ struct Ctx<'a> {
+     unscoped: BTreeSet<Local>,
+     /// #530: the variables some closure of this body captures by address. (Those a closure body itself has by address are its `Arg`s.)
+     by_address: BTreeSet<Local>,
++    /// #533: the ones a closure may write, with those the body has by address itself (`addressed.rs`).
++    addressed: Addressed,
++    model: model::Shared,
+     /// Statements before each block: `site_base[bi] + si` names an allocation site uniquely (no bit-packing that a
+     /// long block could overflow).
+     site_base: Vec<u32>,
+@@ -873,6 +894,11 @@ pub struct Summaries {
+     env_modes: BTreeMap<String, Vec<crate::hir::CaptureMode>>,
+     /// #558: whether each capture parameter of a lifted closure body is never written/borrowed `&rw` in that body.
+     read_only_captures: BTreeMap<String, Vec<bool>>,
++    /// #533: what each verified closure body may write by address. Absent = anything. Phase B never reads it (it is set when Phase B is over), so no
++    /// contract rests on another one; Phase C and the final verification see the same map, and prove each contract again (`addr_findings`).
++    closure_writes: BTreeMap<String, Writes>,
++    /// #569: the captured objects each of them may replace, and whether the new one is always in the arena of the old one.
++    closure_homes: BTreeMap<String, calls::Homes>,
+ }
+ 
+ impl Summaries {
+@@ -1117,11 +1143,14 @@ pub(super) fn read_only_captures(body: &Body, tcx: &TyCtx) -> Vec<bool> {
+     ro
+ }
+ 
+-/// #530: a closure that captures a variable holding a handle by address may write it when it is called, and the facts of the variable do not
+-/// follow (#533): what is made from it then may target anything.
+-fn captures_handle_by_address(body: &Body, tcx: &TyCtx, r: &Rvalue) -> bool {
+-    let handle = |c: &Operand| c.place().is_none_or(|p| place_ty(body, tcx, p).is_none_or(|t| tcx.is_managed_ref(t) || tcx.holds_object(t)));
+-    matches!(r, Rvalue::Closure { modes, captures, .. } if modes.iter().zip(captures).any(|(m, c)| *m == crate::hir::CaptureMode::ByAddress && handle(c)))
++/// #530: a closure that captures an object by address may give the variable another one, and the facts of the object do not follow: what is made from it
++/// then may target anything. The facts of a captured reference do follow (#533, `addressed.rs`), so it counts only if the closure also writes a class
++/// field: what it writes behind the reference is not known here (#543).
++fn captures_handle_by_address(body: &Body, tcx: &TyCtx, sums: &Summaries, r: &Rvalue) -> bool {
++    let Rvalue::Closure { function, modes, captures, .. } = r else { return false };
++    let writes_no_field = model::ACTIVE && matches!(sums.field_effects_ref(function), Some(FieldEffects::Known(fs)) if fs.is_empty());
++    let handle = |c: &Operand| c.place().is_none_or(|p| place_ty(body, tcx, p).is_none_or(|t| tcx.is_managed_ref(t) && !writes_no_field || tcx.holds_object(t)));
++    modes.iter().zip(captures).any(|(m, c)| *m == crate::hir::CaptureMode::ByAddress && handle(c))
+ }
+ 
+ /// #530: a buffer has no layout to look into, so any may hold one.
+@@ -1287,6 +1316,7 @@ impl Summaries {
+         let mut phase_b: BTreeMap<String, (Run, bool)> = BTreeMap::new();
+         let mut contained_fields = BTreeSet::new();
+         let mut ret_in_sink = BTreeSet::new();
++        let (mut closure_writes, mut closure_homes) = (BTreeMap::new(), BTreeMap::new());
+         if all_names_unique {
+             for scc in &sccs {
+                 let is_rec = scc.len() != 1 || calls_in_body(unique[scc[0].as_str()]).contains(&scc[0].as_str());
+@@ -1314,6 +1344,11 @@ impl Summaries {
+                     let is_closure = closure_bodies.contains(m.as_str());
+                     if found.is_empty() && !is_rec {
+                         effect_only.adapts.insert(m, fx.adapts.clone());
++                        if model::ACTIVE && is_closure && fx.requires.is_empty() {
++                            let (writes, homes) = fx.by_address.as_deref().cloned().unwrap_or_default();
++                            closure_writes.insert(m.clone(), writes);
++                            closure_homes.insert(m.clone(), homes);
++                        }
+                     }
+                     let mut had_unproven = false;
+                     let can_publish = found.is_empty() && !is_rec && (fx.requires.is_empty() || (!rets.is_empty() && !refs.is_empty() && !is_closure));
+@@ -1334,14 +1369,17 @@ impl Summaries {
+             }
+             ret_in_sink = effect_only.ret_in_sink.clone();
+             contained_fields = compute_contained_fields(&audits, &unique, &closure_bodies);
+-            let by_address = |b: &Body| b.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(_, r) if captures_handle_by_address(b, tcx, r)));
++            let by_address = |b: &Body| b.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(_, r) if captures_handle_by_address(b, tcx, &effect_only, r)));
+             effect_only.closures_keep = closure_bodies.iter().all(|c| effect_only.adapts.get(*c).is_some_and(BTreeSet::is_empty)) && !unique.values().any(|b| by_address(b));
+         }
++        (effect_only.closure_writes, effect_only.closure_homes) = (closure_writes, closure_homes);
+         // Phase C: transactional export of all summaries. If ANY body fails verification while `contained_fields` or `ret_in_sink`
+         // was non-empty, discard the entire Phase C result and rebuild cleanly without either premise (P0.2: no summary may ever
+         // depend on an invalidated premise, regardless of SCC order).
+         let (sums, all_verified) = build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &contained_fields, &ret_in_sink, Some(&phase_b));
+-        if !all_verified && (!contained_fields.is_empty() || !ret_in_sink.is_empty()) {
++        // #533: what the closures write and that they adapt nothing are such premises too.
++        let premises = !contained_fields.is_empty() || !ret_in_sink.is_empty() || !effect_only.closure_writes.is_empty() || model::ACTIVE && effect_only.closures_keep;
++        if !all_verified && premises {
+             let empty_fields = BTreeSet::new();
+             let empty_sink = BTreeSet::new();
+             return build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &empty_fields, &empty_sink, None).0;
+@@ -1403,6 +1441,8 @@ fn build_final_summaries(
+         captures_refs_only: effect_only.captures_refs_only.clone(),
+         env_modes: effect_only.env_modes.clone(),
+         read_only_captures: effect_only.read_only_captures.clone(),
++        closure_writes: phase_b.map(|_| effect_only.closure_writes.clone()).unwrap_or_default(),
++        closure_homes: phase_b.map(|_| effect_only.closure_homes.clone()).unwrap_or_default(),
+         views: effect_only.views.clone(),
+         sigs: effect_only.sigs.clone(),
+         ..Summaries::default()
+@@ -1412,6 +1452,8 @@ fn build_final_summaries(
+         let calls_closure = || body.blocks.iter().any(|b| matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. })));
+         found.is_empty()
+             && !had_unproven
++            // #533: Phase B took everything a closure writes for unknown.
++            && !addressed::makes_a_writer(body, tcx, cur_sums)
+             // #530: what the body adapts may be known better now, if a callee has another contract or it calls a closure, which Phase B always took
+             // for one that adapts. No contract is better than an empty one.
+             && (fx.adapts.is_empty() || !calls_closure() && calls.iter().all(|c| cur_sums.adapts.get(c) == effect_only.adapts.get(c)))
+@@ -2223,7 +2265,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
+             }
+         }
+     }
+-    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++    let mut cx = Ctx { body, tcx, pushed, scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base, site_class, sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+         if let StmtKind::ArenaCreateDynamic { dst, parent, scoped: true } = &s.kind {
+             let lexical = match cx.resolve(parent, s.region, &S::default()) {
+@@ -2239,6 +2281,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
+             cx.by_address.extend(captures.iter().zip(modes).filter(|(_, m)| **m == crate::hir::CaptureMode::ByAddress).filter_map(|(c, _)| c.place()).map(|p| p.local));
+         }
+     }
++    cx.addressed = Addressed::of(body, tcx, sums, &cx.scoped);
+     cx
+ }
+ 
+@@ -2289,8 +2332,26 @@ fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePo
+         if cx.may_hold_callable(l.ty) || cx.may_hold_ref(l.ty) {
+             entry.caps_param_opaque.insert(local);
+         }
++        // Another closure may write what this one has the address of, so it may do so from the start.
++        cx.model_entry(&mut entry, local);
++    }
++    let kept = e0::replays().then(|| entry.clone());
++    let (at, mut said) = e0::solve(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &|a, b| cx.model_join(a, b), &|| cx.model_requeue());
++    // The findings are those of the settled states. What the visits before them collected is kept apart: it is history.
++    if !cx.addressed.is_empty() {
++        said.extend(cx.addr_findings().into_iter().map(|(b, si, m)| (b.0, si, m)));
++        cx.addressed.take_found();
++        cx.fx.writes.take();
++        cx.fx.homes.take();
++    }
++    let mut found = Found::new();
++    for bi in e0::blocks(&at) {
++        cx.settled_step(bi, &mut at[&bi].clone(), &mut |si, m| found.push((BlockId(bi as u32), si, m)));
++    }
++    found.extend(cx.addr_findings());
++    if let Some(entry) = kept {
++        cx.replay(&entry, &at, said, &found);
+     }
+-    let found = fixpoint(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join);
+     let rets = cx.ret_buf.borrow().clone();
+     let refs = cx.ret_refs.borrow().clone();
+     let caps = cx.ret_caps.borrow().clone();
+@@ -2828,10 +2889,10 @@ impl Ctx<'_> {
+     /// for every local when the site allocates again), or the single `pts` candidate of a site that never ran twice.
+     fn site_of(st: &S, l: Local) -> Option<u32> {
+         if let Some(site) = st.oid.get(&l) {
+-            return Some(*site);
++            return Some(*site).filter(|s| !st.unsure.contains(s));
+         }
+         let site = st.pts.get(&l).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()).filter(|s| *s != UNTRACKED)?;
+-        (!st.repeated.contains(&site)).then_some(site)
++        (!st.repeated.contains(&site) && !st.unsure.contains(&site)).then_some(site)
+     }
+ 
+     /// `resolve` for the owner of a counted lease (`Conf`): an `ObjectArena(l)` may also use the owner `fv` proved for a class
+@@ -2940,7 +3001,8 @@ impl Ctx<'_> {
+             },
+             _ => WriteProof::Unproven,
+         };
+-        a.cur.writes.push((field, proof));
++        let unsure = st.pts.get(&dst.local).is_some_and(|p| p.iter().any(|s| st.unsure.contains(s)));
++        a.cur.writes.push((field, if unsure { WriteProof::Unproven } else { proof }));
+     }
+ 
+     /// The `fo` and allocation counts after a statement, computed against the state before it.
+@@ -3339,19 +3401,22 @@ impl Ctx<'_> {
+         out
+     }
+ 
+-    /// #482 (A): collects exact `Ref` targets stored inside tracked object `l` and its nested objects; returns `None`
+-    /// if any reachable site or `Ref` field is untracked, missing, or poisoned.
+-    fn holder_ref_targets(&self, st: &S, l: Local) -> Option<Tg> {
+-        let pts = tracked_pts(st, l)?;
++    /// #482 (A): the `Ref` targets stored inside object `l` and its nested objects, and whether they are all: not if any reachable site or `Ref` field
++    /// is untracked, missing, or poisoned. Then only the ones that "unknown" does not cover are given (#533, `obligations`).
++    fn holder_ref_targets(&self, st: &S, l: Local) -> (Tg, bool) {
++        let mut exact = tracked_pts(st, l).is_some();
+         let mut seen = BTreeSet::new();
+-        let mut work: Vec<u32> = pts.iter().copied().collect();
++        let mut work: Vec<u32> = st.pts.get(&l).into_iter().flatten().copied().filter(|s| *s != UNTRACKED).collect();
+         let mut out = Tg::new();
+         while let Some(s) = work.pop() {
+             if !seen.insert(s) {
+                 continue;
+             }
+-            let class = self.site_class.get(&s)?;
+-            let fields = self.body.classes.get(&class.instance)?;
++            exact &= !st.unsure.contains(&s);
++            let Some((class, fields)) = self.site_class.get(&s).and_then(|c| Some((c, self.body.classes.get(&c.instance)?))) else {
++                exact = false;
++                continue;
++            };
+             for (idx, &fty) in fields.iter().enumerate() {
+                 let k = idx as u32;
+                 let fid = FieldId { class: class.key.clone(), index: k };
+@@ -3362,22 +3427,23 @@ impl Ctx<'_> {
+                         || st.frefs_poison_sites.contains(&s)
+                         || (st.escaped_sites.contains(&s) && (st.frefs_poison_all || st.frefs_poison_closure || st.frefs_poison_fields.contains(&fid)))
+                     {
+-                        return None;
++                        exact = false;
+                     }
+-                    out.extend(st.frefs.get(&(s, k))?.iter().copied());
++                    let stored = st.frefs.get(&(s, k));
++                    exact &= stored.is_some();
++                    out.extend(stored.into_iter().flatten().copied());
+                 } else if self.tcx.holds_object(fty) && !self.tcx.is_callable(fty) {
+-                    if self.fobjs_poisoned(st, s, k) {
+-                        return None;
+-                    }
+-                    let next = st.fobjs.get(&(s, k))?;
+-                    if next.contains(&UNTRACKED) {
+-                        return None;
+-                    }
+-                    work.extend(next.iter().copied().filter(|ns| !seen.contains(ns)));
++                    let next = st.fobjs.get(&(s, k));
++                    exact &= !self.fobjs_poisoned(st, s, k) && next.is_some_and(|n| !n.contains(&UNTRACKED));
++                    work.extend(next.into_iter().flatten().copied().filter(|ns| *ns != UNTRACKED && !seen.contains(ns)));
+                 }
+             }
+         }
+-        Some(out)
++        if exact {
++            (out, true)
++        } else {
++            (self.obligations(&out), false)
++        }
+     }
+ 
+     fn site_caps_poisoned(&self, st: &S, site: u32, k: u32, out: &mut Tg, opaque: &mut bool) {
+@@ -3469,6 +3535,7 @@ impl Ctx<'_> {
+         }
+         if is_callable_place {
+             for s in sites {
++                opaque |= st.unsure.contains(&s);
+                 if let Some(tg) = st.fcaps.get(&(s, last)) {
+                     out.extend(tg.iter().copied());
+                 }
+@@ -3572,6 +3639,7 @@ impl Ctx<'_> {
+             if !seen.insert(s) {
+                 continue;
+             }
++            opaque |= st.unsure.contains(&s);
+             if let Some(tg) = st.fcaps_poison_sites.get(&s) {
+                 out.extend(tg.iter().copied());
+             }
+@@ -3634,6 +3702,11 @@ impl Ctx<'_> {
+     fn holder_caps_full(&self, st: &S, l: Local) -> (Tg, bool) {
+         let mut out = st.caps.get(&l).cloned().unwrap_or_default();
+         let mut opaque = st.caps_opaque.contains(&l);
++        if !self.addressed.is_empty() {
++            let (reached, hidden) = self.addr_reached(st, l);
++            out.extend(reached);
++            opaque |= hidden;
++        }
+         let Some(raw_pts) = st.pts.get(&l).filter(|m| !m.is_empty()) else {
+             return (out, opaque);
+         };
+@@ -3776,28 +3849,17 @@ impl Ctx<'_> {
+         // #482 (B): a `Ref` read from a class field whose allocation sites all have proven stored targets.
+         if let Some((base, k)) = Self::class_field(p).filter(|_| self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t))) {
+             let fid = class_field_id(self.body, self.tcx, self.sums, p);
+-            if st.frefs_untracked_all || fid.as_ref().is_some_and(|f| st.frefs_untracked_fields.contains(f)) {
+-                return unknown();
+-            }
+-            let Some(pts) = tracked_pts(st, base) else {
+-                return unknown();
++            let named = |fs: &BTreeSet<FieldId>| fid.as_ref().is_some_and(|f| fs.contains(f));
++            let known = |s: &u32| {
++                let poisoned = st.frefs_poison.contains(&(*s, k))
++                    || st.frefs_poison_sites.contains(s)
++                    || st.escaped_sites.contains(s) && (st.frefs_poison_all || st.frefs_poison_closure || named(&st.frefs_poison_fields));
++                !poisoned && !st.unsure.contains(s) && st.frefs.contains_key(&(*s, k))
+             };
+-            let mut out = Tg::new();
+-            for s in pts {
+-                if st.frefs_poison.contains(&(*s, k)) || st.frefs_poison_sites.contains(s) {
+-                    return unknown();
+-                }
+-                if st.escaped_sites.contains(s)
+-                    && (st.frefs_poison_all || st.frefs_poison_closure || fid.as_ref().is_some_and(|f| st.frefs_poison_fields.contains(f)))
+-                {
+-                    return unknown();
+-                }
+-                let Some(t) = st.frefs.get(&(*s, k)) else {
+-                    return unknown();
+-                };
+-                out.extend(t.iter().copied());
+-            }
+-            return out;
++            let exact = !st.frefs_untracked_all && !named(&st.frefs_untracked_fields) && tracked_pts(st, base).is_some_and(|pts| pts.iter().all(known));
++            let stored: Tg = st.pts.get(&base).into_iter().flatten().filter_map(|s| st.frefs.get(&(*s, k))).flatten().copied().collect();
++            // #533: a field somebody else may have written is unknown, and still may hold what this body put there.
++            return if exact { stored } else { self.obligations(&stored).into_iter().chain(unknown()).collect() };
+         }
+         unknown()
+     }
+@@ -4010,7 +4072,10 @@ impl Ctx<'_> {
+         if let Some(audit) = &self.audit {
+             audit.borrow_mut().cur = BlockAudit::default();
+         }
++        self.addressed.block.set(bi as u32);
++        self.model_enter(bi, st);
+         self.block_body(bi, st, rep);
++        self.addr_block_end(st);
+         let fx = std::mem::take(&mut *self.fx.cur.borrow_mut());
+         self.fx.by_block.borrow_mut().insert(bi, fx);
+         if let Some(audit) = &self.audit {
+@@ -4245,6 +4310,7 @@ impl Ctx<'_> {
+         let hidden_own: Vec<Option<Own>> = hidden_ids.iter().map(|i| if let Ident::Cur(o) = i { Some(*o) } else { None }).collect();
+         let hidden_alts: Vec<Option<Pv>> = hidden.iter().zip(&hidden_ids).map(|(a, i)| if *i == Ident::Unknown { self.arena_alts(st, a) } else { None }).collect();
+         let prev = Self::snap(st, &defs);
++        let addressed = self.addr_before(st, &defs);
+         // #434: the owner a callee's returned buffer has, read before the result overwrites its destination.
+         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
+         // #467: the requirements of the callee are checked and its effects named and applied to the storage the operands name
+@@ -4281,11 +4347,9 @@ impl Ctx<'_> {
+                         call_obj_caps.extend(hc);
+                         call_obj_local_opq |= ho;
+                         if p.is_bare() && ty.is_some_and(|t| !self.tcx.is_callable(t) && self.may_hold_ref(t)) {
+-                            match self.holder_ref_targets(st, p.local) {
+-                                Some(exact) => call_obj_caps.extend(exact),
+-                                None if !st.caps_param_opaque.contains(&p.local) => call_obj_local_opq = true,
+-                                None => {}
+-                            }
++                            let (stored, exact) = self.holder_ref_targets(st, p.local);
++                            call_obj_caps.extend(stored);
++                            call_obj_local_opq |= !exact && !st.caps_param_opaque.contains(&p.local);
+                         }
+                     }
+                 }
+@@ -4409,6 +4473,10 @@ impl Ctx<'_> {
+                 st.pending.insert((dest.local, owner));
+             }
+         }
++        if !self.addressed.is_empty() {
++            self.call_homed(st, &t.kind);
++            self.addr_defined(st, addressed, false);
++        }
+     }
+ 
+     /// The safepoint condition (RFC 0008 8.4) at a `CollectionSafepoint` or a call, which may collect: no open T1
+@@ -4503,8 +4571,11 @@ impl Ctx<'_> {
+     /// The dynamic arenas an adaptive `Ref` with these targets may point into. The static type does not say whether the
+     /// runtime kind is Strong, Back or Weak, so the handle itself proves nothing: only where the target lives.
+     fn target_pairs(&self, st: &S, local: Option<Local>, tg: Option<&Tg>) -> Option<BTreeMap<Local, Root>> {
++        self.target_pairs_of(st, local.and_then(|l| st.ref_old.get(&l)), tg)
++    }
++
++    fn target_pairs_of(&self, st: &S, old: Option<&BTreeSet<Local>>, tg: Option<&Tg>) -> Option<BTreeMap<Local, Root>> {
+         let mut out = BTreeMap::new();
+-        let old = local.and_then(|l| st.ref_old.get(&l));
+         for o in tg? {
+             match o {
+                 Own::Dyn(n) => {
+@@ -5377,10 +5448,12 @@ impl Ctx<'_> {
+                         // For a non-callable object that may hold a `Ref`, resolve exact stored `frefs` when tracked; else fail closed
+                         // unless it came purely from a parameter or call result (whose argument targets are already in `hc`).
+                         if self.body.local(p.local).is_some_and(|d| !self.tcx.is_callable(d.ty) && self.may_hold_ref(d.ty)) {
+-                            match self.holder_ref_targets(st, p.local) {
+-                                Some(exact) => caps.extend(exact),
+-                                None if st.caps_param_opaque.contains(&p.local) => param_opaque = true,
+-                                None => opaque = true,
++                            let (stored, exact) = self.holder_ref_targets(st, p.local);
++                            caps.extend(stored);
++                            match exact {
++                                true => {}
++                                false if st.caps_param_opaque.contains(&p.local) => param_opaque = true,
++                                false => opaque = true,
+                             }
+                         }
+                     }
+@@ -5555,6 +5628,7 @@ impl Ctx<'_> {
+             }
+         }
+         let prev = Self::snap(st, &defs);
++        let addressed = self.addr_before(st, &defs);
+         // #434: what each relocated buffer may name (and its owner), read from the state *before* the statement: the result may
+         // overwrite its own source, and the kill below would then hide the identity being consumed.
+         let consumed: Vec<storage::Source> = dead
+@@ -5956,6 +6030,16 @@ impl Ctx<'_> {
+                 o.st.insert(add);
+             }
+         }
++        if !self.addressed.is_empty() {
++            self.addr_homed(st, &s.kind);
++            self.addr_defined(st, addressed, matches!(s.kind, StmtKind::Ref(RefOp::Store { .. })));
++            match &s.kind {
++                StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) => self.addr_closure(st, function, captures, modes),
++                StmtKind::ArenaCreateDynamic { .. } => self.model_created(st),
++                _ => {}
++            }
++            self.close_unsure(st);
++        }
+     }
+ 
+     #[allow(clippy::too_many_arguments)]
+@@ -6379,7 +6463,7 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
+             _ => None,
+         });
+         let slot = slot.expect("a Ref payload store into a variant");
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let at = |variant: u32, field: u32| cx.place_ty(&Place { local: slot.local, proj: vec![Proj::Variant(variant), Proj::Field(field)] });
+         let (held_node, held_tag, other_flag, other_n) = (at(1, 0), at(1, 1), at(2, 0), at(2, 1));
+         assert!(held_node.is_some_and(|t| checked.tcx.is_arena_ref(t)), "Held.node is a Ref: {held_node:?}");
+@@ -6463,7 +6547,7 @@ fun main(): i32 {\n    val parent: ArenaRef<Parent> = Parent(Child())\n    if va
+                 }
+             }
+         }
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: site_class.clone(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let site_of_class = |c: &str| *site_class.iter().find(|(_, k)| k.instance == c).map(|(s, _)| s).unwrap();
+         let (parent, child) = (site_of_class("Parent"), site_of_class("Child"));
+         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
+@@ -6544,7 +6628,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n
+         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+         let body = bodies.iter().find(|b| b.name == "main").unwrap();
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
+         let (parent_l, child_l) = (local_of("Parent"), local_of("Child"));
+         let n = Local(2);
+@@ -6577,7 +6661,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n
+         let body = bodies.iter().find(|b| b.name == "main").unwrap();
+         // `_2` (target) and `_3` (owner) are scoped arenas of the same lexical parent r0; `_4` is not a scoped arena of this body.
+         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let read = Local(5);
+         let create = Statement { span: Default::default(), node: None, kind: StmtKind::Ref(RefOp::Create { dst: Place::local(Local(1)), source: ArenaTarget::ObjectArena(read), target: ArenaTarget::Fresh(2), object: Operand::Const(Const::Int(0)), adaptive: false }), debug: None, region: RegionId(0) };
+         // `_3` and `_4` were both made after the target `_2` in the current instances: a Weak lease, excused by the order.
+@@ -6621,7 +6705,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n
+         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+         let body = bodies.iter().find(|b| b.name == "main").unwrap();
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class, sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class, sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let local_of = |c: &str| Local(body.locals.iter().position(|l| crate::mono::class_instance_name(&checked.tcx, checked.tcx.deref_ty(l.ty)).as_deref() == Some(c) && l.kind == LocalKind::Temp).unwrap() as u32);
+         let (holder, x) = (local_of("Parent"), local_of("Child"));
+         let field = Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] };
+@@ -6856,7 +6940,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n
+         let scoped = BTreeMap::from([(Local(2), Some(RegionId(0))), (Local(3), Some(RegionId(0)))]);
+         // A real `Ref` local: the stored value's targets are read from `refs`, never unknown.
+         let value = Local(body.locals.iter().position(|l| checked.tcx.is_managed_ref(l.ty)).expect("a Ref local") as u32);
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let read = Local(5);
+         let kind = if store {
+             StmtKind::Ref(RefOp::Store { slot: Place { local: Local(1), proj: vec![Proj::Field(0)] }, owner: ArenaTarget::ObjectArena(read), value: Operand::Copy(Place::local(value)), fresh: false, adaptive: false })
+@@ -7173,7 +7257,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n
+         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+         let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+         let body = bodies.iter().find(|b| b.name == "main").unwrap();
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let alloc = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Alloc { .. })).unwrap();
+         let mut st = s();
+         st.fo_poison.insert((7, 0));
+@@ -7526,7 +7610,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n
+             region: RegionId(0),
+         };
+         main.blocks = vec![Block { stmts: vec![], term: Some(call_term) }];
+-        let cx = Ctx { body: main, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(main), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body: main, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(main), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let mut st = protected_holder(holder, &[7]);
+         st.fo.insert((7, 0), Own::Dyn(Local(A)));
+         cx.block_body(0, &mut st, &mut |_, _| {});
+@@ -7672,7 +7756,7 @@ fun main(): i32 {
+         let body = bodies.iter().find(|b| b.name == "main").unwrap();
+         let mut sums = Summaries::default();
+         sums.contained_fields.insert(FieldId { class: "Parent".into(), index: 0 });
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let load = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if dst.is_bare() && Ctx::class_field(src).is_some())).unwrap();
+         let (holder, x) = match &load.kind {
+             StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) => (src.local, dst.local),
+@@ -7903,7 +7987,7 @@ fun main(): i32 {
+             debug: None,
+             region: RegionId(0),
+         };
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Holder".into())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Holder".into())]), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         // Case 1: poisoned field -> copy keeps `poison: true` (and `claims_unproven` stays true).
+         let mut st = protected_holder(holder, &[7]);
+         st.fo_poison.insert((7, 0));
+@@ -8098,7 +8182,7 @@ fun main(): i32 {
+         let reset_r1 = Statement { span: Default::default(), node: None, kind: StmtKind::RegionReset { region: RegionId(1), dst: Local(0) }, debug: None, region: RegionId(1) };
+         let mut sums = Summaries::default();
+         sums.contained_fields.insert(FieldId { class: "Parent".into(), index: 0 });
+-        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::from([RegionId(0), RegionId(1)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(body), site_class: BTreeMap::from([(7, "Parent".into())]), sums: &sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+ 
+         // Case 1: dynamic holder rooted by `r1` loses its root at `RegionReset(r1)`; subsequent read via `contained_fields`
+         // inherits `Root::Unrooted` (NOT a root!) and SP rejects it.
+@@ -8212,7 +8296,7 @@ fun main(): i32 {
+             debug: None,
+             region: RegionId(0),
+         };
+-        let cx = Ctx { body: &body, tcx: &tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(&body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
++        let cx = Ctx { body: &body, tcx: &tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), addressed: Addressed::default(), model: Default::default(), site_base: site_bases(&body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+         let mut st = s();
+         run_stmt(&cx, &mut st, &bare_copy);
+         assert!(st.pv[&dst].iter().any(|a| a.poison), "Vec<Class> copy (shallow object handles) from unproven source must stay poisoned: {:?}", st.pv[&dst]);
+diff --git a/src/mir/lease/addressed.rs b/src/mir/lease/addressed.rs
+new file mode 100644
+index 0000000..fed0cd4
+--- /dev/null
++++ b/src/mir/lease/addressed.rs
+@@ -0,0 +1,776 @@
++//! #533, RFC 0008 §17.1 "A variable a closure writes": the facts of a variable whose address a closure has.
++//!
++//! #569: what both prototypes share. A closure that captured a variable by address may write it whenever it runs, and nothing here says when that is.
++//! Where the facts of such a variable live is the business of `model.rs`; what they mean, what a closure adds to them, and every check is here.
++//!
++//! The targets have two roles. They say where a reference *may* point, which `AnyScoped` covers, and some of them are *obligations*: a lexical arena
++//! (`outlives`) and a scoped arena by name (I5'). `AnyScoped` does not cover those, so they are kept beside it (`Ctx::add_target`).
++
++use std::cell::{Cell, RefCell};
++use std::collections::{BTreeMap, BTreeSet};
++
++use super::calls::{covers, Wr};
++use super::e0::{planted, solver_skips, Broken};
++use super::{may_hold, merge_root, model, unknown, Alt, BlockId, Body, Ctx, Local, LocalKind, Operand, Own, Place, Pv, RefTarget, RegionId, Root, Summaries, Tg, TyCtx, S, UNTRACKED};
++use crate::hir::CaptureMode;
++use crate::mir::{ArenaTarget, Rvalue, StmtKind, TermKind, Use};
++
++/// The most targets of one kind (`Ctx::kind`) in the facts of such a variable. One more makes it unknown, or is refused.
++pub(super) const MAX_ADDR: usize = 8;
++
++/// What a variable of [`Addressed`] holds.
++#[derive(Clone, Copy, PartialEq, Eq, Debug)]
++pub(super) enum Held {
++    Ref,
++    Callable,
++    /// An object: the closure may give the variable another one (`BufEffects::homes`), or the creator does.
++    Object,
++    /// An enum, an array: what is read from it is unknown as it is.
++    Elements,
++}
++
++/// The variables of a body whose address a closure has, if it may write them or copies them to one it may write. In the body of a closure that is also what
++/// it was given by address. Fixed for a body, so nothing of it is in the state.
++#[derive(Default)]
++pub(super) struct Addressed {
++    vars: BTreeMap<Local, Var>,
++    /// The innermost parent of the scoped arenas, if their parents lie on one path: `Scope` of all of them is then `Scope` of that one.
++    inner: Option<RegionId>,
++    /// The variables a closure local has the address of, through copies and through the closures it captured. Such a closure is never in a field or a
++    /// container (the type checker sees to it), so its locals are all there is.
++    has_address: BTreeMap<Local, BTreeSet<Local>>,
++    /// Whether one of `vars` is an object: only then it matters where the objects lie that this body makes (`S::homed`).
++    objects: bool,
++    /// The blocks that may run more than once in an activation.
++    looped: BTreeSet<usize>,
++    /// `Ctx::addr_edges`.
++    edges: std::cell::OnceCell<BTreeSet<(Local, Local)>>,
++    /// The block being analysed, for the findings.
++    pub(super) block: Cell<u32>,
++    /// The state is settled: every edge is looked at again, so that the findings of this pass are all there are.
++    pub(super) settled: Cell<bool>,
++    acc: RefCell<Found>,
++}
++
++pub(super) struct Var {
++    pub(super) held: Held,
++    /// A closure may write it. If not, an assignment of this body still replaces what it held.
++    pub(super) written: bool,
++    /// The variables some closure of this body copies it to (`Writes`). If its facts grow, theirs do.
++    pub(super) to: Vec<Local>,
++    /// A container of handles: from the first closure that may write it, nothing is known of what it holds.
++    elements: bool,
++    /// Where the first closure that has the address is made. A finding about what closures write is told there, whatever the order of the analysis.
++    at: BlockId,
++}
++
++/// What the analysis found on any visit of any block. A state only grows until it is settled, so nothing of it is untrue of the settled one, and a
++/// loop that already knows a target at its head does not hide it.
++#[derive(Default)]
++pub(super) struct Found {
++    /// A lease a closure may put into the variable, and the scoped arena outside whose scope the variable lives (`AnyScoped`: some arena).
++    escapes: BTreeMap<(Local, Own), BlockId>,
++    /// Variables with more lexical targets than are kept.
++    lexical: BTreeMap<Local, BlockId>,
++    /// `Ref` variables a closure may write an unknown target into. It is no scoped arena as long as `adap_open` is false, on every path.
++    adaptive: BTreeMap<Local, BlockId>,
++    adap_seen: bool,
++    /// Closure variables given an environment that ends with this body.
++    env: BTreeMap<Local, BlockId>,
++}
++
++/// The facts of one variable: the targets of the reference, or of what the closure in it captured. `tg` is `None` if it was never assigned.
++#[derive(Clone)]
++#[derive(PartialEq, Eq, Debug, Default)]
++pub(super) struct Facts {
++    pub(super) tg: Option<Tg>,
++    pub(super) old: BTreeSet<Local>,
++    pub(super) carrier: Option<Tg>,
++    pub(super) pairs: Option<BTreeMap<Local, Root>>,
++}
++
++/// The value of one write: its targets, and which of them may be an earlier instance.
++pub(super) type Value = (Tg, BTreeSet<Local>);
++
++/// All ways of a pointer as one: every arena with the weakest root it has on some way, or no proof if one way has none.
++pub(super) fn pairs_of(pv: Option<&Pv>) -> Option<BTreeMap<Local, Root>> {
++    let mut out = BTreeMap::new();
++    for a in pv.filter(|v| !v.is_empty())? {
++        merge_pairs(&mut out, a.pairs.as_ref()?);
++    }
++    Some(out)
++}
++
++pub(super) fn merge_pairs(into: &mut BTreeMap<Local, Root>, from: &BTreeMap<Local, Root>) {
++    for (n, r) in from {
++        let r = merge_root(into.get(n), r);
++        into.insert(*n, r);
++    }
++}
++
++impl Addressed {
++    pub(super) fn of(body: &Body, tcx: &TyCtx, sums: &Summaries, scoped: &BTreeMap<Local, Option<RegionId>>) -> Addressed {
++        let literals = || body.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { .. })));
++        if !model::ACTIVE || !body.env_modes.contains(&CaptureMode::ByAddress) && !literals() {
++            return Addressed::default();
++        }
++        let mut vars: BTreeMap<Local, Var> = BTreeMap::new();
++        let mut has_address: BTreeMap<Local, BTreeSet<Local>> = BTreeMap::new();
++        let mut add = |bi: usize, l: Local, written: bool, to: Option<Local>| {
++            let Some(held) = body.local(l).and_then(|d| Held::of(body, tcx, d.ty)) else { return };
++            let elements = || held == Held::Elements || body.local(l).is_some_and(|d| is_container(body, tcx, d.ty));
++            let v = vars.entry(l).or_insert_with(|| Var { held, written: false, to: Vec::new(), elements: elements(), at: BlockId(bi as u32) });
++            v.written |= written;
++            v.to.extend(to.filter(|t| !v.to.contains(t)));
++        };
++        for (bi, s) in body.blocks.iter().enumerate().flat_map(|(bi, b)| b.stmts.iter().map(move |s| (bi, s))) {
++            // Every way a statement makes a value is named, so a new one that takes an address does not compile until it is looked at.
++            let StmtKind::Assign(_, r) = &s.kind else { continue };
++            match r {
++                Rvalue::Closure { function, captures, modes, .. } => {
++                    let var = |i: usize| captures.get(i).filter(|_| modes.get(i) == Some(&CaptureMode::ByAddress)).and_then(Operand::place).map(|p| p.local);
++                    for (i, l) in written(function, captures, modes, sums) {
++                        let nil = matches!(sums.closure_writes.get(function).and_then(|w| w.get(&i)), Some(Wr::Known(from)) if from.is_empty());
++                        if nil && planted(Broken::NilIsNever) {
++                            continue;
++                        }
++                        add(bi, l, true, None);
++                        if let Some(Wr::Known(from)) = sums.closure_writes.get(function).and_then(|w| w.get(&i)) {
++                            for src in from.iter().filter_map(|t| if let RefTarget::Arg(j) = t { var(*j) } else { None }) {
++                                add(bi, src, false, Some(l));
++                            }
++                        }
++                    }
++                }
++                Rvalue::Use(_) | Rvalue::Binary(..) | Rvalue::Unary(..) | Rvalue::Cast(..) | Rvalue::Len(_) | Rvalue::Slice { .. } => {}
++            }
++        }
++        for (bi, s) in body.blocks.iter().enumerate().flat_map(|(bi, b)| b.stmts.iter().map(move |s| (bi, s))) {
++            if let StmtKind::Assign(_, Rvalue::Closure { captures, modes, .. }) = &s.kind {
++                containers(body, tcx, captures, modes).for_each(|l| add(bi, l, true, None));
++            }
++        }
++        for (l, _) in params(body).filter(|(_, m)| *m == CaptureMode::ByAddress) {
++            add(0, l, true, None);
++        }
++        loop {
++            let before = has_address.values().map(BTreeSet::len).sum::<usize>();
++            for s in body.blocks.iter().flat_map(|b| &b.stmts) {
++                let (dst, from): (&Place, BTreeSet<Local>) = match &s.kind {
++                    StmtKind::Assign(d, Rvalue::Closure { captures, modes, .. }) => {
++                        let held = |(c, m): (&Operand, &CaptureMode)| {
++                            let l = c.place()?.local;
++                            let mut of = has_address.get(&l).cloned().unwrap_or_default();
++                            of.extend((*m == CaptureMode::ByAddress).then_some(l));
++                            Some(of)
++                        };
++                        (d, captures.iter().zip(modes).filter_map(held).flatten().collect())
++                    }
++                    StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) | StmtKind::Move { dst: d, src: x } | StmtKind::CopyInto { dst: d, src: x, .. } | StmtKind::Borrow { dst: d, src: x, .. } => {
++                        (d, has_address.get(&x.local).cloned().unwrap_or_default())
++                    }
++                    _ => continue,
++                };
++                if !from.is_empty() {
++                    has_address.entry(dst.local).or_default().extend(from);
++                }
++            }
++            if before == has_address.values().map(BTreeSet::len).sum::<usize>() {
++                break;
++            }
++        }
++        let encloses = |r: RegionId, p: RegionId| std::iter::successors(Some(r), |x| body.regions[x.0 as usize].parent).any(|x| x == p);
++        let parents: Option<BTreeSet<RegionId>> = scoped.values().copied().collect();
++        let inner = parents.and_then(|ps| ps.iter().copied().find(|r| ps.iter().all(|p| encloses(*r, *p))));
++        let objects = vars.values().any(|v| v.held == Held::Object);
++        let looped = if vars.is_empty() { BTreeSet::new() } else { looped(body) };
++        Addressed { vars, inner, has_address, objects, looped, ..Addressed::default() }
++    }
++
++    pub(super) fn in_loop(&self, block: usize) -> bool {
++        self.looped.contains(&block)
++    }
++
++    /// Nothing to follow: no closure has an address to write to, and none has one to read from.
++    pub(super) fn is_empty(&self) -> bool {
++        self.vars.is_empty() && self.has_address.is_empty()
++    }
++
++    pub(super) fn is_written(&self, l: Local) -> bool {
++        self.vars.get(&l).is_some_and(|v| v.written)
++    }
++
++    pub(super) fn var(&self, l: Local) -> Option<&Var> {
++        self.vars.get(&l)
++    }
++
++    pub(super) fn vars(&self) -> impl Iterator<Item = (Local, &Var)> {
++        self.vars.iter().map(|(l, v)| (*l, v))
++    }
++
++    /// The variables a closure copies `l` to.
++    pub(super) fn to(&self, l: Local) -> &[Local] {
++        self.vars.get(&l).filter(|_| !solver_skips(Broken::Edge)).map_or(&[], |v| &v.to)
++    }
++
++    /// The accumulators, taken out: the pass that follows starts with empty ones.
++    pub(super) fn take_found(&self) -> Found {
++        std::mem::take(&mut *self.acc.borrow_mut())
++    }
++
++    pub(super) fn put_found(&self, f: Found) {
++        self.acc.replace(f);
++    }
++
++    pub(super) fn holds(&self, l: Local, held: Held) -> bool {
++        self.vars.get(&l).is_some_and(|v| v.held == held)
++    }
++}
++
++impl Held {
++    fn of(body: &Body, tcx: &TyCtx, ty: crate::ty::TyId) -> Option<Held> {
++        if tcx.is_managed_ref(ty) {
++            Some(Held::Ref)
++        } else if tcx.is_callable(ty) {
++            Some(Held::Callable)
++        } else if tcx.holds_object(ty) {
++            Some(Held::Object)
++        } else {
++            may_hold(body, tcx, ty, |tcx, t| tcx.is_managed_ref(t) || tcx.is_callable(t)).then_some(Held::Elements)
++        }
++    }
++}
++
++/// The blocks from which there is a way back to them.
++fn looped(body: &Body) -> BTreeSet<usize> {
++    let next = |b: usize| body.blocks[b].term.iter().flat_map(|t| t.kind.successors()).map(|b| b.0 as usize).collect::<Vec<_>>();
++    // Without an edge to an earlier or the same block there is none; that is most bodies.
++    if (0..body.blocks.len()).all(|b| next(b).iter().all(|n| *n > b)) {
++        return BTreeSet::new();
++    }
++    let back = |b: usize| {
++        let (mut seen, mut work) = (BTreeSet::new(), next(b));
++        while let Some(n) = work.pop() {
++            if seen.insert(n) {
++                work.extend(next(n));
++            }
++        }
++        seen.contains(&b)
++    };
++    (0..body.blocks.len()).filter(|b| back(*b)).collect()
++}
++
++/// Whether a value of the type has buffers of handles behind it.
++fn is_container(body: &Body, tcx: &TyCtx, ty: crate::ty::TyId) -> bool {
++    let handles = |tcx: &TyCtx, t| tcx.is_managed_ref(t) || tcx.is_callable(t);
++    may_hold(body, tcx, ty, |tcx, t| tcx.any_buf_elem(t).is_some_and(|e| may_hold(body, tcx, e, handles)))
++}
++
++/// The containers a closure has the address of. A write of an element is no write of the variable, so nothing says that the body makes none.
++fn containers<'a>(body: &'a Body, tcx: &'a TyCtx, captures: &'a [Operand], modes: &'a [CaptureMode]) -> impl Iterator<Item = Local> + 'a {
++    let by_address = captures.iter().zip(modes).filter(|(_, m)| **m == CaptureMode::ByAddress);
++    by_address.filter_map(|(c, _)| Some(c.place()?.local)).filter(|l| body.local(*l).is_some_and(|d| is_container(body, tcx, d.ty)))
++}
++
++/// The captures by address that the body of the closure may write, with their variables.
++fn written<'a>(function: &'a str, captures: &'a [Operand], modes: &'a [CaptureMode], sums: &'a Summaries) -> impl Iterator<Item = (usize, Local)> + 'a {
++    let by_address = captures.iter().zip(modes).enumerate().filter(|(_, (_, m))| **m == CaptureMode::ByAddress);
++    by_address.filter_map(|(i, (c, _))| Some((i, c.place()?.local))).filter(|(i, _)| sums.capture_read_only(function, *i) != Some(true))
++}
++
++/// Whether the body makes a closure that may write a reference or a closure variable of it: then it has facts Phase B does not know (`closure_writes`).
++pub(super) fn makes_a_writer(body: &Body, tcx: &TyCtx, sums: &Summaries) -> bool {
++    model::ACTIVE && body.blocks.iter().flat_map(|b| &b.stmts).any(|s| {
++        matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. })
++            if written(function, captures, modes, sums).any(|(_, l)| body.local(l).is_some_and(|d| Held::of(body, tcx, d.ty).is_some())))
++    })
++}
++
++/// The captures a closure body gets, in the order of its first arguments, with their modes.
++fn params(body: &Body) -> impl Iterator<Item = (Local, CaptureMode)> + '_ {
++    let args = body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).map(|(i, _)| Local(i as u32));
++    args.zip(body.env_modes.iter().copied())
++}
++
++impl Ctx<'_> {
++    /// Whether something else than `AnyScoped` has to know the target: a lexical arena, or a scoped one of this body.
++    fn is_obligation(&self, o: Own) -> bool {
++        matches!(o, Own::Lex(_)) || matches!(o, Own::Dyn(n) if self.scoped.contains_key(&n))
++    }
++
++    /// The part of `tg` that `AnyScoped` does not cover.
++    pub(super) fn obligations(&self, tg: &Tg) -> Tg {
++        if !model::ACTIVE || planted(Broken::Poison) {
++            return Tg::new();
++        }
++        tg.iter().copied().filter(|o| self.is_obligation(*o)).collect()
++    }
++
++    /// Adds a target to the facts of `l` and nothing is ever taken out. Of each kind at most [`MAX_ADDR`] are kept: another scoped arena, or any other,
++    /// makes the target unknown, which covers it, and a lexical one is refused. An arena that `AnyScoped` covers is not added beside it.
++    pub(super) fn add_target(&self, l: Local, tg: &mut Tg, o: Own) -> bool {
++        let kind = |o: &Own| (matches!(o, Own::Lex(_)), self.is_obligation(*o));
++        if tg.contains(&o) || o != Own::AnyScoped && !self.is_obligation(o) && tg.contains(&Own::AnyScoped) {
++            return false;
++        }
++        if o == Own::AnyScoped || tg.iter().filter(|x| **x != Own::AnyScoped && kind(x) == kind(&o)).count() < MAX_ADDR {
++            return tg.insert(o);
++        }
++        if planted(Broken::Overflow) && self.is_obligation(o) {
++            return tg.insert(Own::NotScoped);
++        }
++        if matches!(o, Own::Lex(_)) {
++            self.addressed.acc.borrow_mut().lexical.entry(l).or_insert(self.made_at(l));
++            return false;
++        }
++        tg.insert(Own::AnyScoped)
++    }
++
++    /// Adds `from` to the facts of `l`: whether a target or a mark of an earlier instance is new.
++    pub(super) fn add_facts(&self, l: Local, into: &mut Tg, old: &mut BTreeSet<Local>, from: &Tg, from_old: &BTreeSet<Local>) -> bool {
++        let mut grew = false;
++        let lost = |o: &Own| matches!(o, Own::Lex(_)) && planted(Broken::Lexical) || matches!(o, Own::Dyn(n) if self.scoped.contains_key(n)) && planted(Broken::Scoped);
++        for o in from.iter().filter(|o| !lost(o)) {
++            grew |= self.add_target(l, into, *o);
++        }
++        if planted(Broken::Generation) {
++            return grew;
++        }
++        for d in from_old.iter().filter(|d| into.contains(&Own::Dyn(**d))) {
++            grew |= old.insert(*d);
++        }
++        grew
++    }
++
++    pub(super) fn addr_facts(&self, st: &S, l: Local) -> Facts {
++        match self.body.local(l).and_then(|d| Held::of(self.body, self.tcx, d.ty)) {
++            Some(Held::Object) => Facts { carrier: self.home_of(st, l).map(|o| BTreeSet::from([o])), ..Facts::default() },
++            Some(Held::Elements) => Facts::default(),
++            Some(Held::Callable) => {
++                let mut tg = st.caps.get(&l).cloned().unwrap_or_default();
++                if st.caps_opaque.contains(&l) || st.caps_param_opaque.contains(&l) {
++                    tg.extend(unknown());
++                }
++                Facts { tg: Some(tg), old: BTreeSet::new(), carrier: None, pairs: None }
++            }
++            _ => Facts { tg: st.refs.get(&l).cloned(), old: st.ref_old.get(&l).cloned().unwrap_or_default(), carrier: st.carrier.get(&l).cloned(), pairs: pairs_of(st.pv.get(&l)) },
++        }
++    }
++
++    pub(super) fn set_addr_facts(&self, st: &mut S, l: Local, f: Facts) {
++        let tg = f.tg.unwrap_or_else(unknown);
++        // "Unknown" because there were too many scoped arenas is not the unknown that an adaptive `Ref` may be narrowed from (RFC 0008 §17.1).
++        let scoped = tg.iter().filter(|o| matches!(o, Own::Dyn(n) if self.scoped.contains_key(n))).count();
++        st.adap_open |= scoped >= MAX_ADDR && tg.contains(&Own::AnyScoped);
++        if self.addressed.holds(l, Held::Callable) {
++            if tg.contains(&Own::AnyScoped) {
++                st.caps_opaque.insert(l);
++            }
++            st.caps.insert(l, tg);
++            return;
++        }
++        st.refs.insert(l, tg);
++        if f.old.is_empty() {
++            st.ref_old.remove(&l);
++        } else {
++            st.ref_old.insert(l, f.old);
++        }
++        st.carrier.insert(l, f.carrier.unwrap_or_else(unknown));
++        st.pv.insert(l, BTreeSet::from([Alt { pairs: f.pairs, obs: BTreeSet::new(), poison: false }]));
++        // Which object the variable names is no longer known.
++        st.oid.remove(&l);
++    }
++
++    /// The facts of the variables a statement or a call is about to define, read before it does.
++    pub(super) fn addr_before(&self, st: &S, defs: &[Local]) -> Vec<(Local, Facts)> {
++        if self.addressed.is_empty() {
++            return Vec::new();
++        }
++        defs.iter().filter(|d| self.addressed.vars.contains_key(d)).map(|d| (*d, self.addr_facts(st, *d))).collect()
++    }
++
++    /// The variables of `before` were defined, and the state has the facts of what was assigned. `stored`: by a `Store`, the one way to write a reference
++    /// that says what it acquires.
++    pub(super) fn addr_defined(&self, st: &mut S, before: Vec<(Local, Facts)>, stored: bool) {
++        for (l, was) in before {
++            let var = &self.addressed.vars[&l];
++            if var.elements && self.model_open(st, l) {
++                st.caps_opaque.insert(l);
++            }
++            match var.held {
++                Held::Elements => continue,
++                Held::Object => {
++                    if self.is_param(l) {
++                        self.note_home(st, l);
++                    }
++                    if self.model_open(st, l) {
++                        self.unsure(st, l);
++                    }
++                    // The creator keeps the object where it was: it writes one of the same arena, or one made in `home(l)`.
++                    let now = self.home_of(st, l).map(|o| BTreeSet::from([o]));
++                    let kept = now.is_some() && was.carrier == now || self.stays_home(st, l) || planted(Broken::HomeCreator);
++                    self.model_object(st, l, kept);
++                    continue;
++                }
++                Held::Ref | Held::Callable => {}
++            }
++            let now = self.addr_facts(st, l);
++            let reference = self.addressed.holds(l, Held::Ref);
++            if self.is_param(l) {
++                let nothing_else = BTreeSet::from([Own::AnyScoped]);
++                self.note_write(l, if stored || !reference { now.tg.as_ref().unwrap_or(&nothing_else) } else { &nothing_else });
++                if st.local_env.contains(&l) {
++                    self.addressed.acc.borrow_mut().env.entry(l).or_insert(self.here());
++                }
++            }
++            if self.model_open(st, l) && self.addressed.is_written(l) {
++                self.model_defined(st, l, was, now);
++                continue;
++            }
++            // An entry says that the variable was assigned, also if nothing is known about the value (`join_private`).
++            if reference {
++                st.refs.entry(l).or_insert_with(unknown);
++            }
++            self.model_propagate(st, vec![l]);
++        }
++    }
++
++    /// Every place the object in `l` may be, and what it reaches: a name of it may lead to an object this body does not know. Nothing is taken away from
++    /// the facts of these places, they only prove less (`S::unsure`).
++    pub(super) fn unsure(&self, st: &mut S, l: Local) {
++        if planted(Broken::Identity) {
++            return;
++        }
++        let sites: Vec<u32> = st.pts.get(&l).into_iter().flatten().copied().filter(|s| *s != UNTRACKED).collect();
++        st.unsure.extend(sites);
++        self.close_unsure(st);
++    }
++
++    pub(super) fn close_unsure(&self, st: &mut S) {
++        if st.unsure.is_empty() {
++            return;
++        }
++        let mut work: Vec<u32> = st.unsure.iter().copied().collect();
++        while let Some(s) = work.pop() {
++            for next in st.fobjs.range((s, 0)..=(s, u32::MAX)).flat_map(|(_, n)| n) {
++                if *next != UNTRACKED && st.unsure.insert(*next) {
++                    work.push(*next);
++                }
++            }
++        }
++    }
++
++    /// The body of a closure gives a captured variable another object: proven to be in the arena of the one it had, on every write?
++    fn note_home(&self, st: &mut S, l: Local) {
++        let Some(i) = self.arg_pos(l) else { return };
++        let kept = st.homed.get(&l).filter(|(home, _)| *home == l).map(|(_, by)| by.clone()).or(planted(Broken::HomeClosure).then(BTreeSet::new));
++        if kept.is_none() {
++            st.homed.retain(|_, (home, _)| *home != l);
++        }
++        let mut homes = self.fx.homes.borrow_mut();
++        let all = homes.entry(i).or_insert(Some(BTreeSet::new()));
++        *all = all.take().zip(kept).map(|(mut a, b)| {
++            a.extend(b);
++            a
++        });
++    }
++
++    /// What closure `function` may do to the object in its capture `i`: `None`, only change it; `Some(kept)`, replace it.
++    pub(super) fn replaces(&self, function: &str, i: usize) -> Option<bool> {
++        let kept = |by: &Option<BTreeSet<String>>| by.as_ref().is_some_and(|by| by.iter().all(|c| self.sums.ret_in_sink.contains(c)));
++        self.sums.closure_homes.get(function).map_or(Some(false), |h| h.get(&i).map(kept))
++    }
++
++    /// Whether the object `l` holds is proven to lie where the one before it lay.
++    fn stays_home(&self, st: &S, l: Local) -> bool {
++        st.homed.get(&l).is_some_and(|(home, by)| *home == l && by.iter().all(|c| self.sums.ret_in_sink.contains(c)))
++    }
++
++    /// `S::homed` after a statement that makes or copies an object.
++    pub(super) fn addr_homed(&self, st: &mut S, s: &StmtKind) {
++        if !self.addressed.objects {
++            return;
++        }
++        let (dst, home) = match s {
++            StmtKind::Alloc { dst, arena: ArenaTarget::Home(l), .. } => (dst, Some((*l, BTreeSet::new()))),
++            StmtKind::Alloc { dst, .. } => (dst, None),
++            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) | StmtKind::Move { dst, src: x } => (dst, st.homed.get(&x.local).filter(|_| x.is_bare()).cloned()),
++            _ => return s.walk(&mut |u| {
++                if let Use::Def(p) = u {
++                    st.homed.retain(|l, _| !p.is_bare() || *l != p.local);
++                }
++            }),
++        };
++        self.set_homed(st, dst, home);
++    }
++
++    /// The result of a call that has `home(l)` as its sink, if the callee is proven to return an object of its sink.
++    pub(super) fn call_homed(&self, st: &mut S, t: &TermKind) {
++        if let TermKind::Call { callee, hidden, dest, .. } = Some(t).filter(|_| self.addressed.objects).unwrap_or(&TermKind::Return) {
++            let home = hidden.last().and_then(|a| if let ArenaTarget::Home(l) = a { Some((*l, BTreeSet::from([callee.clone()]))) } else { None });
++            self.set_homed(st, dest, home.filter(|_| self.addressed.objects));
++        }
++    }
++
++    fn set_homed(&self, st: &mut S, dst: &Place, home: Option<(Local, BTreeSet<String>)>) {
++        if dst.is_bare() {
++            st.homed.remove(&dst.local);
++            st.homed.extend(home.map(|h| (dst.local, h)));
++        }
++    }
++
++    /// `(a, v)`: some closure of this body copies `a` to `v`. Read from the literals and the contracts again, not from what the solver used.
++    pub(super) fn addr_edges(&self) -> &BTreeSet<(Local, Local)> {
++        self.addressed.edges.get_or_init(|| self.edges_of_literals())
++    }
++
++    fn edges_of_literals(&self) -> BTreeSet<(Local, Local)> {
++        let mut out = BTreeSet::new();
++        for s in self.body.blocks.iter().flat_map(|b| &b.stmts) {
++            let StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) = &s.kind else { continue };
++            for (i, v) in written(function, captures, modes, self.sums) {
++                let Some(Wr::Known(from)) = self.sums.closure_writes.get(function).and_then(|w| w.get(&i)) else { continue };
++                for j in from.iter().filter_map(|t| if let RefTarget::Arg(j) = t { Some(*j) } else { None }) {
++                    let by_address = modes.get(j) == Some(&CaptureMode::ByAddress);
++                    out.extend(captures.get(j).filter(|_| by_address).and_then(Operand::place).map(|a| (a.local, v)));
++                }
++            }
++        }
++        out
++    }
++
++    /// What the variables a closure has the address of may hold **now**: the closure reads them when it runs, not when it was made.
++    pub(super) fn addr_reached(&self, st: &S, closure: Local) -> (Tg, bool) {
++        let (mut out, mut opaque) = (Tg::new(), false);
++        if planted(Broken::Reverse) {
++            return (out, opaque);
++        }
++        for l in self.addressed.has_address.get(&closure).into_iter().flatten() {
++            if self.is_ref_local(*l) {
++                out.extend(self.place_targets(st, &Place::local(*l)));
++            } else {
++                out.extend(st.caps.get(l).into_iter().flatten().copied());
++                opaque |= st.caps_opaque.contains(l);
++            }
++        }
++        (out, opaque)
++    }
++
++    fn made_at(&self, l: Local) -> BlockId {
++        self.addressed.vars.get(&l).map_or(BlockId(0), |v| v.at)
++    }
++
++    fn here(&self) -> BlockId {
++        BlockId(self.addressed.block.get())
++    }
++
++    pub(super) fn is_param(&self, l: Local) -> bool {
++        self.body.local(l).is_some_and(|d| d.kind == LocalKind::Arg)
++    }
++
++    /// The body of a closure writes a value with these targets into what it has by address: part of its contract (`Writes`).
++    pub(super) fn note_write(&self, l: Local, tg: &Tg) {
++        let Some(i) = self.arg_pos(l).filter(|_| !planted(Broken::WriteSite)) else { return };
++        let of: Option<BTreeSet<RefTarget>> = tg.iter().map(|o| self.cap_target_of(*o)).collect();
++        self.fx.writes.borrow_mut().entry(i).or_insert(Wr::Known(BTreeSet::new())).join(of.map_or(Wr::Unknown, Wr::Known));
++    }
++
++    /// Whether variable `l` lives inside the scope of every scoped arena of this body.
++    fn inside_every_scope(&self, l: Local) -> bool {
++        self.scoped.is_empty() || self.addressed.inner.is_some_and(|p| self.home_in_scope(l, p))
++    }
++
++    /// What a closure stores into `l` is a counted lease of the arena `l` lives in. A variable a closure body has by address lives in its caller.
++    fn home_in_scope(&self, l: Local, p: RegionId) -> bool {
++        self.body.local(l).is_some_and(|d| d.kind != LocalKind::Arg && self.in_scope(self.eff(d.region), p))
++    }
++
++    /// Conf (RFC 5.4) for a store that a closure makes into `l`. It is asked for what is stored, whatever `l` was known to hold. No exemption for a lease
++    /// that is not counted: it rests on the order of the arenas, and a variable outside the scope of an arena is never younger than it.
++    pub(super) fn addr_check(&self, l: Local, tg: &Tg) {
++        let mut acc = self.addressed.acc.borrow_mut();
++        for t in tg {
++            let escapes = match t {
++                Own::AnyScoped if self.body.local(l).is_some_and(|d| self.tcx.is_adap_ref(d.ty)) => {
++                    acc.adaptive.entry(l).or_insert(self.made_at(l));
++                    false
++                }
++                Own::AnyScoped => !self.inside_every_scope(l),
++                Own::Dyn(n) => self.scoped.get(n).is_some_and(|p| !p.is_some_and(|p| self.home_in_scope(l, p))),
++                _ => false,
++            };
++            if escapes {
++                acc.escapes.entry((l, *t)).or_insert(self.made_at(l));
++            }
++        }
++    }
++
++    /// `f` with one more value a closure may have written: `None` if that is no news.
++    pub(super) fn grown(&self, st: &S, l: Local, f: Facts, (from, from_old): &Value) -> Option<Facts> {
++        // Never assigned: the closure may be the first to do it.
++        let assigned = f.tg.is_some();
++        let (mut tg, mut old) = (f.tg.unwrap_or_default(), f.old);
++        if !self.add_facts(l, &mut tg, &mut old, from, from_old) {
++            return None;
++        }
++        // Who holds the lease is what the body of the closure says, and it is not checked for a variable of its caller.
++        let mut carrier = f.carrier.unwrap_or_else(unknown);
++        if planted(Broken::Carrier) {
++            carrier.clear();
++        } else {
++            self.add_target(l, &mut carrier, Own::AnyScoped);
++        }
++        // Where the new targets live decides for them, as for the result of a call (#473).
++        if planted(Broken::Protection) {
++            return Some(Facts { tg: Some(tg), old, carrier: Some(carrier), pairs: f.pairs });
++        }
++        let known = if assigned { f.pairs } else { Some(BTreeMap::new()) };
++        let pairs = known.and_then(|mut a| {
++            merge_pairs(&mut a, &self.target_pairs_of(st, Some(&old), Some(&tg))?);
++            Some(a)
++        });
++        Some(Facts { tg: Some(tg), old, carrier: Some(carrier), pairs })
++    }
++
++    /// A closure was made. From here on what its body says it writes (`Writes`) may be in the variables it has the address of. What it captured by value is
++    /// what the operand is now, whatever the variable is given later.
++    pub(super) fn addr_closure(&self, st: &mut S, function: &str, captures: &[Operand], modes: &[CaptureMode]) {
++        if !model::ACTIVE {
++            return;
++        }
++        for l in containers(self.body, self.tcx, captures, modes) {
++            self.model_expose(st, l);
++            st.caps_opaque.insert(l);
++        }
++        for (i, l) in written(function, captures, modes, self.sums).filter(|(_, l)| self.addressed.is_written(*l)) {
++            let Var { held, elements, .. } = self.addressed.vars[&l];
++            self.model_expose(st, l);
++            if elements {
++                st.caps_opaque.insert(l);
++            }
++            match held {
++                Held::Elements => {}
++                Held::Object => {
++                    if let Some(kept) = self.replaces(function, i) {
++                        self.unsure(st, l);
++                        self.model_object(st, l, kept);
++                    }
++                }
++                Held::Ref | Held::Callable => {
++                    let values = self.written_values(st, function, i, captures, modes);
++                    self.model_written(st, l, values);
++                }
++            }
++        }
++    }
++
++    /// The arena an object is proven to lie in, in its current instance.
++    pub(super) fn home_of(&self, st: &S, l: Local) -> Option<Own> {
++        st.f.get(&l).copied().filter(|o| st.placed.contains(&l) && Self::pv_consistent(st, l, *o))
++    }
++
++    fn written_values(&self, st: &S, function: &str, i: usize, captures: &[Operand], modes: &[CaptureMode]) -> Vec<Value> {
++        let nothing = (unknown(), BTreeSet::new());
++        match self.sums.closure_writes.get(function).map(|w| w.get(&i)) {
++            None | Some(Some(Wr::Unknown)) => if planted(Broken::UnknownIsNever) { Vec::new() } else { vec![nothing] },
++            Some(None) => Vec::new(),
++            Some(Some(Wr::Known(from))) => from
++                .iter()
++                .map(|t| match t {
++                    RefTarget::FreshFree => (BTreeSet::from([Own::Fresh]), BTreeSet::new()),
++                    RefTarget::Arg(j) => {
++                        let kept = modes.get(*j) == Some(&CaptureMode::ByAddress) || self.sums.capture_read_only(function, *j) == Some(true);
++                        captures.get(*j).filter(|_| kept).map_or(nothing.clone(), |c| self.value_of(st, c))
++                    }
++                })
++                .collect(),
++        }
++    }
++
++    /// The targets of a captured reference, or of what a captured closure captured, with the marks of earlier instances.
++    fn value_of(&self, st: &S, c: &Operand) -> (Tg, BTreeSet<Local>) {
++        match c.place() {
++            None => (Tg::new(), BTreeSet::new()),
++            Some(p) if p.is_bare() && self.body.local(p.local).is_some_and(|d| matches!(Held::of(self.body, self.tcx, d.ty), Some(Held::Ref | Held::Callable))) => {
++                let f = self.addr_facts(st, p.local);
++                (f.tg.unwrap_or_else(unknown), f.old)
++            }
++            Some(_) => (unknown(), BTreeSet::new()),
++        }
++    }
++
++    /// The part of a join for the variables that are this body's own on both sides (`private`): one with no entry was not assigned on that path (`verify.rs`
++    /// refuses to read it then), so the other side says what it holds.
++    pub(super) fn join_private(&self, old: &S, new: &S, st: &mut S, private: impl Fn(Local) -> bool) {
++        for l in self.addressed.vars.iter().filter(|(l, v)| v.held == Held::Ref && private(**l)).map(|(l, _)| *l) {
++            match (old.refs.get(&l), new.refs.get(&l)) {
++                (Some(a), Some(b)) => {
++                    let (mut tg, mut marks) = (a.clone(), old.ref_old.get(&l).cloned().unwrap_or_default());
++                    self.add_facts(l, &mut tg, &mut marks, b, &new.ref_old.get(&l).cloned().unwrap_or_default());
++                    // No entry on both sides stays none: that is unknown already.
++                    if old.carrier.contains_key(&l) || new.carrier.contains_key(&l) {
++                        let mut carrier = old.carrier.get(&l).cloned().unwrap_or_else(unknown);
++                        for o in new.carrier.get(&l).cloned().unwrap_or_else(unknown) {
++                            self.add_target(l, &mut carrier, o);
++                        }
++                        st.carrier.insert(l, carrier);
++                    }
++                    st.refs.insert(l, tg);
++                    if !marks.is_empty() {
++                        st.ref_old.insert(l, marks);
++                    }
++                }
++                (Some(_), None) | (None, Some(_)) => {
++                    let side = if old.refs.contains_key(&l) { old } else { new };
++                    st.refs.insert(l, side.refs[&l].clone());
++                    st.carrier.extend(side.carrier.get(&l).map(|c| (l, c.clone())));
++                    st.pv.extend(side.pv.get(&l).map(|v| (l, v.clone())));
++                }
++                (None, None) => {}
++            }
++        }
++        self.close_unsure(st);
++    }
++
++    /// At the end of a block: whether a `Ref` into a scoped arena may exist while a closure can write one.
++    pub(super) fn addr_block_end(&self, st: &S) {
++        if self.addressed.is_empty() {
++            return;
++        }
++        if st.adap_open && self.addressed.vars.keys().any(|l| self.model_open(st, *l)) {
++            self.addressed.acc.borrow_mut().adap_seen = true;
++        }
++    }
++
++    pub(super) fn addr_findings(&self) -> super::Found {
++        if self.addressed.is_empty() && !self.sums.closure_writes.contains_key(&self.body.name) {
++            return super::Found::new();
++        }
++        let mut acc = self.addressed.acc.borrow_mut();
++        let acc = &mut *acc;
++        if acc.adap_seen {
++            for (l, b) in acc.adaptive.iter().filter(|(l, _)| !self.inside_every_scope(**l)) {
++                acc.escapes.entry((*l, Own::AnyScoped)).or_insert(*b);
++            }
++        }
++        let escapes = std::mem::take(&mut acc.escapes);
++        let escapes = escapes.iter().map(|((l, t), b)| {
++            let (what, scope) = match t {
++                Own::Dyn(n) => (format!("a reference into scoped arena {t:?}"), self.scoped.get(n).copied().flatten().map_or("its scope".to_string(), |p| format!("Scope(parent r{})", p.0))),
++                _ => ("a reference that may point into a scoped arena".to_string(), "the scope of every one".to_string()),
++            };
++            (*b, None, format!("Conf: a closure may store {what} into `_{}`, which lives outside {scope}", l.0))
++        });
++        let lexical = acc.lexical.iter().map(|(l, b)| (*b, None, format!("T1: `_{}`, which a closure has the address of, may point into more than {MAX_ADDR} lexical arenas", l.0)));
++        // The contract the callers rely on was found in Phase B. It is proven again whenever the body is analysed.
++        let broken = self.sums.closure_writes.get(&self.body.name).filter(|said| !covers(said, &self.fx.writes.borrow()));
++        let broken = broken.map(|said| (BlockId(0), None, format!("closure summary: the body writes {:?}, its contract says {said:?}", self.fx.writes.borrow())));
++        let homes = self.sums.closure_homes.get(&self.body.name).filter(|said| {
++            let within = |a: &Option<BTreeSet<String>>, b: &Option<BTreeSet<String>>| b.as_ref().is_none_or(|b| a.as_ref().is_some_and(|a| a.is_subset(b)));
++            !self.fx.homes.borrow().iter().all(|(i, kept)| said.get(i).is_some_and(|s| within(kept, s)))
++        });
++        let broken = broken.into_iter().chain(homes.map(|said| (BlockId(0), None, format!("closure summary: the body replaces {:?}, its contract says {said:?}", self.fx.homes.borrow()))));
++        let env = acc.env.iter().map(|(l, b)| (*b, None, format!("Conf: a closure environment from a local region is stored in `_{}`, a variable of the caller", l.0)));
++        escapes.chain(lexical).chain(env).chain(broken).collect()
++    }
++}
+diff --git a/src/mir/lease/call_tests.rs b/src/mir/lease/call_tests.rs
+index 7372015..6fb22ee 100644
+--- a/src/mir/lease/call_tests.rs
++++ b/src/mir/lease/call_tests.rs
+@@ -14,7 +14,7 @@ fn field(class: u32) -> Store {
+ }
+ 
+ fn effects(requires: &[((usize, usize), OwnerReq)], relocates: &[usize], fields: FieldGrowth) -> BufEffects {
+-    BufEffects { requires: requires.iter().copied().collect::<BTreeMap<_, _>>(), relocates: relocates.iter().copied().collect(), fields, adapts: BTreeSet::new() }
++    BufEffects { requires: requires.iter().copied().collect::<BTreeMap<_, _>>(), relocates: relocates.iter().copied().collect(), fields, adapts: BTreeSet::new(), ..BufEffects::default() }
+ }
+ 
+ fn joined(a: &BufEffects, b: &BufEffects) -> BufEffects {
+diff --git a/src/mir/lease/calls.rs b/src/mir/lease/calls.rs
+index b43d024..b74df15 100644
+--- a/src/mir/lease/calls.rs
++++ b/src/mir/lease/calls.rs
+@@ -8,8 +8,9 @@
+ use std::cell::RefCell;
+ use std::collections::{BTreeMap, BTreeSet};
+ 
++use super::addressed::MAX_ADDR;
+ use super::storage::{provably_disjoint, Source, Store};
+-use super::{BufKey, Ctx, LocalKind, Local, Operand, Own, Place, RegionId, Report, TermKind, S};
++use super::{BufKey, Ctx, LocalKind, Local, Operand, Own, Place, RefTarget, RegionId, Report, TermKind, S};
+ 
+ /// What a callee's returned `Buf` is, for its callers (#467). Indices are positions in `Call.args`.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -44,6 +45,47 @@ pub(super) enum FieldGrowth {
+     Unknown,
+ }
+ 
++/// #533: what the body of a closure may write into a variable it has the address of, on any path and also if it is overwritten later. No entry in
++/// [`Writes`]: nothing but `None`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub(super) enum Wr {
++    /// Only references into these, or `None`; for a closure variable, only closures that captured such references.
++    Known(BTreeSet<RefTarget>),
++    Unknown,
++}
++
++/// By the position of the capture in the closure whose body it is.
++pub(super) type Writes = BTreeMap<usize, Wr>;
++
++/// The captured objects a closure body replaces, by position: whether the new one always lies in the arena of the old one, given that these callees return an
++/// object of their sink (`Summaries::ret_in_sink`: what the verifier proved, and nothing the planner says).
++pub(super) type Homes = BTreeMap<usize, Option<BTreeSet<String>>>;
++
++impl Wr {
++    pub(super) fn join(&mut self, other: Wr) {
++        *self = match (std::mem::replace(self, Wr::Unknown), other) {
++            (Wr::Known(mut a), Wr::Known(b)) => {
++                a.extend(b);
++                if a.len() <= MAX_ADDR { Wr::Known(a) } else { Wr::Unknown }
++            }
++            _ => Wr::Unknown,
++        };
++    }
++
++    fn covers(&self, other: &Wr) -> bool {
++        match (self, other) {
++            (Wr::Unknown, _) => true,
++            (Wr::Known(a), Wr::Known(b)) => b.is_subset(a),
++            (Wr::Known(_), Wr::Unknown) => false,
++        }
++    }
++}
++
++/// Whether the contract `said` allows everything that was `found`.
++pub(super) fn covers(said: &Writes, found: &Writes) -> bool {
++    found.iter().all(|(i, w)| said.get(i).is_some_and(|s| s.covers(w)))
++}
++
+ /// The effects a verified body leaves to its callers, in terms of positions in `Call.args`.
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub(super) struct BufEffects {
+@@ -55,6 +97,8 @@ pub(super) struct BufEffects {
+     /// #530: the arenas of its caller the body, with everything it calls, may make an adaptive `Ref` into (`Ctx::adapt`): the arena of
+     /// the argument at a position, or (`None`) one it cannot name.
+     pub(super) adapts: BTreeSet<Option<usize>>,
++    /// #533, #569: what a closure body writes by address, and the captured objects it replaces. Not an effect of a block: `Fx` has it for the whole body.
++    pub(super) by_address: Option<Box<(Writes, Homes)>>,
+ }
+ 
+ /// #530: `BufEffects::adapts` by the name of the body. No entry: nothing is known, so the body may adapt any arena of its caller.
+@@ -155,6 +199,10 @@ pub(super) struct Fx {
+     /// Whether this body's owner requirements are exported to its callers: a requirement whose only proof is a parameter's
+     /// arena is then recorded as a candidate instead of reported. Never true without a summary that carries it.
+     pub(super) defer: bool,
++    /// #533: see `BufEffects::writes`. Collected on every visit of a block, not only of the settled state: that one may know a target at the head of a
++    /// loop already, and then nothing would say that the body writes it. A state only grows, so no visit sees what the settled one does not allow.
++    pub(super) writes: RefCell<Writes>,
++    pub(super) homes: RefCell<Homes>,
+ }
+ 
+ impl Fx {
+@@ -164,6 +212,9 @@ impl Fx {
+         for e in self.by_block.borrow().values() {
+             all.join(e);
+         }
++        if !self.writes.borrow().is_empty() || !self.homes.borrow().is_empty() {
++            all.by_address = Some(Box::new((self.writes.borrow().clone(), self.homes.borrow().clone())));
++        }
+         all
+     }
+ }
+diff --git a/src/mir/lease/e0.rs b/src/mir/lease/e0.rs
+new file mode 100644
+index 0000000..b3a36ff
+--- /dev/null
++++ b/src/mir/lease/e0.rs
+@@ -0,0 +1,315 @@
++//! #569: instruments for the comparison, the same for every variant. The order in which the solver takes blocks, and the replay of the frozen result.
++//!
++//! The replay runs the transfer functions of the solver once more, so it does not say that they are right. It says that the solver was done.
++
++use std::cell::RefCell;
++use std::collections::{BTreeSet, HashMap, VecDeque};
++
++use super::{Ctx, Edges, Found, Own, Report, Tg, S};
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
++pub enum Order {
++    /// The one of the compiler.
++    #[default]
++    Fifo,
++    Lifo,
++    Random(u64),
++}
++
++/// A solver made wrong on purpose, for the mutations: each must be found by the replay.
++#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
++pub enum Broken {
++    #[default]
++    No,
++    /// Blocks that read a cell are not taken up again when it grows.
++    Requeue,
++    /// It stops after this many visits.
++    Stop(usize),
++    /// A block that reads a cell is not written down.
++    Reader,
++    /// The variables a closure copies another one to are forgotten.
++    Edge,
++    /// A join of a path with the closure and one without forgets what the variable held on the other.
++    Seed,
++    /// Rules of `addressed.rs` left out, one each.
++    Carrier,
++    Lexical,
++    Scoped,
++    Generation,
++    Overflow,
++    Poison,
++    WriteSite,
++    UnknownIsNever,
++    NilIsNever,
++    Reverse,
++    HomeCreator,
++    HomeClosure,
++    /// What a cell or a variable with grown facts still proves: the protection or the identity it had.
++    Protection,
++    Identity,
++}
++
++/// The same for a mistake of the solver: the replay does not make it.
++pub(super) fn solver_skips(b: Broken) -> bool {
++    !PLAIN && SETTINGS.with_borrow(|s| s.broken == b && !s.replaying)
++}
++
++/// Whether this mistake is planted.
++pub(super) fn planted(b: Broken) -> bool {
++    !PLAIN && SETTINGS.with_borrow(|s| s.broken == b)
++}
++
++#[derive(Clone, Default)]
++struct Settings {
++    order: Order,
++    broken: Broken,
++    replay: bool,
++    log: Vec<String>,
++    duties: Vec<String>,
++    replaying: bool,
++}
++
++#[derive(Clone, Copy, Default, Debug)]
++pub struct Counters {
++    pub visits: usize,
++    pub joins: usize,
++    /// Blocks taken up again, because their state or a cell they read has grown.
++    pub requeues: usize,
++    /// Copies of the whole state.
++    pub clones: usize,
++    /// Growths of the facts of a variable a closure has the address of, and steps along the edges between them.
++    pub grows: usize,
++    pub edges: usize,
++}
++
++/// Built for the measurement of time (`--cfg e0_plain`): the order of the compiler, nothing planted, nothing counted, nothing replayed.
++const PLAIN: bool = cfg!(e0_plain);
++
++thread_local! {
++    static SETTINGS: RefCell<Settings> = RefCell::default();
++    static COUNTERS: std::cell::Cell<Counters> = std::cell::Cell::default();
++}
++
++/// How the bodies this thread analyses from now on are solved, and whether the results are replayed.
++pub fn set(order: Order, broken: Broken, replay: bool) {
++    SETTINGS.with_borrow_mut(|s| (s.order, s.broken, s.replay) = (order, broken, replay));
++}
++
++/// What the replays found since the last call. Empty: every result was a fixpoint, and its findings those of the solver.
++pub fn take() -> Vec<String> {
++    SETTINGS.with_borrow_mut(|s| std::mem::take(&mut s.log))
++}
++
++/// The obligations in the settled states of the bodies analysed since the last call: what no order of the work may change.
++pub fn duties() -> Vec<String> {
++    SETTINGS.with_borrow_mut(|s| std::mem::take(&mut s.duties))
++}
++
++pub fn counters() -> Counters {
++    COUNTERS.replace(Counters::default())
++}
++
++pub(super) fn tally(f: impl FnOnce(&mut Counters)) {
++    if PLAIN {
++        return;
++    }
++    let mut c = COUNTERS.get();
++    f(&mut c);
++    COUNTERS.set(c);
++}
++
++pub(super) fn replays() -> bool {
++    !PLAIN && SETTINGS.with_borrow(|s| s.replay)
++}
++
++/// As `fixpoint` keeps them: a state is large, and the nodes of a tree would move them about.
++pub(super) type States = HashMap<usize, S>;
++
++pub(super) fn blocks(at: &States) -> Vec<usize> {
++    let mut all: Vec<usize> = at.keys().copied().collect();
++    all.sort_unstable();
++    all
++}
++/// Findings without the statement: two orders may see the same at another moment of the block.
++pub(super) type Said = BTreeSet<(u32, Option<usize>, String)>;
++
++/// The loop of `fixpoint`, with cells to read (`requeue`) and an order to choose. Also what the visits said, if that is wanted.
++pub(super) fn solve(entry: S, step: &dyn Fn(usize, &mut S, &mut Report), edges: &dyn Fn(usize, &S) -> Edges<S>, join: &dyn Fn(&S, &S) -> S, requeue: &dyn Fn() -> BTreeSet<usize>) -> (States, Said) {
++    let (order, broken, replay) = if PLAIN { Default::default() } else { SETTINGS.with_borrow(|s| (s.order, s.broken, s.replay)) };
++    let mut rng = if let Order::Random(s) = order { s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1 } else { 1 };
++    // Whether the blocks that read cells are being taken up again: then none has to wait twice. The order of the compiler, before that, is left as it is.
++    let mut cells = false;
++    let (mut at, mut work, mut said, mut c) = (States::from([(0, entry)]), VecDeque::from([0usize]), Said::new(), Counters::default());
++    loop {
++        let next = match order {
++            Order::Fifo => work.pop_front(),
++            Order::Lifo => work.pop_back(),
++            Order::Random(_) => {
++                rng ^= rng << 13;
++                rng ^= rng >> 7;
++                rng ^= rng << 17;
++                (!work.is_empty()).then(|| (rng % work.len() as u64) as usize).and_then(|i| work.remove(i))
++            }
++        };
++        let Some(bi) = next.filter(|_| broken != Broken::Stop(c.visits)) else { break };
++        count!(lease_iters, 1);
++        c.visits += 1;
++        c.clones += 1;
++        let mut st = at[&bi].clone();
++        step(bi, &mut st, &mut |si, m| {
++            if replay {
++                said.insert((bi as u32, si, m));
++            }
++        });
++        for (next, edge) in edges(bi, &st) {
++            let n = next.0 as usize;
++            c.joins += usize::from(at.contains_key(&n));
++            let merged = at.get(&n).map_or_else(|| edge.clone(), |old| join(old, &edge));
++            c.clones += 1;
++            if at.get(&n) != Some(&merged) {
++                c.requeues += usize::from(at.contains_key(&n));
++                at.insert(n, merged);
++                if !cells || !work.contains(&n) {
++                    work.push_back(n);
++                }
++            }
++        }
++        // The blocks that read a cell are taken up again when the states are done: one more pass then sees every growth.
++        for n in if work.is_empty() { requeue() } else { BTreeSet::new() } {
++            if broken != Broken::Requeue && at.contains_key(&n) && !work.contains(&n) {
++                c.requeues += 1;
++                cells = true;
++                work.push_back(n);
++            }
++        }
++    }
++    tally(|t| {
++        t.visits += c.visits;
++        t.joins += c.joins;
++        t.requeues += c.requeues;
++        t.clones += c.clones;
++    });
++    (at, said)
++}
++
++macro_rules! differing {
++    ($a:expr, $b:expr, $($f:ident)*) => {{
++        // Every field is named: one more in the state does not compile until it is here.
++        let S { $($f),* } = $a;
++        let mut out = Vec::new();
++        $(if *$f != $b.$f { out.push(stringify!($f)); })*
++        out
++    }};
++}
++
++/// The parts of the state in which `more` holds something `st` does not: what a join with it would change.
++fn not_held(st: &S, more: &S, join: &dyn Fn(&S, &S) -> S) -> Vec<&'static str> {
++    let j = join(st, more);
++    if j == *st {
++        return Vec::new();
++    }
++    differing!(&j, st, f refs carrier caps caps_opaque caps_param_opaque fcaps fcaps_opaque fcaps_param_opaque fobjs fcaps_poison_fields fcaps_poison_all fcaps_poison_closure fcaps_closure_extra fcaps_opaque_fields fcaps_opaque_all fcaps_opaque_closure fcaps_param_opaque_fields fcaps_param_opaque_all fcaps_poison_sites fcaps_opaque_sites frefs_poison_sites fobjs_poison_sites fobjs_poison_fields fobjs_poison_all fobjs_poison_closure closure_targets closure_targets_incomplete closure_may_write local_env flocal_env flocal_env_sites flocal_env_all flocal_env_closure escaped_sites frefs frefs_poison frefs_poison_fields frefs_poison_all frefs_poison_closure frefs_untracked_fields frefs_untracked_all bufs live obs flag registered registered_all cleanup pending fresh inited building ref_old stale_reg pts esc stale rooted pv created older maybe oid fv fv_old fo fo_old fo_poison fo_poison_all fo_poison_closure alloc_seen repeated adap_open placed addr unsure homed)
++}
++
++impl Ctx<'_> {
++    /// `at` is what the solver left. `found` are the findings of the pass over the settled states, `said` those of its visits.
++    pub(super) fn replay(&self, entry: &S, at: &States, said: Said, found: &Found) {
++        let mut log: Vec<String> = Vec::new();
++        // Nothing of the analysis may see that it ran: what it collects is put back.
++        let keep = (self.fx.by_block.take(), self.fx.cur.take(), self.fx.writes.take(), self.fx.homes.take(), self.ret_buf.take(), self.ret_refs.take(), self.ret_caps.take(), self.addressed.take_found());
++        let audit = self.audit.as_ref().map(|a| a.take());
++        self.model_freeze();
++        SETTINGS.with_borrow_mut(|s| s.replaying = true);
++        let hold = |st: &S, more: &S| {
++            let bare = |st: &S| {
++                let mut st = st.clone();
++                self.model_leave(&mut st);
++                st
++            };
++            not_held(&bare(st), &bare(more), &|a, b| bare(&self.model_join(a, b)))
++        };
++        // 1. the entry, 2. the transfers, over the blocks the graph reaches and not those the solver says it saw
++        let parts = at.get(&0).map_or(vec!["no state"], |x| hold(x, entry));
++        if !parts.is_empty() {
++            log.push(format!("entry\tbb0\t{}", parts.join(" ")));
++        }
++        let (mut reached, mut work, mut last) = (BTreeSet::from([0usize]), vec![0usize], Said::new());
++        while let Some(bi) = work.pop() {
++            let Some(mut st) = at.get(&bi).cloned() else {
++                log.push(format!("reach\tbb{bi}\tno state"));
++                continue;
++            };
++            self.settled_step(bi, &mut st, &mut |si, m| {
++                last.insert((bi as u32, si, m));
++            });
++            for (next, edge) in self.edges(bi, &st) {
++                let n = next.0 as usize;
++                if let Some(x) = at.get(&n) {
++                    let parts = hold(x, &edge);
++                    if !parts.is_empty() {
++                        log.push(format!("edge\tbb{bi} -> bb{n}\t{}", parts.join(" ")));
++                    }
++                }
++                if reached.insert(n) {
++                    work.push(n);
++                }
++            }
++        }
++        log.extend(blocks(at).iter().filter(|b| !reached.contains(b)).map(|b| format!("reach\tbb{b}\ta state for a block the graph does not reach")));
++        // 3. to 5. raises, edges between cells, readers. 6. the contract is one of the findings.
++        log.extend(self.model_broken());
++        last.extend(self.addr_findings().into_iter().map(|(b, si, m)| (b.0, si, m)));
++        // 7. the findings: of the replay, of the pass before it, and of the visits of the solver
++        let found: Said = found.iter().map(|(b, si, m)| (b.0, *si, m.clone())).collect();
++        // A message names the first arena that fits. Another first one is the same refusal at the same place, so the names are left out.
++        let nameless = |s: Said| -> Said { s.into_iter().map(|(b, si, m)| (b, si, m.split("Dyn(Local(").enumerate().map(|(i, p)| if i == 0 { p } else { p.trim_start_matches(|c: char| c.is_ascii_digit()) }).collect::<Vec<_>>().join("Dyn(Local("))).collect() };
++        let (found, last, said) = (nameless(found), nameless(last), nameless(said));
++        let tell = |what: &str, a: &Said, b: &Said| a.difference(b).map(|(b, si, m)| format!("{what}\tbb{b}\t{}\t{m}", si.map_or("-".into(), |s| s.to_string()))).collect::<Vec<_>>();
++        log.extend(tell("final-only", &last, &found));
++        log.extend(tell("report-only", &found, &last));
++        log.extend(tell("missed", &last, &said));
++        log.extend(tell("historical", &said, &last));
++        self.addressed.take_found();
++        SETTINGS.with_borrow_mut(|s| s.replaying = false);
++        self.fx.by_block.replace(keep.0);
++        self.fx.cur.replace(keep.1);
++        self.fx.writes.replace(keep.2);
++        self.fx.homes.replace(keep.3);
++        self.ret_buf.replace(keep.4);
++        self.ret_refs.replace(keep.5);
++        self.ret_caps.replace(keep.6);
++        self.addressed.put_found(keep.7);
++        if let (Some(a), Some(old)) = (&self.audit, audit) {
++            a.replace(old);
++        }
++        let name = &self.body.name;
++        let mut duties: Vec<String> = Vec::new();
++        for bi in blocks(at) {
++            let mut st = at[&bi].clone();
++            self.model_leave(&mut st);
++            duties.extend(st.refs.iter().map(|(l, tg)| format!("{name} bb{bi} _{} {}", l.0, self.duty(tg, st.carrier.get(l)))));
++            duties.extend(st.caps.iter().map(|(l, tg)| format!("{name} bb{bi} _{} caps {} {}", l.0, self.duty(tg, None), st.caps_opaque.contains(l))));
++        }
++        duties.extend(self.model_cells().iter().map(|(l, f)| format!("{name} cell _{} {}", l.0, f.tg.as_ref().map_or("unassigned".into(), |tg| self.duty(tg, f.carrier.as_ref())))));
++        SETTINGS.with_borrow_mut(|s| s.duties.extend(duties));
++        SETTINGS.with_borrow_mut(|s| s.log.extend(log.into_iter().map(|l| format!("{name}\t{l}"))));
++    }
++
++    /// Which witnesses are kept beyond the limit depends on the order; that there are some, and every lexical arena, does not.
++    fn duty(&self, tg: &Tg, carrier: Option<&Tg>) -> String {
++        let of = |tg: &Tg| {
++            let lexical: Vec<String> = tg.iter().filter(|o| matches!(o, Own::Lex(_))).map(|o| format!("{o:?}")).collect();
++            let scoped = tg.iter().any(|o| matches!(o, Own::Dyn(n) if self.scoped.contains_key(n)));
++            format!("[{} scoped={scoped} unknown={}]", lexical.join(" "), tg.contains(&Own::AnyScoped))
++        };
++        format!("{} carrier {}", of(tg), carrier.map_or("-".into(), of))
++    }
++
++    /// A block of a settled state: the findings of this pass are all there are, so every edge between variables is looked at again.
++    pub(super) fn settled_step(&self, bi: usize, st: &mut S, rep: &mut Report) {
++        self.addressed.settled.set(true);
++        self.block(bi, st, rep);
++        self.model_settle(st);
++        self.addressed.settled.set(false);
++    }
++}
+diff --git a/src/mir/lease/e0_tests.rs b/src/mir/lease/e0_tests.rs
+new file mode 100644
+index 0000000..7b2ad62
+--- /dev/null
++++ b/src/mir/lease/e0_tests.rs
+@@ -0,0 +1,181 @@
++//! #569: the facts of a variable a closure writes, beyond the limit of eight targets. What a limit may cost is a proof, never an obligation: every check must say
++//! at least what it says of the set without a limit. Each planted mistake (`e0::Broken`) in these rules has to break one of the checks.
++
++use super::e0::{set, Broken, Order};
++use super::*;
++
++const V: &str = "class N { id: i32 }\nclass H {\n    link: ArenaRef<N>\n    strong: Ref<N>\n}\nfun f(c: bool, n: ArenaRef<N>, h: &H): i32 {\n    var v: ArenaRef<N> = None\n    var w: Ref<N> = None\n    var z: ArenaRef<N> = None\n\
++    val g = { -> v = n }\n    val k = { -> w = n }\n    val e = { -> z = None }\n    if (c) {\n        if (c) { val a = 1 }\n    }\n    if (c) { val b = 2 }\n    if (c) { val b = 3 }\n    if (c) { val b = 4 }\n    if (c) { val b = 5 }\n    if (c) { val b = 6 }\n    if (c) { val b = 7 }\n    if (c) { val b = 8 }\n    g()\n    k()\n    e()\n    return 0\n}\nfun main(): i32 {\n    val h = H(None, None)\n    return f(true, None, &h)\n}\n";
++
++/// A body with `r0`, a region in it, one in that, and one beside; the arenas `Dyn(100 + i)` are scoped in the region of index `i % 10 / 3`.
++struct Case {
++    name: &'static str,
++    /// The targets a closure writes, one after the other, and whether the reference is into an earlier instance.
++    written: Vec<(Own, bool)>,
++}
++
++fn cases(r: [RegionId; 4]) -> Vec<Case> {
++    let d = |k: usize, i: u32| Own::Dyn(Local(100 + 20 * k as u32 + i));
++    let same = |k: usize, n: u32| (0..n).map(|i| (d(k, i), false)).collect::<Vec<_>>();
++    let with = |mut a: Vec<(Own, bool)>, b: Vec<(Own, bool)>| { a.extend(b); a };
++    vec![
++        Case { name: "nine arenas of one region", written: same(1, 9) },
++        Case { name: "nine arenas, one of another parent", written: with(same(0, 8), vec![(d(3, 0), false)]) },
++        Case { name: "nested regions", written: with(with(same(0, 4), same(1, 4)), vec![(d(2, 0), false)]) },
++        Case { name: "regions beside each other", written: with(same(2, 8), vec![(d(3, 0), false)]) },
++        Case { name: "eight current, the ninth of an earlier instance", written: with(same(0, 8), vec![(d(0, 8), true)]) },
++        Case { name: "eight of earlier instances, the ninth current", written: with(same(0, 8).into_iter().map(|(o, _)| (o, true)).collect(), vec![(d(0, 8), false)]) },
++        Case { name: "a target after the limit, and a lexical arena", written: with(same(0, 9), vec![(d(3, 1), false), (Own::Lex(r[2]), false)]) },
++        Case { name: "unknown first, a lexical arena after it", written: vec![(Own::AnyScoped, false), (Own::Lex(r[1]), false), (d(2, 0), true)] },
++        Case { name: "nine lexical arenas", written: (0..9).map(|i| (Own::Lex(RegionId(i)), false)).collect() },
++        Case { name: "one arena of an earlier instance", written: vec![(d(0, 0), true)] },
++    ]
++}
++
++fn named(body: &Body, name: &str) -> Local {
++    Local(body.locals.iter().position(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("{name}: {:?}", body.locals.iter().map(|l| &l.name).collect::<Vec<_>>())) as u32)
++}
++
++/// What is wrong, in words. Empty for the rules as they are.
++fn failures() -> Vec<String> {
++    let mut checked = crate::frontend::check(V);
++    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
++    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
++    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
++    let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
++    let sums = Summaries::of(&bodies, &checked.tcx);
++    let body = bodies.iter().find(|b| b.name == "f").unwrap();
++    let parent = |r: usize| body.regions[r].parent;
++    let inner = (0..body.regions.len()).find(|r| parent(*r).and_then(|p| parent(p.0 as usize)).is_some()).unwrap();
++    let mid = parent(inner).unwrap();
++    let beside = (0..body.regions.len()).find(|r| parent(*r) == parent(mid.0 as usize) && RegionId(*r as u32) != mid && *r > inner).unwrap();
++    let r = [RegionId(0), mid, RegionId(inner as u32), RegionId(beside as u32)];
++    assert!(body.regions.len() >= 9);
++    let mut bad = Vec::new();
++    let site = 7u32;
++    for name in ["v", "w"] {
++        for case in cases(r) {
++            for order in 0..3 {
++                let mut cx = make_ctx(body, &checked.tcx, None, &sums);
++                for k in 0..4 {
++                    cx.scoped.extend((0..20).map(|i| (Local(100 + 20 * k as u32 + i), Some(r[k]))));
++                }
++                cx.addressed = Addressed::of(body, &checked.tcx, &sums, &cx.scoped);
++                let (l, h) = (named(body, name), named(body, "h"));
++                let mut written = case.written.clone();
++                match order {
++                    1 => written.reverse(),
++                    2 => written.rotate_left(1),
++                    _ => {}
++                }
++                let mut fail = |what: &str| bad.push(format!("{name}, {}, order {order}: {what}", case.name));
++                let mut st = S::default();
++                st.refs.insert(l, Tg::new());
++                st.carrier.insert(l, Tg::new());
++                // It was `None`: proven to need no protection.
++                cx.set_ref_pv(&mut st, l, Some(BTreeMap::new()));
++                cx.model_expose(&mut st, l);
++                for (o, old) in &written {
++                    let marks = if let (Own::Dyn(d), true) = (o, old) { BTreeSet::from([*d]) } else { BTreeSet::new() };
++                    cx.model_written(&mut st, l, vec![(BTreeSet::from([*o]), marks)]);
++                }
++                let mut exact: Tg = written.iter().map(|w| w.0).collect();
++                // A value that is unknown by itself is no scoped arena of this body for an adaptive `Ref` while the state is closed (RFC 0008 §17.1).
++                if name == "w" && !st.adap_open {
++                    exact.remove(&Own::AnyScoped);
++                }
++                let scoped = |tg: &Tg| tg.iter().any(|o| matches!(o, Own::Dyn(n) if cx.scoped.contains_key(n)));
++                // As a reader sees it: an adaptive `Ref` may be narrowed.
++                let read = cx.place_targets(&st, &Place::local(l));
++                let carrier = st.carrier.get(&l).cloned().unwrap_or_else(unknown);
++                let told = cx.addr_findings();
++                let lexical = exact.iter().filter(|o| matches!(o, Own::Lex(_))).count();
++                for q in r {
++                    if cx.outlives(&exact, &Tg::new(), q).is_some() && cx.outlives(&read, &carrier, q).is_none() {
++                        fail(&format!("a value of it may live where region {} ends", q.0));
++                    }
++                    let conf = |tg: &Tg, old: &Tg| {
++                        let mut n = 0;
++                        cx.conf(&st, Some(cx.eff(q)), true, tg, old, "Store", true, &mut |_, _| n += 1, None);
++                        n > 0
++                    };
++                    let old: Tg = written.iter().filter(|w| w.1).map(|w| w.0).collect();
++                    let marks: Tg = st.ref_old.get(&l).into_iter().flatten().map(|d| Own::Dyn(*d)).collect();
++                    if conf(&exact, &old) && !conf(&read, &marks) {
++                        fail(&format!("Conf accepts an owner in region {}", q.0));
++                    }
++                }
++                if exact.iter().any(|o| cx.scoped_parent(*o).is_some_and(|p| !cx.nested(RegionId(0), p))) && !told.iter().any(|f| f.2.contains("Conf: a closure may store")) {
++                    fail("nothing is said of a scope the variable is outside of");
++                }
++                if scoped(&exact) && !scoped(&read) {
++                    fail("no scoped arena is named any more (I5')");
++                }
++                if !exact.iter().filter(|o| matches!(o, Own::Lex(_))).all(|o| read.contains(o)) && !told.iter().any(|f| f.2.starts_with("T1:")) {
++                    fail("a lexical arena is gone and nothing is said");
++                }
++                if lexical > 8 && !told.iter().any(|f| f.2.starts_with("T1:")) {
++                    fail("nine lexical arenas are accepted");
++                }
++                if !carrier.contains(&Own::AnyScoped) {
++                    fail("whose kind the handle has is taken for known");
++                }
++                for (o, old) in &written {
++                    let Own::Dyn(d) = o else { continue };
++                    let marked = st.ref_old.get(&l).is_some_and(|m| m.contains(d));
++                    if *old && !marked && !read.contains(&Own::AnyScoped) {
++                        fail(&format!("{o:?} may be an earlier instance and is taken for the current one"));
++                    }
++                }
++                for a in st.pv.get(&l).into_iter().flatten() {
++                    let Some(pairs) = &a.pairs else { continue };
++                    if written.iter().any(|(o, old)| matches!(o, Own::Dyn(d) if !pairs.get(d).is_some_and(|r| !*old || matches!(r, Root::Old(_))))) {
++                        fail("the protection of what it was before is taken for that of what it is now");
++                    }
++                }
++                // Put into a field, before and after somebody else may have written the field.
++                let link = Place { local: h, proj: vec![Proj::Field(if name == "v" { 0 } else { 1 })] };
++                st.pts.insert(h, BTreeSet::from([site]));
++                st.frefs.insert((site, if name == "v" { 0 } else { 1 }), st.refs[&l].clone());
++                for poisoned in [false, true] {
++                    if poisoned {
++                        st.frefs_poison_sites.insert(site);
++                    }
++                    let field = cx.place_targets(&st, &link);
++                    if scoped(&exact) && !scoped(&field) || exact.iter().any(|o| matches!(o, Own::Lex(_)) && st.refs[&l].contains(o) && !field.contains(o)) {
++                        fail(&format!("an obligation is lost in a field, written by others: {poisoned}"));
++                    }
++                }
++                if !cx.model_broken().is_empty() {
++                    fail("the replay is on");
++                }
++            }
++        }
++    }
++    let cx = make_ctx(body, &checked.tcx, None, &sums);
++    if !cx.addressed.is_written(named(body, "z")) {
++        bad.push("a closure that writes nothing but None is taken for one that writes nothing".into());
++    }
++    bad
++}
++
++#[test]
++fn a_limit_costs_proofs_and_no_obligations() {
++    if !model::ACTIVE {
++        return;
++    }
++    set(Order::Fifo, Broken::No, false);
++    let bad = failures();
++    assert!(bad.is_empty(), "{} failures, the first: {:#?}", bad.len(), &bad[..bad.len().min(6)]);
++    let mut open = Vec::new();
++    for m in [Broken::Carrier, Broken::Lexical, Broken::Scoped, Broken::Generation, Broken::Overflow, Broken::Poison, Broken::Protection, Broken::NilIsNever, Broken::UnknownIsNever, Broken::WriteSite] {
++        set(Order::Fifo, m, false);
++        let bad = failures();
++        eprintln!("MISTAKE\t{m:?}\t{} checks\t{}", bad.len(), bad.first().cloned().unwrap_or_default());
++        if bad.is_empty() {
++            open.push(m);
++        }
++    }
++    set(Order::Fifo, Broken::No, false);
++    eprintln!("not caught here: {open:?}");
++}
+diff --git a/src/mir/lease/model.rs b/src/mir/lease/model.rs
+new file mode 100644
+index 0000000..a1ee026
+--- /dev/null
++++ b/src/mir/lease/model.rs
+@@ -0,0 +1,48 @@
++//! #569: where the facts of a variable live whose address a closure has. This one is the compiler as it is: such a variable gets no facts of its own, and
++//! nothing of `addressed.rs` runs. `r3.patch` and `k.patch` replace this file and touch no other.
++
++use std::collections::{BTreeMap, BTreeSet};
++
++use super::addressed::{Facts, Value};
++use super::{join, Ctx, Local, S};
++
++pub(super) const ACTIVE: bool = false;
++
++/// The part of the state of a block.
++#[derive(Clone, PartialEq, Eq, Default)]
++pub(super) struct Flow;
++
++/// What is kept for the whole body, outside of the states.
++#[derive(Default)]
++pub(super) struct Shared;
++
++impl Flow {
++    pub(super) fn join(_: &Flow, _: &Flow) -> Flow {
++        Flow
++    }
++}
++
++impl Ctx<'_> {
++    pub(super) fn model_open(&self, _: &S, _: Local) -> bool { false }
++    pub(super) fn model_entry(&self, _: &mut S, _: Local) {}
++    pub(super) fn model_enter(&self, _: usize, _: &mut S) {}
++    pub(super) fn model_leave(&self, _: &mut S) {}
++    pub(super) fn model_created(&self, _: &mut S) {}
++    pub(super) fn model_expose(&self, _: &mut S, _: Local) {}
++    pub(super) fn model_written(&self, _: &mut S, _: Local, _: Vec<Value>) {}
++    pub(super) fn model_defined(&self, _: &mut S, _: Local, _: Facts, _: Facts) {}
++    pub(super) fn model_propagate(&self, _: &mut S, _: Vec<Local>) {}
++    pub(super) fn model_object(&self, _: &mut S, _: Local, _: bool) {}
++    pub(super) fn model_settle(&self, _: &mut S) {}
++    pub(super) fn model_join(&self, old: &S, new: &S) -> S { join(old, new) }
++    /// The blocks to analyse again because something they read outside of their own state has grown.
++    pub(super) fn model_requeue(&self) -> BTreeSet<usize> { BTreeSet::new() }
++    /// From here on nothing grows: what would is a finding of the replay.
++    pub(super) fn model_freeze(&self) {}
++    pub(super) fn model_broken(&self) -> Vec<String> { Vec::new() }
++
++    /// The facts that live outside of the states, for the comparison of the orders.
++    pub(super) fn model_cells(&self) -> BTreeMap<Local, Facts> {
++        BTreeMap::new()
++    }
++}
+diff --git a/src/mir/lease/p6_tests.rs b/src/mir/lease/p6_tests.rs
+new file mode 100644
+index 0000000..a0a44c4
+--- /dev/null
++++ b/src/mir/lease/p6_tests.rs
+@@ -0,0 +1,206 @@
++//! #569 P6 / #570: the fixpoint of the lease pass on a graph on which `cap` keeps it from ending. 16 nodes of structure (2 `while`, 6 `if`, 8 copies
++//! of a reference), lowered to 25 blocks. `fixpoint`, `join`, `cap` and the copy (`ref_val_pairs`, `set_ref_pv`) are those of the compiler.
++
++use super::*;
++
++type Graph = Vec<(Vec<(u32, u32)>, Vec<usize>)>;
++
++enum N {
++    If(Vec<N>, Vec<N>),
++    While(Vec<N>),
++    /// `d = s`: `r0..r2` are 0..2, `a0..a7` are 10..17, each a reference into an arena of its own.
++    Copy(u32, u32),
++}
++
++/// An `if` makes the blocks then, else, join, a `while` head, body, exit. `flip`: the successors of a branch in the other order.
++fn lower(g: &mut Graph, nodes: &[N], mut cur: usize, flip: (bool, bool)) -> usize {
++    for n in nodes {
++        let new = g.len();
++        if let N::Copy(d, s) = n {
++            g[cur].0.push((*d, *s));
++            continue;
++        }
++        g.extend([(vec![], vec![]), (vec![], vec![]), (vec![], vec![])]);
++        let two = |other: bool, a, b| if other { vec![b, a] } else { vec![a, b] };
++        match n {
++            N::If(yes, no) => {
++                g[cur].1 = two(flip.0, new, new + 1);
++                for (part, at) in [(yes, new), (no, new + 1)] {
++                    let end = lower(g, part, at, flip);
++                    g[end].1.push(new + 2);
++                }
++            }
++            N::While(body) => {
++                g[cur].1.push(new);
++                g[new].1 = two(flip.1, new + 1, new + 2);
++                let end = lower(g, body, new + 1, flip);
++                g[end].1.push(new);
++            }
++            N::Copy(..) => unreachable!(),
++        }
++        cur = new + 2;
++    }
++    cur
++}
++
++fn graph(flip: (bool, bool)) -> Graph {
++    let c = |d: u32, a: u32| N::Copy(d, 10 + a);
++    let body = vec![
++        N::If(vec![], vec![N::If(vec![], vec![c(0, 1)]), N::If(vec![], vec![N::Copy(1, 0)])]),
++        N::If(vec![N::While(vec![c(0, 2), c(1, 3)]), N::If(vec![c(1, 4)], vec![]), N::Copy(2, 0)], vec![N::If(vec![N::Copy(0, 1)], vec![c(1, 5)])]),
++    ];
++    let mut g = vec![(vec![], vec![])];
++    lower(&mut g, &[N::While(body)], 0, flip);
++    assert_eq!(g.len(), 25);
++    g
++}
++
++/// `r0 = a0`, and `r1`, `r2` as given. Every arena has the same protected root.
++fn entry(r1: u32, r2: u32) -> S {
++    let mut st = S::default();
++    let one = |a: u32| BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(Local(a), Root::By(BTreeSet::from([Own::Root])))])), obs: BTreeSet::new(), poison: false }]);
++    for (l, a) in (10..18).map(|a| (a, a)).chain([(0, 10), (1, 10 + r1), (2, 10 + r2)]) {
++        st.pv.insert(Local(l), one(100 + a));
++    }
++    st
++}
++
++fn copies(cx: &Ctx, of: &[(u32, u32)], st: &mut S) {
++    for (d, s) in of {
++        let pairs = cx.ref_val_pairs(st, &Operand::Copy(Place::local(Local(*s))));
++        cx.set_ref_pv(st, Local(*d), pairs);
++    }
++}
++
++#[derive(Clone, Copy, PartialEq)]
++enum Order {
++    Fifo,
++    Lifo,
++    Random(u64),
++}
++
++/// The loop of `fixpoint` in the given order, watched. A cycle is the whole state with the whole queue a second time, compared and not hashed;
++/// in a random order that would prove nothing, so it is not looked for.
++fn watch(cx: &Ctx, g: &Graph, entry: S, order: Order, limit: usize) -> (String, Vec<usize>, Option<BTreeMap<usize, S>>) {
++    let mut at = BTreeMap::from([(0usize, entry)]);
++    let (mut work, mut visits, mut seen) = (VecDeque::from([0usize]), Vec::new(), Vec::<(BTreeMap<usize, S>, VecDeque<usize>)>::new());
++    let mut rng = if let Order::Random(s) = order { s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1 } else { 1 };
++    while !work.is_empty() {
++        if !matches!(order, Order::Random(_)) {
++            if let Some(start) = seen.iter().rposition(|(a, w)| *w == work && *a == at) {
++                return (format!("cycle start={start} period={}", visits.len() - start), visits, None);
++            }
++            seen.push((at.clone(), work.clone()));
++        }
++        if visits.len() == limit {
++            return (format!("limit {limit}"), visits, None);
++        }
++        let bi = match order {
++            Order::Fifo => work.pop_front().unwrap(),
++            Order::Lifo => work.pop_back().unwrap(),
++            Order::Random(_) => {
++                rng ^= rng << 13;
++                rng ^= rng >> 7;
++                rng ^= rng << 17;
++                work.remove((rng % work.len() as u64) as usize).unwrap()
++            }
++        };
++        visits.push(bi);
++        let mut st = at[&bi].clone();
++        copies(cx, &g[bi].0, &mut st);
++        for n in &g[bi].1 {
++            let merged = at.get(n).map_or(st.clone(), |old| join(old, &st));
++            if at.get(n) != Some(&merged) {
++                at.insert(*n, merged);
++                work.push_back(*n);
++            }
++        }
++    }
++    (format!("settles visits={}", visits.len()), visits, Some(at))
++}
++
++/// Edges on which the settled state does not hold what comes in: not a fixpoint then, although the queue is empty.
++fn open_edges(cx: &Ctx, g: &Graph, at: &BTreeMap<usize, S>) -> usize {
++    let mut open = 0;
++    for (bi, st) in at {
++        let mut st = st.clone();
++        copies(cx, &g[*bi].0, &mut st);
++        open += g[*bi].1.iter().filter(|n| join(&at[n], &st) != at[n]).count();
++    }
++    open
++}
++
++fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> R {
++    let mut checked = crate::frontend::check("fun main(): i32 { return 0 }\n");
++    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
++    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
++    let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
++    let sums = Summaries::default();
++    f(&make_ctx(&bodies[0], &checked.tcx, None, &sums))
++}
++
++/// What #570 has to make green. The production `fixpoint` as it is; the 5000 visits only stop the test.
++#[test]
++fn p6_the_production_fixpoint_ends() {
++    with_ctx(|cx| {
++        let (g, visits) = (graph((false, false)), std::cell::Cell::new(0));
++        let found = fixpoint(
++            entry(6, 7),
++            &|bi, st: &mut S, _| {
++                visits.set(visits.get() + 1);
++                assert!(visits.get() <= 5000, "no fixpoint after 5000 visits");
++                copies(cx, &g[bi].0, st);
++            },
++            &|bi, st| g[bi].1.iter().map(|n| (BlockId(*n as u32), st.clone())).collect(),
++            &join,
++        );
++        assert!(found.is_empty());
++        eprintln!("P6\tproduction\tsettles visits={}", visits.get());
++    });
++}
++
++/// The measurement of #569: prints one line per layout, start and order. `cargo test --release --lib p6_ -- --nocapture`.
++#[test]
++fn p6_measure() {
++    with_ctx(|cx| {
++        for flip in [(false, false), (false, true), (true, false), (true, true)] {
++            let g = graph(flip);
++            for (r1, r2) in [(1, 2), (6, 7)] {
++                for order in [Order::Fifo, Order::Lifo] {
++                    let (what, visits, at) = watch(cx, &g, entry(r1, r2), order, 5000);
++                    if order == Order::Fifo && flip == (false, false) && r1 == 6 {
++                        // The watched loop is the loop of the compiler: the same blocks in the same order.
++                        let real = std::cell::RefCell::new(Vec::new());
++                        let stop = visits.len();
++                        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
++                            fixpoint(
++                                entry(r1, r2),
++                                &|bi, st: &mut S, _| {
++                                    if real.borrow().len() == stop { std::panic::resume_unwind(Box::new(())) }
++                                    real.borrow_mut().push(bi);
++                                    copies(cx, &g[bi].0, st);
++                                },
++                                &|bi, st| g[bi].1.iter().map(|n| (BlockId(*n as u32), st.clone())).collect(),
++                                &join,
++                            )
++                        }));
++                        assert_eq!(*real.borrow(), visits);
++                        eprintln!("P6\tthe production loop visits the same {stop} blocks and {}", if run.is_err() { "goes on" } else { "ends" });
++                    }
++                    let open = at.map_or("-".into(), |a| open_edges(cx, &g, &a).to_string());
++                    eprintln!("P6\tblocks={}\tflip={flip:?}\tr1=a{r1} r2=a{r2}\t{}\t{what}\topen edges {open}", g.len(), if order == Order::Fifo { "fifo" } else { "lifo" });
++                }
++            }
++        }
++        let g = graph((false, false));
++        let (mut settled, mut open, mut states) = (0, 0, Vec::<BTreeMap<usize, S>>::new());
++        for seed in 569..769 {
++            let (_, _, at) = watch(cx, &g, entry(6, 7), Order::Random(seed), 5000);
++            let Some(at) = at else { continue };
++            settled += 1;
++            open += usize::from(open_edges(cx, &g, &at) > 0);
++            if !states.contains(&at) { states.push(at) }
++        }
++        eprintln!("P6\trandom, seeds 569-768: settled {settled}, not a fixpoint {open}, distinct final states {}", states.len());
++    });
++}
+diff --git a/src/mir/mod.rs b/src/mir/mod.rs
+index c7699fc..6d63aa9 100644
+--- a/src/mir/mod.rs
++++ b/src/mir/mod.rs
+@@ -96,7 +96,7 @@ pub mod verify;
+ 
+ pub use body::*;
+ pub use capability::Capability;
+-pub use lease::Summaries;
++pub use lease::{e0, Summaries};
+ 
+ #[cfg(test)]
+ mod tests;

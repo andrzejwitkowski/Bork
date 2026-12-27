@@ -1,0 +1,188 @@
+diff --git a/src/mir/lease/model.rs b/src/mir/lease/model.rs
+index a1ee026..8431482 100644
+--- a/src/mir/lease/model.rs
++++ b/src/mir/lease/model.rs
+@@ -1,45 +1,159 @@
+-//! #569: where the facts of a variable live whose address a closure has. This one is the compiler as it is: such a variable gets no facts of its own, and
+-//! nothing of `addressed.rs` runs. `r3.patch` and `k.patch` replace this file and touch no other.
++//! #569, R3: the facts stay in the state of the block, and from the first closure that has an address they only grow (revision 3 of the plan of #533).
+ 
++use std::cell::{Cell, RefCell};
+ use std::collections::{BTreeMap, BTreeSet};
+ 
+-use super::addressed::{Facts, Value};
+-use super::{join, Ctx, Local, S};
++use super::addressed::{merge_pairs, pairs_of, Facts, Held, Value};
++use super::{join, unknown, Ctx, Local, Own, S};
+ 
+-pub(super) const ACTIVE: bool = false;
++pub(super) const ACTIVE: bool = true;
+ 
+-/// The part of the state of a block.
++/// Whether some closure of this body may write a variable by now, on some path.
+ #[derive(Clone, PartialEq, Eq, Default)]
+-pub(super) struct Flow;
++pub(super) struct Flow {
++    open: bool,
++}
+ 
+-/// What is kept for the whole body, outside of the states.
+ #[derive(Default)]
+-pub(super) struct Shared;
++pub(super) struct Shared {
++    frozen: Cell<bool>,
++    broken: RefCell<Vec<String>>,
++}
+ 
+ impl Flow {
+-    pub(super) fn join(_: &Flow, _: &Flow) -> Flow {
+-        Flow
++    pub(super) fn join(a: &Flow, b: &Flow) -> Flow {
++        Flow { open: a.open || b.open }
+     }
+ }
+ 
+ impl Ctx<'_> {
+-    pub(super) fn model_open(&self, _: &S, _: Local) -> bool { false }
+-    pub(super) fn model_entry(&self, _: &mut S, _: Local) {}
++    pub(super) fn model_open(&self, st: &S, _: Local) -> bool {
++        st.addr.open
++    }
++
++    pub(super) fn model_entry(&self, st: &mut S, l: Local) {
++        st.addr.open |= self.addressed.is_written(l);
++    }
++
+     pub(super) fn model_enter(&self, _: usize, _: &mut S) {}
++
+     pub(super) fn model_leave(&self, _: &mut S) {}
++
++    /// The marks of earlier instances are put on every local, and these are locals like others.
+     pub(super) fn model_created(&self, _: &mut S) {}
+-    pub(super) fn model_expose(&self, _: &mut S, _: Local) {}
+-    pub(super) fn model_written(&self, _: &mut S, _: Local, _: Vec<Value>) {}
+-    pub(super) fn model_defined(&self, _: &mut S, _: Local, _: Facts, _: Facts) {}
+-    pub(super) fn model_propagate(&self, _: &mut S, _: Vec<Local>) {}
++
++    pub(super) fn model_expose(&self, st: &mut S, _: Local) {
++        if !st.addr.open {
++            st.addr.open = true;
++            self.model_propagate(st, self.addressed.vars().map(|(l, _)| l).collect());
++        }
++    }
++
++    pub(super) fn model_written(&self, st: &mut S, l: Local, values: Vec<Value>) {
++        let mut grown = Vec::new();
++        for v in values {
++            grown.extend(self.absorb(st, l, &v).then_some(l));
++        }
++        self.model_propagate(st, grown);
++    }
++
++    /// A closure may write this value into `l`: whether that is news. It is checked in any case.
++    fn absorb(&self, st: &mut S, l: Local, value: &Value) -> bool {
++        self.addr_check(l, &value.0);
++        if self.is_param(l) {
++            self.note_write(l, &value.0);
++        }
++        let grown = self.grown(st, l, self.addr_facts(st, l), value);
++        let news = grown.is_some();
++        super::e0::tally(|c| c.grows += usize::from(news));
++        grown.into_iter().for_each(|f| self.set_addr_facts(st, l, f));
++        news
++    }
++
++    /// The assigned value is one more the variable may have, whatever the closure wrote before or writes later.
++    pub(super) fn model_defined(&self, st: &mut S, l: Local, was: Facts, now: Facts) {
++        let assigned = was.tg.is_some();
++        let (mut tg, mut old) = (was.tg.unwrap_or_default(), was.old);
++        self.add_facts(l, &mut tg, &mut old, &now.tg.unwrap_or_else(unknown), &now.old);
++        let mut carrier = was.carrier.filter(|_| assigned).unwrap_or_default();
++        for o in now.carrier.unwrap_or_else(unknown).into_iter().chain([Own::AnyScoped]) {
++            self.add_target(l, &mut carrier, o);
++        }
++        let pairs = match (was.pairs, now.pairs) {
++            (_, now) if !assigned => now,
++            (Some(mut a), Some(b)) => {
++                merge_pairs(&mut a, &b);
++                Some(a)
++            }
++            _ => None,
++        };
++        self.set_addr_facts(st, l, Facts { tg: Some(tg), old, carrier: Some(carrier), pairs });
++        self.model_propagate(st, vec![l]);
++    }
++
++    /// The facts of `work` may have grown: so do the ones of every variable a closure copies them to. A set grows a bounded number of times, so a cycle ends.
++    pub(super) fn model_propagate(&self, st: &mut S, mut work: Vec<Local>) {
++        while let Some(a) = work.pop().filter(|_| st.addr.open) {
++            let f = self.addr_facts(st, a);
++            // Never assigned: there is nothing to copy yet.
++            let Some(tg) = f.tg else { continue };
++            let value = (tg, f.old);
++            for l in self.addressed.to(a) {
++                super::e0::tally(|c| c.edges += 1);
++                work.extend(self.absorb(st, *l, &value).then_some(*l));
++            }
++        }
++    }
++
++    /// What is known of the object in a variable that a closure may replace is what it was: `S::unsure` keeps it from proving anything.
+     pub(super) fn model_object(&self, _: &mut S, _: Local, _: bool) {}
+-    pub(super) fn model_settle(&self, _: &mut S) {}
+-    pub(super) fn model_join(&self, old: &S, new: &S) -> S { join(old, new) }
+-    /// The blocks to analyse again because something they read outside of their own state has grown.
+-    pub(super) fn model_requeue(&self) -> BTreeSet<usize> { BTreeSet::new() }
+-    /// From here on nothing grows: what would is a finding of the replay.
+-    pub(super) fn model_freeze(&self) {}
+-    pub(super) fn model_broken(&self) -> Vec<String> { Vec::new() }
++
++    pub(super) fn model_settle(&self, st: &mut S) {
++        for &(a, v) in self.addr_edges() {
++            let f = self.addr_facts(st, a);
++            let value = f.tg.filter(|_| st.addr.open).map(|tg| (tg, f.old));
++            let grew = value.is_some_and(|x| self.absorb(st, v, &x));
++            if grew && self.model.frozen.get() {
++                self.model.broken.borrow_mut().push(format!("cells\t_{} -> _{}\tnot held at the end of bb{}", a.0, v.0, self.addressed.block.get()));
++            }
++        }
++    }
++
++    /// If both sides had a closure, what one variable is copied to knew all of it on both, so it does now. A side without one never copied anything: what it
++    /// adds goes on from here.
++    pub(super) fn model_join(&self, old: &S, new: &S) -> S {
++        let mut st = join(old, new);
++        self.join_private(old, new, &mut st, |_| true);
++        // One way with the weakest root of every arena, as after an assignment: two ways side by side would be news at every join.
++        let open = st.addr.open;
++        for (l, _) in self.addressed.vars().filter(|(l, _)| open && self.addressed.holds(*l, Held::Ref)) {
++            if let Some(pairs) = st.pv.get(&l).map(|ways| pairs_of(Some(ways))) {
++                self.set_ref_pv(&mut st, l, pairs);
++            }
++        }
++        if old.addr.open != new.addr.open {
++            let (closed, open) = if new.addr.open { (old, new) } else { (new, old) };
++            let adds = |l: Local| {
++                let (a, b) = (self.addr_facts(closed, l), self.addr_facts(open, l));
++                a.tg.is_some_and(|a| !b.tg.is_some_and(|b| a.is_subset(&b))) || !a.old.is_subset(&b.old)
++            };
++            let work: Vec<Local> = self.addressed.vars().map(|(l, _)| l).filter(|l| adds(*l) && !super::e0::solver_skips(super::e0::Broken::Seed)).collect();
++            self.model_propagate(&mut st, work);
++        }
++        st
++    }
++
++    pub(super) fn model_requeue(&self) -> BTreeSet<usize> {
++        BTreeSet::new()
++    }
++
++    pub(super) fn model_freeze(&self) {
++        self.model.frozen.set(true);
++    }
++
++    pub(super) fn model_broken(&self) -> Vec<String> {
++        self.model.broken.take()
++    }
+ 
+     /// The facts that live outside of the states, for the comparison of the orders.
+     pub(super) fn model_cells(&self) -> BTreeMap<Local, Facts> {
