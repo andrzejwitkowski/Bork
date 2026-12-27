@@ -1,0 +1,2 @@
+r3.patch 12 {'arms': 3, 'if': 7, 'while': 1, 'let-else': 1}
+k.patch 20 {'arms': 0, 'if': 15, 'while': 1, 'let-else': 4}

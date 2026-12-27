@@ -1,0 +1,17 @@
+# cost.tsv: the measurement that counts
+input              base ms     A/A       r3        k     k/r3   peak MB base, r3, k
+corpus0            103.441   +0.9%    -3.5%    -2.3%    +1.2%   16, 16, 16  held  kmin/r3 +1.0%
+chain4000          256.401   +0.8%    +3.1%    +2.9%    -0.1%   43, 43, 43  held  kmin/r3 -0.7%
+self1000           117.707   +0.3%    +3.3%    +3.8%    +0.5%   20, 21, 20  held  kmin/r3 -0.9%
+shared41            15.962   -0.2%   +41.1%   +54.8%    +9.7%   18, 20, 20  FAIL (base: reported only)  kmin/r3 +6.5%
+shared41-chain       6.674   +0.6%   +91.8%  +152.5%   +31.7%   10, 12, 11  FAIL (base: reported only)  kmin/r3 -12.9%
+captures            27.345   +0.4%   +13.1%   +32.9%   +17.5%   10, 10, 10  FAIL (base: reported only)  kmin/r3 +2.7%
+
+# cost-first.tsv: before the overhead of common.patch was cut and the instruments were left out of the timed binaries
+input              base ms     A/A       r3        k     k/r3   peak MB base, r3, k
+corpus0            104.125   -0.7%    -2.3%    -2.5%    -0.2%   16, 16, 16  held  kmin/r3 +0.8%
+chain4000          257.698   +0.4%    +6.1%    +4.0%    -1.9%   42, 43, 43  FAIL  kmin/r3 -0.9%
+self1000           119.460   -0.9%    +5.1%    +4.4%    -0.7%   20, 20, 20  FAIL  kmin/r3 -0.1%
+shared41            16.113   -0.1%   +41.9%   +56.6%   +10.4%   18, 20, 20  FAIL (base: reported only)  kmin/r3 +4.8%
+shared41-chain       6.817   -1.5%   +89.6%  +150.0%   +31.8%   10, 12, 12  FAIL (base: reported only)  kmin/r3 -13.2%
+captures            27.550   -0.1%   +14.0%   +32.8%   +16.6%   10, 10, 10  FAIL (base: reported only)  kmin/r3 +1.7%
