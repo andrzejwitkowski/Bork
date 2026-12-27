@@ -64,8 +64,6 @@ struct State {
     caps: Captures,
     /// The lifted closures.
     closure_bodies: HashSet<usize>,
-    /// Whether there is any: without one, what escapes makes no difference and is not kept.
-    follows_closures: bool,
     /// Who holds what, as the round began.
     index: Index,
     /// The nodes of `program` that really left the body: a closure says those to whoever makes it. The others are program-lived
@@ -208,11 +206,11 @@ impl State {
             }
         }
         // Only a closure's own field stores of closures are said where it is made; named calls are followed as before.
-        for ((a, f), bs) in self.obj.fcaps().iter().filter(|_| self.follows_closures) {
+        for ((a, f), bs) in self.obj.fcaps() {
             let bodies: Vec<usize> = self.virt.get(a).filter(|(b, _)| self.closure_bodies.contains(b)).map(|(b, _)| *b).into_iter().collect();
             put(bodies, Fact::FieldCaps(*a, *f, bs.clone()));
         }
-        for (b, n) in self.ret_in.iter().filter(|_| self.follows_closures) {
+        for (b, n) in &self.ret_in {
             if *n == OUTSIDE {
                 put(vec![*b], Fact::Returned(*n));
             }
@@ -338,9 +336,7 @@ impl State {
     /// Program-lived because it really leaves the body.
     fn mark_program(&mut self, o: &Origins) {
         self.mark_program_quiet(o);
-        if self.follows_closures {
-            self.escapes.extend(o.iter().copied());
-        }
+        self.escapes.extend(o.iter().copied());
     }
 
     /// Program-lived because this body's verification needs it; a closure does not say so to whoever makes it.
@@ -1460,9 +1456,7 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
         let facts = st.facts();
         count!(plan_rounds, 1);
         count!(plan_facts, facts.values().map(Vec::len).sum::<usize>());
-        if st.follows_closures {
-            st.index = Index::of(st);
-        }
+        st.index = Index::of(st);
         for (id, body) in bodies.iter().enumerate() {
             analyse(body, id, tcx, st, sites, &facts);
         }
@@ -1516,9 +1510,7 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
             let edges: Vec<_> = st.obj.edges().iter().copied().collect();
             for (source, target) in edges {
                 let escapes = st.escapes.contains(&source) || st.returned.contains(&source);
-                // `mark_program` keeps `escapes` only where closures are followed.
-                let marked = if st.follows_closures { &st.escapes } else { &st.program };
-                if escapes && !marked.contains(&target) {
+                if escapes && !st.escapes.contains(&target) {
                     st.mark_program(&Origins::from([target]));
                     grew = true;
                 } else if st.program.contains(&source) && !st.program.contains(&target) {
@@ -1599,7 +1591,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                 if decl.kind == LocalKind::Arg {
                     seeds.insert(Local(i as u32));
                 }
-                if pass.st.follows_closures && pass.st.org.get(&(id, Local(i as u32))).is_some_and(|o| o.contains(&OUTSIDE)) {
+                if pass.st.org.get(&(id, Local(i as u32))).is_some_and(|o| o.contains(&OUTSIDE)) {
                     seeds.insert(Local(i as u32));
                 }
             }
@@ -1758,10 +1750,6 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
 /// Gives every carrying argument of every body a synthetic origin, and indexes bodies by name. Every body with a
 /// unique name starts at the bottom summary (no effects), so a callee not analysed yet is never "unknown".
 fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
-    // First: what is marked below is already recorded by it.
-    st.follows_closures = bodies.iter().flat_map(|b| &b.blocks).any(|b| {
-        b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))) || b.term.as_ref().is_some_and(|t| matches!(t.kind, TermKind::CallClosure { .. }))
-    });
     // Index 0 is `OUTSIDE`: program-lived, dynamic, and its own contents.
     st.mark_program_quiet(&Origins::from([OUTSIDE]));
     st.deep.insert(OUTSIDE);
@@ -1803,9 +1791,6 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
 /// #565: on the settled state, a captured variable or a captured value that holds something nobody can name. A written
 /// variable then takes `OUTSIDE` and whatever flows into it, which has to outlive it.
 fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed: &HashSet<Local>, empty: &HashSet<Local>, flows: &[(Local, Local)]) {
-    if !st.follows_closures {
-        return;
-    }
     let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
     let watched: Vec<Local> = (0..body.locals.len() as u32).map(Local).filter(|l| st.caps.tracks(id, *l) && carrying(*l)).collect();
     if watched.is_empty() {
@@ -1815,11 +1800,6 @@ fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed
     let has_origin = |l: Local| st.org.get(&(id, l)).is_some_and(|o| !o.is_empty());
     // A parameter is named by its synthetic origin, so it is no unknown by itself.
     let outside = |l: Local| st.org.get(&(id, l)).is_some_and(|o| o.contains(&OUTSIDE));
-    let lost_here: HashSet<Local> = (0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect();
-    // Nothing is unknown here, so nothing is open.
-    if lost_here.is_empty() && !unfollowed.iter().any(|l| carrying(*l)) {
-        return;
-    }
     let mut into: HashMap<Local, Vec<Local>> = HashMap::new();
     for &(s, d) in flows {
         into.entry(s).or_default().push(d);
@@ -1836,7 +1816,7 @@ fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed
         set
     };
     // Nothing at all is known of these: what a captured value may be is then no better than "from outside".
-    let lost = grow(lost_here);
+    let lost = grow((0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect());
     // A written variable is stricter: a call's result may be anything even where some of it is known (`w = same(n)`).
     let unknown = grow(lost.iter().chain(unfollowed).copied().collect());
     // Who flows into whom the other way round, built for the first written variable only.

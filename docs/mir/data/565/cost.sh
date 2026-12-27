@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# cost.sh BASE_WORKTREE NEW_WORKTREE OUT: the planner's time (cost.rs, release) on base, new and base again.
-# Run as one job: `scripts/guarded.sh bench docs/mir/data/565/cost.sh ../565-base . docs/mir/data/565/cost.txt`.
-# The two runs of the base say the noise; more than 2.5 % between them on a row means that row is not measured.
+# cost.sh BASE_WORKTREE NEW_WORKTREE OUT [ROUNDS]: the planner's time (cost.rs, release) on base and on new.
+# Run as one job: `scripts/guarded.sh bench timeout 1500 docs/mir/data/565/cost.sh ../565-base . docs/mir/data/565/cost.txt`.
+# Each round runs base, new and base again (the order turns from round to round), pinned to one core; a row is the
+# fastest of its rounds. The two sets of base runs say the noise: a row where they differ by more than 2.5 % is BLOCKED.
 set -euo pipefail
 base=$(realpath "$1"); new=$(realpath "$2"); out=$(realpath -m "$3"); D=$(realpath "$(dirname "$0")")
 work=$new/target/cost
@@ -16,19 +17,33 @@ build() { # worktree name
 }
 build "$base" base
 build "$new" new
-run() { (cd "$2" && "$work/$1.bin" --ignored --nocapture) | grep '^COST'; }
-run base "$base" > "$work/a.txt"
-run new "$new" > "$work/b.txt"
-run base "$base" > "$work/a2.txt"
-python3 - "$work/a.txt" "$work/b.txt" "$work/a2.txt" > "$out" <<'P'
+rounds=${4:-7}
+core=${COST_CORE:-2}
+run() { (cd "$2" && taskset -c "$core" "$work/$1.bin" --ignored --nocapture) | grep '^COST'; }
+: > "$work/a.txt"; : > "$work/b.txt"; : > "$work/a2.txt"
+for r in $(seq "$rounds"); do
+    if [ $((r % 2)) = 1 ]; then
+        run base "$base" >> "$work/a.txt"; run new "$new" >> "$work/b.txt"; run base "$base" >> "$work/a2.txt"
+    else
+        run base "$base" >> "$work/a2.txt"; run new "$new" >> "$work/b.txt"; run base "$base" >> "$work/a.txt"
+    fi
+done
+python3 - "$work/a.txt" "$work/b.txt" "$work/a2.txt" "$rounds" > "$out" <<'P'
 import sys
-rows = lambda f: [l.split()[1:] for l in open(f)]
-a, b, a2 = (rows(f) for f in sys.argv[1:])
-print("# input N: milliseconds of derive_memory_plan (corpus: the sum over all programs)")
-print("input\tN\tbase\tnew\tbase again\tnew to base\tA/A")
-for (k, n, x), (_, _, y), (_, _, z) in zip(a, b, a2):
-    x, y, z = float(x), float(y), float(z)
+def best(f):
+    out = {}
+    for l in open(f):
+        _, k, n, x = l.split()
+        out[k, n] = min(float(x), out.get((k, n), float("inf")))
+    return out
+a, b, a2 = (best(f) for f in sys.argv[1:4])
+print(f"# input N: milliseconds of derive_memory_plan (corpus: the sum over all programs), the fastest of {sys.argv[4]} rounds")
+print("input\tN\tbase\tnew\tbase again\tnew to base\tA/A\tat most 5 %")
+for k, n in a:
+    x, y, z = a[k, n], b[k, n], a2[k, n]
     base = min(x, z)
-    print(f"{k}\t{n}\t{x}\t{y}\t{z}\t{(y / base - 1) * 100:+.1f}%\t{(max(x, z) / base - 1) * 100:.1f}%")
+    change, noise = (y / base - 1) * 100, (max(x, z) / base - 1) * 100
+    verdict = "BLOCKED" if noise > 2.5 else "held" if change <= 5 else "over"
+    print(f"{k}\t{n}\t{x}\t{y}\t{z}\t{change:+.1f}%\t{noise:.1f}%\t{verdict}")
 P
 cat "$out"

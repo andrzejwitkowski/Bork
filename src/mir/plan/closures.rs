@@ -127,10 +127,6 @@ impl Captures {
         }
         for (id, mut work) in by_body {
             let body = &bodies[id];
-            // Tracking only changes what a store into a whole local records: a body without one needs none.
-            if !body.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(&s.kind, StmtKind::Ref(RefOp::Store { slot, .. }) if slot.is_bare())) {
-                continue;
-            }
             let mut sources: HashMap<Local, Vec<Local>> = HashMap::new();
             for (s, d) in body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| copied(body, tcx, &s.kind)) {
                 sources.entry(d).or_default().push(s);
@@ -605,12 +601,11 @@ mod tests {
         }
     }
 
-    /// Without closures `escapes` stays empty, so spreading lifetimes along edges must not wait for it.
+    /// Spreading lifetimes along edges ends also where a returned object is the only source (the loop a version of #565 had).
     #[test]
     fn a_returned_holder_in_a_program_without_closures_reaches_a_fixed_point() {
         let (bodies, tcx) = lower("class P { n: i32 }\nclass RA { x: ArenaRef<P> }\nfun mk(): RA { return RA(P(1)) }\nfun main(): i32 {\n    val a = mk()\n    return if val v = a.x { v.n } else { 0 }\n}\n");
         let (st, _) = settle(&bodies, &tcx);
-        assert!(!st.follows_closures);
         assert!(st.obj.class_of().iter().any(|(n, c)| c == "P" && st.program.contains(n)), "what the returned object holds outlives `mk`");
     }
 
@@ -689,7 +684,6 @@ mod tests {
     #[test]
     fn what_a_function_returns_from_outside_is_said_to_its_callers() {
         let mut st = State::default();
-        st.follows_closures = true;
         st.ret_in.insert((0, OUTSIDE));
         assert!(st.facts().get(&0).is_some_and(|f| f.iter().any(|f| matches!(f, Fact::Returned(n) if *n == OUTSIDE))));
     }
