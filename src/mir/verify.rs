@@ -267,7 +267,8 @@ impl<'a> EnvHomes<'a> {
         let mut moved_over = false;
         let (dst, arenas, homes) = match kind {
             StmtKind::Assign(dst, Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => (dst, vec![arena], None),
-            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Move { dst, src }
+            // `&rw h` is the object `h` itself.
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. }
                 if src.is_bare() =>
             {
                 moved_over = captured.contains(&src.local);

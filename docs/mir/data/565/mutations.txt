@@ -53,4 +53,5 @@
 47	caught	the arena of the object itself is refused for its field	--test closure_writes every_fixture refill_then_field
 48	caught	the arena of an object outlives the object's name	--test closure_captures the_objects_own_arena_is_that_of_the_object
 49	caught	a home reads as outliving every region to the front end	--test closure_captures an_environment_moved_into_an_object_is_still_refused
-19 mutations: {'caught': 18, 'equivalent': 1}
+50	caught	a borrowed object loses its home	--test closure_captures a_borrowed_object_keeps_its_home
+20 mutations: {'caught': 19, 'equivalent': 1}

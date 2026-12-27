@@ -1183,3 +1183,23 @@ fn an_environment_moved_into_an_object_is_still_refused_by_the_front_end() {
         assert!(messages.iter().any(|m| m.contains("is freed before the value that stores it")), "{name}: {messages:?}");
     }
 }
+
+#[test]
+fn a_borrowed_object_keeps_its_home() {
+    // `&rw h` is the object `h` itself: the field written through it is the field of the object in `home(a)`.
+    let borrowed = |arena: &ArenaTarget| {
+        object_write(|b, [lit, alloc, field, store]| {
+            let object = dst(&alloc).local;
+            let view = another(b, object);
+            let borrow = with(&alloc, StmtKind::Borrow { dst: Place::local(view), src: Place::local(object), rw: true });
+            let mut field = field;
+            let StmtKind::Assign(to, _) = &mut field.kind else { unreachable!() };
+            to.local = view;
+            put(b, [in_arena(lit, arena), alloc.clone(), borrow, field, store]);
+        })
+    };
+    assert_eq!(borrowed(&ArenaTarget::Home(A)), Vec::<String>::new());
+    for arena in wrong_arenas() {
+        refused_for_the_home(&borrowed(&arena));
+    }
+}

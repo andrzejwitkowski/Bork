@@ -1,0 +1,20 @@
+// exit: 5
+class Tk { go: () -> i32 }
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    var t = Tk({ -> 2 })
+    var cb: () -> i32 = { -> 3 }
+    var k = 5
+    val g = { ->
+        t = Tk({ -> 1 })
+        val p = &rw t
+        p.go = move (k) { -> k }
+    }
+    g()
+    val z = other(1)
+    return t.go()
+}

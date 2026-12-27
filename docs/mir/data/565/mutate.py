@@ -142,6 +142,8 @@ MUTATIONS = [
      "                *arena = &ArenaTarget::Current;\n", "", environment("the_objects_own_arena_is_that_of_the_object")),
     ("a home reads as outliving every region to the front end", "src/mir/escape.rs",
      "                                ArenaTarget::Home(h) => at(&body.locals[h.0 as usize].region),\n", "", environment("an_environment_moved_into_an_object_is_still_refused")),
+    ("a borrowed object loses its home", VERIFY,
+     " | StmtKind::Borrow { dst, src, .. }\n", "\n", environment("a_borrowed_object_keeps_its_home")),
 ]
 
 
