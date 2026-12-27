@@ -52,9 +52,15 @@ In PR B:
 - Two programs compiled on `ee347c5`, read freed memory under `-g`, and are now refused with an internal error:
   `a = { k }; b = move a` with both captured, when `b` still holds that environment as the body returns (also
   `closure_writes_refused/inner_to_outer`, where `a` is gone when `b` is called). Making them run needs the move to copy
-  the environment into `b`'s arena (#573).
+  the environment into `b`'s arena (#583).
+- The front end's object-lifetime check (`mir/escape.rs`) read `home(x)` as outliving every region, so naming the home in
+  the builder let `t = Tk(move a)` past it. It now judges a literal's `home(x)` as the region of `x`'s local, which is what
+  the builder named before: `bork check` answers as on `ee347c5` for every `.bork` file of the repository.
 - Aliases through fields, results, parameters and containers, and how long an environment lives once it leaves the body,
   stay with #573.
+- Still wrong, as on `ee347c5`: an object or a closure of the writing body taken by value into the closure it puts into a
+  captured variable (`val o = N(5); cb = move (o) { -> o.id }`) is read after it is freed. The environment is in the
+  right arena; what it holds is not. The nearest open issue is #578.
 - Cost of the check (`verify_with` over all bodies, release, minimum of 15, two rounds, against `ee347c5`): a program of
   1601 bodies without closures within noise, the corpus (495 programs) +1.3 to +1.7 %, 400 writing closures +2.8 to +3.0 %.
 

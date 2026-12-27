@@ -252,6 +252,11 @@ impl<'a> EnvHomes<'a> {
         if dst.is_bare() {
             self.made.remove(&dst.local);
             self.homes.remove(&dst.local);
+            // The arena of the object the local named is not the arena of the one it names next.
+            let old = ArenaTarget::ObjectArena(dst.local);
+            for arena in self.made.values_mut().flatten().filter(|a| ***a == old) {
+                *arena = &ArenaTarget::Current;
+            }
         }
     }
 

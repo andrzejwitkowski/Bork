@@ -1155,3 +1155,31 @@ fn an_environment_moved_into_a_variable_that_outlives_its_home_is_refused() {
     let src = fs::read_to_string(format!("{}/tests/fixtures/closure_writes_refused/inner_to_outer.bork", env!("CARGO_MANIFEST_DIR"))).unwrap();
     refused_for_the_home(&verify_mutated(&src, |_| {}));
 }
+
+#[test]
+fn the_objects_own_arena_is_that_of_the_object_named_when_the_literal_is_made() {
+    // `_7` first names an object, then the one in `home(a)`: an environment made in the arena of the first is not the second's.
+    let reused = |replaced_after_the_literal: bool| {
+        object_write(|b, [lit, alloc, field, store]| {
+            let object = dst(&alloc).local;
+            let own = in_arena(lit, &ArenaTarget::ObjectArena(object));
+            let mut first = alloc.clone();
+            let StmtKind::Alloc { arena, .. } = &mut first.kind else { unreachable!() };
+            *arena = ArenaTarget::Current;
+            let new = if replaced_after_the_literal { [first, own, alloc, field, store] } else { [first, alloc, own, field, store] };
+            put(b, new);
+        })
+    };
+    assert_eq!(reused(false), Vec::<String>::new());
+    refused_for_the_home(&reused(true));
+}
+
+#[test]
+fn an_environment_moved_into_an_object_is_still_refused_by_the_front_end() {
+    // The home of a captured variable must not read as "outlives everything" to the object-lifetime check.
+    for name in ["moved_into_object", "moved_into_field"] {
+        let src = fs::read_to_string(format!("{}/tests/fixtures/closure_writes_refused/{name}.bork", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let messages: Vec<_> = bork::frontend::check(&src).diagnostics.into_iter().map(|d| d.message).collect();
+        assert!(messages.iter().any(|m| m.contains("is freed before the value that stores it")), "{name}: {messages:?}");
+    }
+}

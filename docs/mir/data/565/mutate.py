@@ -138,6 +138,10 @@ MUTATIONS = [
      "            self.made.remove(&dst.local);\n", "", runs("overwritten_then_moved", "moved_then_overwritten")),
     ("the arena of the object itself is refused for its field", VERIFY,
      "*a != own && ", "", runs("refill_then_field")),
+    ("the arena of an object outlives the object's name", VERIFY,
+     "                *arena = &ArenaTarget::Current;\n", "", environment("the_objects_own_arena_is_that_of_the_object")),
+    ("a home reads as outliving every region to the front end", "src/mir/escape.rs",
+     "                                ArenaTarget::Home(h) => at(&body.locals[h.0 as usize].region),\n", "", environment("an_environment_moved_into_an_object_is_still_refused")),
 ]
 
 

@@ -51,4 +51,6 @@
 45	caught	the fast path skips the rule for a body that captures nothing	--test closure_captures the_home_of_a_variable_that_is_not_captured
 46	caught	a later value does not replace the earlier one	--test closure_writes every_fixture overwritten_then_moved,moved_then_overwritten
 47	caught	the arena of the object itself is refused for its field	--test closure_writes every_fixture refill_then_field
-17 mutations: {'caught': 16, 'equivalent': 1}
+48	caught	the arena of an object outlives the object's name	--test closure_captures the_objects_own_arena_is_that_of_the_object
+49	caught	a home reads as outliving every region to the front end	--test closure_captures an_environment_moved_into_an_object_is_still_refused
+19 mutations: {'caught': 18, 'equivalent': 1}
