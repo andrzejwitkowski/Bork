@@ -200,6 +200,7 @@ impl State {
         let mut out = Origins::new();
         let mut work: Vec<NodeId> = seeds.iter().copied().collect();
         while let Some(n) = work.pop() {
+            count!(plan_walked, 1);
             let next = self.index.objects.get(&n).into_iter().chain(self.index.refs.get(&n)).flatten().copied().chain(self.contents_of(&n));
             for h in next {
                 if out.insert(h) {
@@ -217,6 +218,7 @@ impl State {
         let mut seen: HashSet<(NodeId, bool)> = HashSet::new();
         let mut work: Vec<(NodeId, bool)> = seeds.iter().map(|n| (*n, false)).collect();
         while let Some((n, is_ref)) = work.pop() {
+            count!(plan_walked, 1);
             if !seen.insert((n, is_ref)) {
                 continue;
             }
@@ -620,6 +622,36 @@ mod tests {
             let id = bodies.iter().position(|b| b.name == "main").unwrap();
             let w = bodies[id].locals.iter().position(|d| d.name.as_deref() == Some("w")).unwrap();
             assert!(st.org[&(id, Local(w as u32))].contains(&OUTSIDE), "{name}: {:?}", st.org[&(id, Local(w as u32))]);
+        }
+    }
+
+    /// Four times the writing closures: about four times the facts and the nodes walked, and not one round more.
+    #[test]
+    fn closure_writes_scale_linearly() {
+        let program = |nest: bool, n: usize| {
+            let mut s = String::from("class N { id: i32 }\nfun use(a: ArenaRef<N>): i32 { return if val x = a { x.id } else { 0 } }\n");
+            for i in 0..n {
+                let write = if nest { "val a = { -> w = n }\n        val b = { -> a() }\n        b()" } else { "val g = { -> w = n }\n        g()" };
+                s += &format!("fun f{i}(k: i32): i32 {{\n    var w: ArenaRef<N> = None\n    if (k > 0) {{\n        val n: ArenaRef<N> = N(k)\n        {write}\n    }}\n    return use(w)\n}}\n");
+            }
+            s += "fun main(): i32 {\n    var s = 0\n";
+            for i in 0..n {
+                s += &format!("    s = s + f{i}(1)\n");
+            }
+            s + "    return s\n}\n"
+        };
+        for nest in [false, true] {
+            let work = |n| {
+                let (bodies, tcx) = lower(&program(nest, n));
+                crate::mir::reset_work();
+                derive_memory_plan(&bodies, &tcx);
+                crate::mir::work()
+            };
+            let (small, big) = (work(20), work(80));
+            assert_eq!(big.plan_rounds, small.plan_rounds, "nest {nest}: {small:?} {big:?}");
+            assert!(big.plan_facts * 10 <= small.plan_facts * 44 && big.plan_walked * 10 <= small.plan_walked * 44, "nest {nest}: {small:?} {big:?}");
+            assert!(small.plan_facts > 0 && small.plan_walked < 2000, "{small:?}");
+            eprintln!("SCALE nest={nest} rounds={} facts={}/{} walked={}/{}", big.plan_rounds, small.plan_facts, big.plan_facts, small.plan_walked, big.plan_walked);
         }
     }
 

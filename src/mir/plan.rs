@@ -1451,6 +1451,8 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
     loop {
         let before = st.size();
         let facts = st.facts();
+        count!(plan_rounds, 1);
+        count!(plan_facts, facts.values().map(Vec::len).sum::<usize>());
         st.index = Index::of(st);
         for (id, body) in bodies.iter().enumerate() {
             analyse(body, id, tcx, st, sites, &facts);
