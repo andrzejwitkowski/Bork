@@ -1,0 +1,9 @@
+caught	a bare wait, no exit codes	a complete file and exit 1,a signal,a job that hangs,the guard refused,killed for memory
+caught	rows are not counted	a row that is missing,a row too many,an accepted flip with no run
+caught	a job out of time is done	a job that hangs
+caught	a job the guard refused is done	the guard refused,killed for memory
+caught	the last line is not looked at	a file cut off
+caught	an old directory is taken	files of an earlier run
+caught	crashes of the compiler are answers	the compiler ends with a signal,the compiler panics
+caught	orders are not counted	an input with 21 orders
+caught	an error of the search is a refusal	a crash of the search
