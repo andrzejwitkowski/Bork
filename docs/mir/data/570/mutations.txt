@@ -1,17 +1,19 @@
 caught	cap: one unproven way, as before #570	9: every_order_ends_in_a_state_that_holds_every_edge, the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives
 caught	cap: nine ways are kept	4: a_claim_that_comes_late_still_arrives, a_result_in_the_arena_of_a_many_object_is_many, an_entry_grows_at_most_ten_times, the_poison_marker_survives_the_cap_and_the_combination_of_ways
-caught	join: Many gets ways back	8: every_order_ends_in_a_state_that_holds_every_edge, the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives
-caught	join: a late claim is lost	5: a_claim_that_comes_late_still_arrives, a_known_owner_is_no_evidence_against_an_arena_operand, an_entry_grows_at_most_ten_times, the_join_is_a_semilattice_and_many_absorbs
-caught	claims: a dynamic arena is none	8: every_order_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives, a_known_owner_is_no_evidence_against_an_arena_operand
+caught	join: Many gets ways back	9: every_order_ends_in_a_state_that_holds_every_edge, the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives
+caught	join: a late claim is lost	6: a_claim_that_comes_late_still_arrives, a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, a_known_owner_is_no_evidence_against_an_arena_operand, an_entry_grows_at_most_ten_times
+caught	claims: a dynamic arena is none	9: every_order_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives, a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
 caught	join: an entry of one side is lost	3: an_entry_grows_at_most_ten_times, the_join_is_a_semilattice_and_many_absorbs, the_join_of_whole_maps_has_the_same_laws
 caught	copy: unproven	2: a_copy_of_a_many_reference_is_many, an_observed_many_reference_gives_a_pin_and_keeps_its_claims
 caught	copy: static storage	2: a_copy_of_a_many_reference_is_many, an_observed_many_reference_gives_a_pin_and_keeps_its_claims
 caught	copy: the claim is lost	2: a_copy_of_a_many_reference_is_many, an_observed_many_reference_gives_a_pin_and_keeps_its_claims
+caught	copy: a field of a Many holder is a way out	1: a_copy_of_a_many_reference_is_many
 caught	copy onto itself: unproven	1: a_copy_of_a_many_reference_is_many
 caught	product: Many is lost beside something unknown	4: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many, a_value_made_of_a_many_value_is_many, a_vec_copy_of_a_many_value_is_marked_by_what_it_shares
 caught	product: only the claims of the first	3: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many, a_value_made_of_a_many_value_is_many
 caught	alias: a known arena is a way out	2: a_binding_matched_out_of_a_many_value_is_many, a_value_made_of_a_many_value_is_many
 caught	alias: the arena of the result is no claim	3: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many, a_value_made_of_a_many_value_is_many
+caught	alias: a Many reference is a way out	1: a_value_made_of_a_many_value_is_many
 caught	override: a known owner is a way out	2: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many
 caught	override: only the claims of the first input	1: a_known_owner_is_no_evidence_against_an_arena_operand
 caught	a new value with valid evidence stays Many	1: a_new_value_in_a_known_arena_leaves_many
@@ -41,5 +43,7 @@ caught	observe: the claims are lost	1: an_observed_many_reference_gives_a_pin_an
 caught	field: the pins of a Many holder are inherited	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
 caught	field: an earlier instance is the current one	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
 caught	field: a marked one is a proof	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
+caught	field: no valid proof is a way out	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
+caught	field: one of an earlier instance is a way out	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
 caught	field: none is a proof	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
-44 of 44 caught
+48 of 48 caught
