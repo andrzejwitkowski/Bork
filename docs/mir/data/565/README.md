@@ -35,6 +35,12 @@ Of the 98 programs of `base.tsv` the base gave the wanted exit for 44 (one fixtu
 - A captured value the analysis knows nothing at all about is replayed as holding something from outside; a written
   variable is judged more strictly (any call result is unknown).
 
+## A write through a closure makes no edge
+
+A bare store into a variable adds a counted edge from what the variable held to what it gets, so `w = n` after `var w = k`
+promotes `n` when `k` is program-lived. The same write inside a closure makes no edge (the lease is the variable's, not its
+old target's), so `n` stays in its arena (`same_region_program_init`). Handing `w` to a call promotes `n` either way.
+
 ## Three older rules that promote from a set that is still empty (not changed here)
 
 `add_ref_edges` (no source yet), `confine_as` (no owner object yet) and `ct_inc` in `analyse_caps` read an empty set as

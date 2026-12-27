@@ -83,8 +83,8 @@ MUTATIONS = [
     ("closures in fields are not replayed", CLOSURES,
      "                Fact::FieldCaps(a, i, bs) => {\n                    let t = union(self.st, bs);\n                    for x in map(self.st, *a) {\n                        self.st.hold(x, Held::Caps(*i, &t));\n                    }\n                }",
      "                Fact::FieldCaps(..) => {}", matrix()),
-    ("the index is built once", PLAN,
-     "        let facts = st.facts();\n        st.index = Index::of(st);", "        let facts = st.facts();", matrix()),
+    ("the index is built in the first round only", PLAN,
+     "        st.index = Index::of(st);", "        if sites.is_empty() {\n            st.index = Index::of(st);\n        }", matrix()),
     ("nothing is open", PLAN, "        st.open.insert((id, l));", "        let _ = l;", runs("owner_from_payload", "mixed_known_unknown", "id_call")),
 ]
 
