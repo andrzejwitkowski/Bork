@@ -83,9 +83,9 @@ def walk(flips):
     c = lambda k: f'pick(m, i, {k}) < 3'
     arenas = ''.join(f'    val a{i}: ArenaRef<N> = N({i})\n' for i in range(8))
     calls = ''.join(f'    println(f({n}, {m}))\n' for n, m in INPUTS)
-    return (f'class N {{ id: i32 }}\nfun pick(m: i32, i: i32, k: i32): i32 {{ return (m * 31 + i * 17 + k * 7 + 3) * (m + i * 5 + k * 11 + 1) / 5 % 7 }}\nfun ask(r: ArenaRef<N>): i32 {{ return if val x = r {{ x.id }} else {{ 0 }} }}\n'
+    return (f'class N {{ id: i32 }}\nfun rest(a: i32, b: i32): i32 {{ return a - a / b * b }}\nfun pick(m: i32, i: i32, k: i32): i32 {{ return rest((m * 31 + i * 17 + k * 7 + 3) * (m + i * 5 + k * 11 + 1) / 5, 7) }}\nfun ask(r: ArenaRef<N>): i32 {{ return if val x = r {{ x.id }} else {{ 0 }} }}\n'
             f'fun f(n: i32, m: i32): i32 {{\n{arenas}    var r0: ArenaRef<N> = None\n    var r1: ArenaRef<N> = None\n    var r2: ArenaRef<N> = None\n    var i = 0\n    var j = 0\n    r0 = a0\n    r1 = a6\n    r2 = a7\n'
-            f'    while (i < n) {{\n        j = 0\n{many.p6(flips, c, "j < pick(m, i, 5) % 3", " j = j + 1")}\n        i = i + 1\n    }}\n    return ask(r0) + 10 * ask(r1) + 100 * ask(r2)\n}}\nfun main(): i32 {{\n{calls}    return 0\n}}\n')
+            f'    while (i < n) {{\n        j = 0\n{many.p6(flips, c, "j < rest(pick(m, i, 5), 3)", " j = j + 1")}\n        i = i + 1\n    }}\n    return ask(r0) + 10 * ask(r1) + 100 * ask(r2)\n}}\nfun main(): i32 {{\n{calls}    return 0\n}}\n')
 def programs(which):
     flips = list(itertools.product((False, True), repeat=6)); name = lambda f: ''.join('01'[x] for x in f)
     if which == 'matrix': return [(name(f), s, (7, [])) for f, (_, s) in zip(flips, many.layouts(), strict=True)]
@@ -121,11 +121,8 @@ def compare(base, new):
     moves = collections.Counter()
     for x, y in zip(a, b):
         moves[x[2], y[2]] += 1; way = f'{x[1]}: {x[2]} -> {y[2]}'
-        # A compiler that did not answer, or crashed, or made a wrong program is never fine, also not if both did.
-        if 'BUILD_ERROR' in (x[2], y[2]): bad.append(f'{way}: no answer about the program ({x[7]} | {y[7]})')
-        elif y[2] not in ('ACCEPTED_CORRECT', 'REJECTED'): bad.append(f'{way} ({y[7]})')
-        elif x[2] == y[2]: bad += [f'{way}: refused for another reason ({x[7]} | {y[7]})'] if x[2] == 'REJECTED' and x[7] != y[7] else []
-        elif (x[2], y[2]) != ('TIMEOUT', 'ACCEPTED_CORRECT'): bad.append(f'{way} ({x[7]} | {y[7]})')
+        # Every one of these programs is right, so NEW has to take it, also if BASE did not. Why BASE did not has to be known too, and only the hang is: a refusal, a crash or no answer at all is not.
+        if y[2] != 'ACCEPTED_CORRECT' or x[2] not in ('ACCEPTED_CORRECT', 'TIMEOUT'): bad.append(f'{way} ({x[7]} | {y[7]})')
     print(f'{h[2]}: {h[3][:7]} (compiler {h[4][:12]}) against {g[3][:7]} (compiler {g[4][:12]})')
     for (x, y), n in sorted(moves.items()): print(f'  {n:3} {x} -> {y}{"  the hang of #570" if (x, y) == ("TIMEOUT", "ACCEPTED_CORRECT") else ""}')
     print(f'  {len(bad)} not explained'); print('\n'.join('  NOT EXPLAINED ' + l for l in bad), end='\n' if bad else ''); sys.exit(bool(bad))

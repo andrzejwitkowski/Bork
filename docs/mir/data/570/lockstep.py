@@ -1,24 +1,61 @@
-"""lockstep.py BASE NEW : the steps of lockstep.rs before and after `Pv::Many`. Until a sequence has a `Many` both prove the same. From then on NEW may prove less. What it
-proves and BASE does not is listed: allowed is only T17, an object with the evidence of a field read through a `Many` holder, which BASE lost at a later join. Exit 1 if there is another,
-or if fewer than half of the sequences reach `Many`."""
-import collections, sys
-rank = {'sp': '01', 'claims': '10', 'instance': '-oc', 'identity': 'UOC'}                       # from proves nothing to proves most
-def parts(a): return [('sp', a[0]), ('claims', a[1])] + [('instance', c) for c in a[2:5]] + [('identity', a[5])]
-same = less = tagged = steps = 0; bad = []; lost, seqs, kinds = set(), set(), collections.Counter()
-with open(sys.argv[1]) as f, open(sys.argv[2]) as g:
-    for old, new in zip(f, g, strict=True):
-        if old.startswith('END'): assert old == new; break
-        a, b = old.split(), new.split(); assert a[:4] == b[:4], (old, new)
-        steps += 1; seqs.add(a[0])
-        if b[9] == '1' or any(x[6] == '1' for x in b[4:9]): lost.add(a[0])
-        for l, x, y in zip('xyhgo', a[4:9], b[4:9]):
-            if x[:6] == y[:6]: same += 1; continue
-            if a[0] not in lost: bad.append(f'before any Many: {l} {" ".join(a[:4])}: {x} -> {y}'); continue
-            up = [k for (k, p), (_, q) in zip(parts(x), parts(y)) if rank[k].index(q) > rank[k].index(p)]
+"""lockstep.py BASE.txt NEW.txt [PROOFS.tsv] : the steps of lockstep.rs before and after `Pv::Many`. NEW may prove less. Until something is `Many` both prove the same.
+What NEW proves and BASE does not has to be explained, every answer for itself, by two runs of the same steps with one cause taken away:
+  1. BASE without its limit of ways proves it as well: so the limit, and nothing else, is why BASE does not;
+  2. NEW does not prove it when a proven field read through a `Many` holder is no way out: so that field, and nothing else, is why NEW does;
+and by the two steps where it happened: a collapse in BASE, and the read of a field through a `Many` holder in NEW, neither later than the answer. PROOFS.tsv gets a line for each.
+Without all of it the difference is NOT EXPLAINED. Exit 1 then, and for files that are not whole or not of the same steps, or if fewer than half of the random sequences reach `Many`."""
+import collections, re, sys
+RANK = {'sp': '01', 'claims': '10', 'instance': '-oc', 'identity': 'UOC'}                       # from proves nothing to proves most
+KEYS = ('sp', 'claims', 'instance', 'instance', 'instance', 'identity'); NAMES = ('sp', 'claims', 'in A', 'in B', 'in the root', 'identity')
+ANSWER = r'[01][01][-oc]{3}[UOC]'; STEP = r'(?:-|\d+)'
+CELL = {'before': re.compile(rf'({ANSWER}),({ANSWER}|\?),({STEP})()'), 'after': re.compile(rf'({ANSWER}),({ANSWER}),({STEP}|\*),([01])')}
+def rank(q, a): return RANK[KEYS[q]].index(a[q])
+
+def load(path, side):
+    """The steps of a whole file, in the order lockstep.rs takes them; anything else is no result."""
+    def fail(why): sys.exit(f'FAIL: {path}: {why}')
+    rows = open(path).read().split('\n')
+    head, end, rows = rows[0].split(' '), rows[-2:][0], rows[1:-2]
+    if len(head) != 6 or head[:3] != ['HEAD', 'lockstep', side]: fail(f'the head is not that of a run {side}: {" ".join(head)[:80]}')
+    if end != f'END {len(rows)}': fail(f'the last line is {end!r} after {len(rows)} steps')
+    if len(rows) != int(head[4]) * int(head[5]): fail(f'{len(rows)} steps, not {head[4]} times {head[5]}')
+    steps = int(head[5]); out = []
+    for k, r in enumerate(rows):
+        r = r.split(' ')
+        if len(r) != 10 or r[:2] != [str(k // steps + 1), str(k % steps)] or r[9] not in ('0', '1'): fail(f'step {k % steps} of sequence {k // steps + 1} is not there, or not readable: {" ".join(r)[:80]}')
+        cells = [CELL[side].fullmatch(c) for c in r[4:9]]
+        if None in cells: fail(f'sequence {r[0]} step {r[1]}: {r[4 + cells.index(None)]}')
+        out.append((r[:4], [c.groups() for c in cells], r[9] == '1'))
+    return head[3:], out
+
+def explain(q, step, old, new):
+    """Why NEW may prove this; or what is missing."""
+    (base, free, collapse, _), (now, without, field, _) = old, new
+    if free == '?': return 'too many ways to know what BASE proves without a limit'
+    if rank(q, free) < rank(q, now): return f'BASE does not prove it without a limit either ({free})'
+    if rank(q, without) > rank(q, base): return f'NEW proves it without the field too ({without})'
+    if not collapse.isdigit() or int(collapse) > step: return 'nothing collapsed in BASE'
+    if field != '*' and (not field.isdigit() or int(field) > step): return 'no field was read through `Many`'
+
+def main(old, new, proofs=None):
+    (h, a), (g, b) = load(old, 'before'), load(new, 'after')
+    if h != g: sys.exit(f'FAIL: not the same steps: {h} and {g}')
+    same = less = 0; proven, bad, lost = [], [], set()
+    for (x, xs, _), (y, ys, many) in zip(a, b, strict=True):
+        if x != y: sys.exit(f'FAIL: not the same steps: {x} and {y}')
+        if many: lost.add(x[0])
+        for l, o, n in zip('xyhgo', xs, ys):
+            if o[0] == n[0]: same += 1; continue
+            at = f'{l} {" ".join(x)}: {",".join(o[:3])} -> {",".join(n)}'
+            if x[0] not in lost: bad.append(f'{at}: a difference before anything is `Many`'); continue
+            up = [q for q in range(6) if rank(q, n[0]) > rank(q, o[0])]
             if not up: less += 1; continue
-            if y[8] == '1' and x[7] == '1': tagged += 1; kinds[a[2], ' '.join(sorted(set(up)))] += 1
-            else: bad.append(f'proves more: {l} {" ".join(a[:4])}: {x} -> {y} ({" ".join(up)})')
-print(f'{len(seqs)} sequences, {steps} steps, {len(lost)} sequences reach Many')
-print(f'answers about an object: {same} the same, {less} NEW proves less, {tagged} T17, {len(bad)} NOT EXPLAINED')
-for k, n in kinds.most_common(8): print('  T17 at', *k, n)
-print('\n'.join(bad[:20])); sys.exit(bool(bad) or 2 * len(lost) < len(seqs))
+            why = {NAMES[q]: w for q in up if (w := explain(q, int(x[1]), o, n))}
+            if why: bad.append(f'{at}: ' + '; '.join(f'{q}: {w}' for q, w in why.items()))
+            else: proven.append((x[0], x[1], x[2], l, ', '.join(NAMES[q] for q in up), o[0], o[1], o[2], n[0], n[1], n[2]))
+    print(f'{h[0]}: {h[1]} sequences, {len(a)} steps, {len(lost)} sequences reach Many')
+    print(f'answers about an object: {same} the same, {less} NEW proves less, {len(proven)} T17 proven, {len(bad)} NOT EXPLAINED')
+    if proofs: open(proofs, 'w').write('# sequence, step, operation, object, what NEW proves and BASE does not; BASE, BASE without a limit, step of its last collapse; NEW, NEW with the fields shut, step of the field (*: several, each enough)\n' + ''.join('\t'.join(p) + '\n' for p in proven) + f'END {len(proven)}\n')
+    print('\n'.join('  NOT EXPLAINED ' + l for l in bad[:20]), end='\n' if bad else '')
+    sys.exit(bool(bad) or h[0] == 'random' and 2 * len(lost) < int(h[1]))
+if __name__ == '__main__': main(*sys.argv[1:])

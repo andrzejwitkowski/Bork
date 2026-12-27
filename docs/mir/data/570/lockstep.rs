@@ -1,9 +1,15 @@
 //! T16 and T17 of #570: random sequences of the transfers of the lease pass, the same ones in the compiler before and after `Pv::Many`, and after every step what
 //! the state proves about every object. lockstep.sh puts this file into both versions, lockstep.py compares what they write.
 //!
-//! Nothing here looks at the state to choose the next step, so both versions take the same ones. A line is `sequence step operation state`, then for each object
-//! `sp claims instances identity many marker tag`: 1 if SP accepts it live at a call, 1 if storing it is a claim, for the arenas A and B and the root whether it is
-//! known to be the current (c) or an earlier (o) instance, what `ident` says, 1 for `Pv::Many`, 1 if a way proves nothing and has no pin, and the tag of T17.
+//! Nothing here looks at the state to choose the next step, so every run of a sequence takes the same ones. Each is run again with one cause taken away, which is
+//! what lockstep.py takes for a proof that this cause, and nothing else, makes the difference:
+//! - before: with the limit of ways as it is, and with none (`FREE`);
+//! - after: as it is, with no way out of `Many` through a proven field (`Shut::All`), and with each single one of these closed.
+//!
+//! `HEAD lockstep SIDE NAME SEQUENCES STEPS`, a line for each step, `END LINES`. A line is `sequence step operation state` and a cell for each object:
+//! before `answer,answer without the limit,step of the last collapse`, after `answer,answer with the fields shut,step of the field that makes the difference,1 if Many`; at the end
+//! 1 if anything is `Many`. An answer is `sp claims instances identity`: 1 if SP accepts it live at a call, 1 if storing it is a claim, for the arenas A and B and the root whether it
+//! is known to be the current (c) or an earlier (o) instance, what `ident` says. `?`: more than `FREE` ways, so nothing is known without the limit.
 
 use super::tests::{alt, check_src_bodies};
 use super::*;
@@ -27,13 +33,40 @@ impl Rng {
     }
 }
 
-/// A state, and T17: the objects read out of a field with a valid owner through a holder that is `Many`, and what was made of them since.
-#[derive(Clone, Default)]
-struct Lane {
-    st: S,
-    tags: BTreeSet<Local>,
-    /// The sites of the objects a tagged value was stored into.
-    fields: BTreeSet<u32>,
+/// Ways enough to stand for no limit.
+const FREE: usize = 512;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shut {
+    None,
+    All,
+    One(usize),
+}
+
+thread_local! {
+    static LIMIT: std::cell::Cell<usize> = const { std::cell::Cell::new(MAX_ALTS) };
+    static SHUT: std::cell::Cell<Shut> = const { std::cell::Cell::new(Shut::None) };
+    /// How often a value had too many ways, and how often a proven field was read through a `Many` holder.
+    static WIDE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static EXITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// In place of the comparison with `MAX_ALTS` (lockstep.sh).
+pub(super) fn over(ways: usize) -> bool {
+    let hit = ways > LIMIT.get();
+    WIDE.set(WIDE.get() + usize::from(hit));
+    hit
+}
+
+/// Asked where a field with a proven owner is read through a `Many` holder (lockstep.sh): whether that is no way out this time.
+#[allow(dead_code)]
+pub(super) fn shut() -> bool {
+    let n = EXITS.replace(EXITS.get() + 1);
+    match SHUT.get() {
+        Shut::None => false,
+        Shut::All => true,
+        Shut::One(k) => k == n,
+    }
 }
 
 /// The pins of the observations that hold in `proven`, each of an object in the first arena.
@@ -77,44 +110,123 @@ fn proven(r: &mut Rng, objects: &[Local; 4], refs: &[Local], vecs: &[Local]) -> 
     st
 }
 
-/// `d = holder.child`, and T17: whether `d` has the evidence of the field alone, read through a holder that is `Many`.
-fn load(cx: &Ctx, lane: &mut Lane, d: Local, holder: Local, site: u32) {
-    let st = &mut lane.st;
-    let valid = Ctx::site_of(st, holder).is_some_and(|s| st.fo.contains_key(&(s, 0)) && !st.fo_old.contains(&(s, 0)) && !st.fo_poison.contains(&(s, 0)));
-    let lost = st.pv.get(&holder).is_some_and(many);
-    let owner = Ctx::site_of(st, holder).and_then(|s| st.fo.get(&(s, 0)).copied());
-    let tagged = st.pts.get(&holder).is_none_or(|s| s.iter().any(|s| lane.fields.contains(s)));
-    let mut found = Vec::new();
-    cx.stmt(st, &Statement { span: Default::default(), node: None, kind: StmtKind::Assign(Place::local(d), Rvalue::Use(Operand::Copy(Place { local: holder, proj: vec![Proj::Field(0)] }))), debug: None, region: RegionId(0) }, site, 0, &mut |_, m| found.push(m));
-    // The one way of the field: its arena, with the root it has now, and no pin.
-    let own = |a: &Alt| a.obs.is_empty() && !a.poison && match (owner, &a.pairs) {
-        (Some(Own::Dyn(n)), Some(m)) => m.len() == 1 && m.get(&n) == Some(&Ctx::root_state(st, n)),
-        (Some(_), Some(m)) => m.is_empty(),
-        _ => false,
-    };
-    let of_field = lost && valid && st.pv.get(&d).and_then(ways).is_some_and(|v| v.len() == 1 && v.iter().all(own));
-    if of_field || tagged && !lane.fields.is_empty() { lane.tags.insert(d); } else { lane.tags.remove(&d); }
+fn field(l: Local) -> Place {
+    Place { local: l, proj: vec![Proj::Field(0)] }
 }
 
-fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Vec<String> {
-    let named = |n: &str| Local(cx.body.locals.iter().position(|l| l.name.as_deref() == Some(n)).unwrap() as u32);
-    let [x, y, h, g, r, q, a, b] = ["x", "y", "h", "g", "r", "q", "a", "b"].map(named);
-    let StmtKind::Observe { obs, object: o, absent, .. } = cx.body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone() else { unreachable!() };
+fn copy(p: Place) -> Rvalue {
+    Rvalue::Use(Operand::Copy(p))
+}
+
+fn act(cx: &Ctx, st: &mut S, kind: StmtKind, site: u32) {
+    cx.stmt(st, &Statement { span: Default::default(), node: None, kind, debug: None, region: RegionId(0) }, site, 0, &mut |_, _| {});
+}
+
+struct Names {
+    x: Local,
+    y: Local,
+    h: Local,
+    g: Local,
+    o: Local,
+    r: Local,
+    q: Local,
+    a: Local,
+    b: Local,
+    obs: Local,
+    absent: Local,
+}
+
+impl Names {
+    fn of(body: &Body) -> Names {
+        let named = |n: &str| Local(body.locals.iter().position(|l| l.name.as_deref() == Some(n)).unwrap() as u32);
+        let StmtKind::Observe { obs, object: o, absent, .. } = body.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone() else { unreachable!() };
+        Names { x: named("x"), y: named("y"), h: named("h"), g: named("g"), o, r: named("r"), q: named("q"), a: named("a"), b: named("b"), obs, absent }
+    }
+
+    fn proven(&self, rng: &mut Rng) -> S {
+        proven(rng, &[self.x, self.y, self.h, self.g], &[self.r, self.q], &[self.a, self.b])
+    }
+}
+
+/// One run: what was done, what each step let the state prove, and at which steps something collapsed and a field was a way out.
+#[derive(Default)]
+struct Run {
+    steps: Vec<(String, usize)>,
+    answers: Vec<[(String, bool); 5]>,
+    hidden: Vec<bool>,
+    wide: Vec<usize>,
+    exits: Vec<usize>,
+}
+
+impl Run {
+    /// `f` is the next step, on the state `lane`.
+    fn step(&mut self, cx: &Ctx, n: &Names, op: &str, lane: usize, st: &mut S, f: impl FnOnce(&mut S)) {
+        let (wide, exits, at) = (WIDE.get(), EXITS.get(), self.steps.len());
+        f(st);
+        self.wide.extend((wide..WIDE.get()).map(|_| at));
+        self.exits.extend((exits..EXITS.get()).map(|_| at));
+        self.steps.push((op.to_string(), lane));
+        self.answers.push([n.x, n.y, n.h, n.g, n.o].map(|l| {
+            let mut found = Vec::new();
+            cx.sp_check(st, &BTreeSet::from([l]), "call", &mut |_, m| found.push(m), None);
+            let sp = found.iter().all(|m| !m.contains(&format!("_{} ", l.0)));
+            let instance = |o: Own| match Ctx::owner_fact(st, l).filter(|f| *f == o).and_then(|_| Ctx::owner_instance(st, l, o)) { Some(false) => 'c', Some(true) => 'o', None => '-' };
+            let instances: String = [Own::Dyn(Local(ARENAS[0])), Own::Dyn(Local(ARENAS[1])), Own::Root].map(instance).iter().collect();
+            let ident = match cx.ident(&ArenaTarget::ObjectArena(l), RegionId(0), st) { Ident::Cur(_) => 'C', Ident::Old(_) => 'O', Ident::Unknown => 'U' };
+            (format!("{}{}{instances}{ident}", sp as u8, Ctx::claims_unproven(st, l, n.h) as u8), st.pv.get(&l).is_some_and(many))
+        }));
+        self.hidden.push(st.pv.values().any(many));
+    }
+}
+
+/// Runs `f` with one cause taken away. A context of its own each time: it numbers classes and paths as it meets them.
+fn with(body: &Body, tcx: &TyCtx, sums: &Summaries, limit: usize, shut: Shut, f: &dyn Fn(&Ctx) -> Run) -> Run {
+    (LIMIT.set(limit), SHUT.set(shut), WIDE.set(0), EXITS.set(0));
+    let run = f(&make_ctx(body, tcx, None, sums));
+    (LIMIT.set(MAX_ALTS), SHUT.set(Shut::None));
+    run
+}
+
+fn lines(body: &Body, tcx: &TyCtx, sums: &Summaries, name: &str, f: &dyn Fn(&Ctx) -> Run) -> Vec<String> {
+    let run = with(body, tcx, sums, MAX_ALTS, Shut::None, f);
+    let last = |at: &[usize], step: usize| at.iter().rev().find(|s| **s <= step).map_or("-".into(), usize::to_string);
+    let cells: Vec<[String; 5]> = if SIDE == "before" {
+        let free = with(body, tcx, sums, FREE, Shut::None, f);
+        assert!(free.steps == run.steps, "{name}: the steps depend on the state");
+        (0..run.steps.len()).map(|s| std::array::from_fn(|i| {
+            let known = free.wide.iter().all(|w| *w > s);
+            format!("{},{},{}", run.answers[s][i].0, if known { &free.answers[s][i].0 } else { "?" }, last(&run.wide, s))
+        })).collect()
+    } else {
+        let shut = with(body, tcx, sums, MAX_ALTS, Shut::All, f);
+        let single: Vec<Run> = (0..run.exits.len()).map(|k| with(body, tcx, sums, MAX_ALTS, Shut::One(k), f)).collect();
+        assert!(single.iter().chain([&shut]).all(|r| r.steps == run.steps), "{name}: the steps depend on the state");
+        (0..run.steps.len()).map(|s| std::array::from_fn(|i| {
+            let (now, without) = (&run.answers[s][i].0, &shut.answers[s][i].0);
+            // The field whose reading alone makes the difference; `*` if there are several and each is enough.
+            let field = if now == without { "-".to_string() } else { single.iter().position(|r| r.answers[s][i].0 != *now).map_or("*".into(), |k| run.exits[k].to_string()) };
+            format!("{now},{without},{field},{}", run.answers[s][i].1 as u8)
+        })).collect()
+    };
+    run.steps.iter().zip(cells).zip(&run.hidden).enumerate().map(|(s, (((op, lane), c), hidden))| format!("{name} {s} {op} {lane} {} {}", c.join(" "), *hidden as u8)).collect()
+}
+
+fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Run {
+    let n = Names::of(cx.body);
+    let Names { x, y, h, g, o, r, q, a, b, obs, absent } = n;
     let (objects, all) = ([x, y, h, g, o], [x, y, h, g, o, r, q, a, b]);
-    let field = |l: Local| Place { local: l, proj: vec![Proj::Field(0)] };
-    let copy = |p: Place| Rvalue::Use(Operand::Copy(p));
     let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let rng = &mut rng;
-    let mut lanes: Vec<Lane> = (0..3).map(|_| Lane { st: proven(rng, &[x, y, h, g], &[r, q], &[a, b]), ..Lane::default() }).collect();
-    let mut out = Vec::new();
-    for step in 0..steps {
+    let mut lanes: Vec<S> = (0..3).map(|_| n.proven(rng)).collect();
+    let mut run = Run::default();
+    for _ in 0..steps {
         let (i, j) = (rng.to(3), rng.to(3));
-        let mut lane = lanes[i].clone();
+        let (mut lane, other) = (lanes[i].clone(), lanes[j].clone());
         let arena = |rng: &mut Rng| rng.one(&[ArenaTarget::Fresh(ARENAS[0]), ArenaTarget::Fresh(ARENAS[1]), ArenaTarget::Current, ArenaTarget::ObjectArena(h), ArenaTarget::ObjectArena(x), ArenaTarget::Home(y)]);
-        let (mut kind, mut def, mut from): (Option<StmtKind>, Option<Local>, Vec<Local>) = (None, None, vec![]);
         let site = 1 + rng.to(4) as u32;
-        let st = &mut lane.st;
-        let op = match rng.to(27) {
+        let op = rng.to(27);
+        let name = ["set", "set", "set", "set", "join", "join", "join", "join", "join", "clone", "clone", "alias", "alias", "store", "load", "load", "create", "root", "observe", "end", "vec", "alloc", "derive", "derive", "proven", "proven", "field"][op];
+        run.step(cx, &n, name, i, &mut lane, |st| match op {
             // What T17 is about: more ways of a holder than are kept, some more, a read of its field, and more ways of what was read.
             26 => {
                 let mut more = |st: &mut S, l: Local, n: usize| {
@@ -123,14 +235,10 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Vec<String> {
                     *st = join(st, &other);
                 };
                 for n in [8, 8, 5] { more(st, h, n) }
-                load(cx, &mut lane, x, h, site);
-                more(&mut lane.st, x, 3);
-                "field"
+                act(cx, st, StmtKind::Assign(Place::local(x), copy(field(h))), site);
+                more(st, x, 3);
             }
-            24 | 25 => {
-                lane = Lane { st: proven(rng, &[x, y, h, g], &[r, q], &[a, b]), ..Lane::default() };
-                "proven"
-            }
+            24 | 25 => *st = n.proven(rng),
             // Up to eight ways at once: with a join the limit is near.
             0..=3 => {
                 let (l, n) = (rng.one(&all), 1 + rng.to(8));
@@ -143,68 +251,38 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Vec<String> {
                         (None, k) => { st.f.insert(l, [Own::Root, Own::Lex(RegionId(0)), Own::Dyn(Local(ARENAS[0]))][k % 3]); }
                     }
                 }
-                def = Some(l);
-                "set"
             }
-            4..=8 => {
-                let other = lanes[j].clone();
-                *st = join(st, &other.st);
-                lane.tags.extend(other.tags);
-                lane.fields.extend(other.fields);
-                "join"
-            }
+            4..=8 => *st = join(st, &other),
             9 | 10 => {
                 let (d, s) = rng.one(&[(r, q), (q, r), (r, r)]);
-                kind = Some(StmtKind::Ref(RefOp::Clone { dst: Place::local(d), src: Operand::Copy(Place::local(s)) }));
-                "clone"
+                act(cx, st, StmtKind::Ref(RefOp::Clone { dst: Place::local(d), src: Operand::Copy(Place::local(s)) }), site);
             }
             11 | 12 => {
                 let (d, s) = rng.one(&[(x, y), (y, x), (h, g), (g, h), (x, o), (y, o)]);
-                kind = Some(StmtKind::Assign(Place::local(d), copy(Place::local(s))));
-                (def, from) = (Some(d), vec![s]);
-                "alias"
+                act(cx, st, StmtKind::Assign(Place::local(d), copy(Place::local(s))), site);
             }
             13 => {
                 let (holder, v) = rng.one(&[(h, x), (h, y), (g, x), (h, o)]);
-                kind = Some(StmtKind::Assign(field(holder), copy(Place::local(v))));
-                if lane.tags.contains(&v) {
-                    lane.fields.extend(st.pts.get(&holder).into_iter().flatten().copied());
-                }
-                "store"
+                act(cx, st, StmtKind::Assign(field(holder), copy(Place::local(v))), site);
             }
             14 | 15 => {
                 let (d, holder) = rng.one(&[(x, h), (y, h), (y, g)]);
-                load(cx, &mut lane, d, holder, site);
-                "load"
+                act(cx, st, StmtKind::Assign(Place::local(d), copy(field(holder))), site);
             }
-            16 => {
-                kind = Some(StmtKind::ArenaCreateDynamic { dst: Local(rng.one(&ARENAS)), parent: ArenaTarget::Root, scoped: false });
-                "create"
-            }
+            16 => act(cx, st, StmtKind::ArenaCreateDynamic { dst: Local(rng.one(&ARENAS)), parent: ArenaTarget::Root, scoped: false }, site),
             17 => {
                 let owner = rng.one(&[ArenaTarget::Root, ArenaTarget::Current, ArenaTarget::Fresh(ARENAS[2]), ArenaTarget::ObjectArena(h)]);
-                kind = Some(StmtKind::RegisterStrongRoot { owner, arena: Local(rng.one(&ARENAS)) });
-                "root"
+                act(cx, st, StmtKind::RegisterStrongRoot { owner, arena: Local(rng.one(&ARENAS)) }, site);
             }
             18 => {
                 let s = rng.one(&[r, q]);
-                kind = Some(StmtKind::Observe { obs, object: o, absent, value: Operand::Copy(Place::local(s)) });
-                def = Some(o);
-                "observe"
+                act(cx, st, StmtKind::Observe { obs, object: o, absent, value: Operand::Copy(Place::local(s)) }, site);
             }
-            19 => {
-                kind = Some(rng.one(&[StmtKind::ObservationRelease(obs), StmtKind::RegionExit(RegionId(0))]));
-                "end"
-            }
-            20 => {
-                kind = Some(StmtKind::CopyInto { dst: Place::local(b), src: Place::local(a), arena: arena(rng) });
-                "vec"
-            }
+            19 => act(cx, st, rng.one(&[StmtKind::ObservationRelease(obs), StmtKind::RegionExit(RegionId(0))]), site),
+            20 => act(cx, st, StmtKind::CopyInto { dst: Place::local(b), src: Place::local(a), arena: arena(rng) }, site),
             21 => {
                 let (d, class) = rng.one(&[(x, "C"), (h, "P"), (g, "P")]);
-                kind = Some(StmtKind::Alloc { dst: Place::local(d), kind: AllocKind::Object { class: class.into() }, arena: arena(rng) });
-                def = Some(d);
-                "alloc"
+                act(cx, st, StmtKind::Alloc { dst: Place::local(d), kind: AllocKind::Object { class: class.into() }, arena: arena(rng) }, site);
             }
             _ => {
                 let how = rng.one(&[Derivation::Alias, Derivation::Capture, Derivation::Bind, Derivation::CallDependent, Derivation::CallFresh]);
@@ -217,8 +295,8 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Vec<String> {
                         2 => Input::Arena(Ident::Old(n)),
                         3 => Input::Arena(Ident::Unknown),
                         // As the statements and calls ask it: what an object names that is not one arena.
-                        4 => { let l = rng.one(&[y, h, g]); let object = ArenaTarget::ObjectArena(l); match (cx.ident(&object, RegionId(0), st), cx.arena_alts(st, &object)) { (Ident::Unknown, Some(v)) => { from.push(l); Input::Alts(v) } (id, _) => Input::Arena(id) } }
-                        _ => { let l = rng.one(&[y, h, g, o]); from.push(l); Input::Local(l) }
+                        4 => { let l = rng.one(&[y, h, g]); let object = ArenaTarget::ObjectArena(l); match (cx.ident(&object, RegionId(0), st), cx.arena_alts(st, &object)) { (Ident::Unknown, Some(v)) => Input::Alts(v), (id, _) => Input::Arena(id) } }
+                        _ => Input::Local(rng.one(&[y, h, g, o])),
                     });
                 }
                 cx.kill(st, x);
@@ -227,55 +305,125 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Vec<String> {
                     None => {}
                 }
                 cx.derive(st, &[x], &inputs, how, &Snap::default());
-                def = Some(x);
-                "derive"
             }
-        };
-        if let Some(kind) = kind {
-            cx.stmt(&mut lane.st, &Statement { span: Default::default(), node: None, kind, debug: None, region: RegionId(0) }, site, 0, &mut |_, _| {});
-        }
-        if let Some(d) = def {
-            if from.iter().any(|l| lane.tags.contains(l)) { lane.tags.insert(d); } else { lane.tags.remove(&d); }
-        }
-        let st = &lane.st;
-        let answers = objects.map(|l| {
-            let mut found = Vec::new();
-            cx.sp_check(st, &BTreeSet::from([l]), "call", &mut |_, m| found.push(m), None);
-            let sp = found.iter().all(|m| !m.contains(&format!("_{} ", l.0)));
-            let instance = |o: Own| match Ctx::owner_fact(st, l).filter(|f| *f == o).and_then(|_| Ctx::owner_instance(st, l, o)) { Some(false) => 'c', Some(true) => 'o', None => '-' };
-            let instances: String = [Own::Dyn(Local(ARENAS[0])), Own::Dyn(Local(ARENAS[1])), Own::Root].map(instance).iter().collect();
-            let ident = match cx.ident(&ArenaTarget::ObjectArena(l), RegionId(0), st) { Ident::Cur(_) => 'C', Ident::Old(_) => 'O', Ident::Unknown => 'U' };
-            let v = st.pv.get(&l);
-            let marker = v.and_then(ways).is_some_and(|v| v.iter().any(|a| a.pairs.is_none() && a.obs.is_empty()));
-            format!("{}{}{instances}{ident}{}{}{}", sp as u8, Ctx::claims_unproven(st, l, h) as u8, v.is_some_and(many) as u8, marker as u8, lane.tags.contains(&l) as u8)
         });
-        let hidden = [r, q, a, b].iter().any(|l| st.pv.get(l).is_some_and(many));
-        out.push(format!("{seed} {step} {op} {i} {} {}", answers.join(" "), hidden as u8));
         lanes[i] = lane;
     }
-    out
+    run
+}
+
+/// Short sequences with a known right answer, each about one way in which the evidence of a difference could be mistaken. In every one a proven field was read through a `Many`
+/// holder, so a mark that is too coarse excuses anything. The last step of the wrong ones plants a mistake of the new version: it proves `y`, or `x`, without evidence. lockstep.py has to
+/// explain every difference of the first two and none that is planted.
+const SCENARIOS: [&str; 9] = ["right:read", "right:stored-and-read-again", "wrong:unrelated-field", "wrong:unknown-points-to", "wrong:overwritten-field", "wrong:site-used-again", "wrong:join-of-origins", "wrong:ordinary-unproven", "wrong:limit-forgotten"];
+
+fn scenario(cx: &Ctx, name: &str) -> Run {
+    let (n, mut run, mut st) = (Names::of(cx.body), Run::default(), S::default());
+    let (first, second) = (ARENAS[0], ARENAS[1]);
+    let safe = |n: u32, pins: &[u32]| alt(&[(n, Root::By(BTreeSet::from([Own::Root])))], pins);
+    // Ways that all protect: their pins tell them apart.
+    let ways_of = |n: u32, from: u32| -> BTreeSet<Alt> { (from..from + 8).map(|bits| safe(n, &PINS.into_iter().enumerate().filter(|(i, _)| bits >> i & 1 == 1).map(|(_, p)| p).collect::<Vec<_>>())).collect() };
+    let more = |st: &mut S, l: Local, ways: BTreeSet<Alt>| {
+        let mut other = st.clone();
+        other.pv.insert(l, make(ways));
+        *st = join(st, &other);
+    };
+    macro_rules! step { ($op:expr, $f:expr) => { run.step(cx, &n, $op, 0, &mut st, $f) } }
+    let y_is_child_of = |l: Local| StmtKind::Assign(Place::local(n.y), copy(field(l)));
+    step!("proven", |st| {
+        *st = n.proven(&mut Rng(1));
+        for (l, site) in [(n.x, 10), (n.y, 11), (n.h, 12), (n.g, 13)] {
+            st.f.insert(l, Own::Dyn(Local(first)));
+            st.pv.insert(l, make(BTreeSet::from([safe(first, &[])])));
+            st.fo.insert((site, 0), Own::Dyn(Local(first)));
+        }
+    });
+    // The holder `h` loses its ways, and gets some again where that is possible. Its field is proven, and `x` is read out of it.
+    step!("holder", |st| for (from, k) in [(0, 8), (8, 8), (16, 7)] { more(st, n.h, ways_of(first, from).into_iter().take(k).collect()) });
+    step!("read", |st| act(cx, st, StmtKind::Assign(Place::local(n.x), copy(field(n.h))), 1));
+    // `x` may be something else: too much for what the old version made of the pins of the holder.
+    step!("more", |st| more(st, n.x, BTreeSet::from([safe(first, &[]), safe(second, &[])])));
+    let stored = |st: &mut S| act(cx, st, StmtKind::Assign(field(n.g), copy(Place::local(n.x))), 2);
+    // The mistake: the new version proves what nothing proves. The old one is right that it does not know.
+    let plant = |st: &mut S, l: Local| {
+        st.f.insert(l, Own::Dyn(Local(first)));
+        st.pv.insert(l, make(BTreeSet::from([if SIDE == "before" { unproven() } else { safe(first, &[]) }])));
+    };
+    match name {
+        "right:read" => {}
+        "right:stored-and-read-again" => {
+            step!("store", stored);
+            step!("load", |st| act(cx, st, y_is_child_of(n.g), 3));
+        }
+        "wrong:unrelated-field" => {
+            step!("store", stored);
+            // `y` comes out of a field of another object that nothing is known about.
+            step!("load", |st| { st.fo.remove(&(12, 0)); act(cx, st, y_is_child_of(n.h), 3) });
+            step!("planted", |st| plant(st, n.y));
+        }
+        "wrong:unknown-points-to" => {
+            step!("store", stored);
+            step!("load", |st| { st.pts.remove(&n.h); st.oid.remove(&n.h); act(cx, st, y_is_child_of(n.h), 3) });
+            step!("planted", |st| plant(st, n.y));
+        }
+        "wrong:overwritten-field" => {
+            step!("store", stored);
+            step!("overwrite", |st| { st.pv.insert(n.o, make(BTreeSet::from([unproven()]))); act(cx, st, StmtKind::Assign(field(n.g), copy(Place::local(n.o))), 3) });
+            step!("load", |st| act(cx, st, y_is_child_of(n.g), 4));
+            step!("planted", |st| plant(st, n.y));
+        }
+        "wrong:site-used-again" => {
+            step!("store", stored);
+            step!("alloc", |st| act(cx, st, StmtKind::Alloc { dst: Place::local(n.g), kind: AllocKind::Object { class: "P".into() }, arena: ArenaTarget::Fresh(first) }, 13));
+            step!("load", |st| act(cx, st, y_is_child_of(n.g), 4));
+            step!("planted", |st| plant(st, n.y));
+        }
+        "wrong:join-of-origins" => {
+            // On the other branch `x` is something nothing is known about. The mistake is a join that forgets it: what stays has the best evidence there is.
+            step!("planted", |st| if SIDE == "before" { more(st, n.x, BTreeSet::from([unproven()])) });
+        }
+        "wrong:ordinary-unproven" => step!("planted", |st| plant(st, n.y)),
+        "wrong:limit-forgotten" => {
+            // Without a limit the old version proves it too. But no field is the reason that the new one does.
+            step!("many", |st| more(st, n.y, ways_of(first, 0)));
+            step!("planted", |st| {
+                let ways: BTreeSet<Alt> = ways_of(first, 0).into_iter().chain(ways_of(first, 8)).collect();
+                if SIDE == "before" { more(st, n.y, ways_of(first, 8)) } else { st.pv.insert(n.y, make(ways)); }
+            });
+        }
+        _ => unreachable!("{name}"),
+    }
+    run
 }
 
 #[test]
 fn lockstep() {
     let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
-    let (n, steps): (u64, usize) = (var("SEQUENCES").parse().unwrap(), var("STEPS").parse().unwrap());
+    let (n, steps, out): (u64, usize, _) = (var("SEQUENCES").parse().unwrap(), var("STEPS").parse().unwrap(), std::path::PathBuf::from(var("OUT")));
+    let write = |name: &str, sequences: u64, steps: usize, lines: Vec<String>| {
+        std::fs::write(out.join(name.replace(':', "-") + ".txt"), format!("HEAD lockstep {SIDE} {name} {sequences} {steps}\n{}\nEND {}\n", lines.join("\n"), lines.len())).unwrap();
+    };
+    let ask = || check_src_bodies(PROGRAM);
     let (next, done) = (std::sync::atomic::AtomicU64::new(1), std::sync::Mutex::new(BTreeMap::new()));
     std::thread::scope(|s| {
         for _ in 0..16 {
             s.spawn(|| {
-                let (tcx, bodies, sums) = check_src_bodies(PROGRAM);
+                let (tcx, bodies, sums) = ask();
                 let body = bodies.iter().find(|b| b.name == "main").unwrap();
                 loop {
                     let seed = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if seed > n { break }
-                    // A context of its own: it numbers classes and paths as it meets them.
-                    let lines = sequence(&make_ctx(body, &tcx, None, &sums), seed, steps);
-                    done.lock().unwrap().insert(seed, lines);
+                    let of = lines(body, &tcx, &sums, &seed.to_string(), &|cx| sequence(cx, seed, steps));
+                    done.lock().unwrap().insert(seed, of);
                 }
             });
         }
     });
-    let lines: Vec<String> = done.into_inner().unwrap().into_values().flatten().collect();
-    std::fs::write(var("OUT"), format!("{}\nEND {}\n", lines.join("\n"), lines.len())).unwrap();
+    write("random", n, steps, done.into_inner().unwrap().into_values().flatten().collect());
+    let (tcx, bodies, sums) = ask();
+    let body = bodies.iter().find(|b| b.name == "main").unwrap();
+    for name in SCENARIOS {
+        let of = lines(body, &tcx, &sums, "1", &|cx| scenario(cx, name));
+        write(name, 1, of.len(), of);
+    }
 }

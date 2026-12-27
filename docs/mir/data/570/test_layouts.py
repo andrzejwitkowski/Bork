@@ -50,11 +50,10 @@ with tempfile.TemporaryDirectory() as t:
     f = lambda k: t / f'{k}.tsv'
     compare('the same answers', f('right'), f('right'), 0, '64 ACCEPTED_CORRECT -> ACCEPTED_CORRECT')
     compare('a hang that is gone', f('works'), f('right'), 0, '1 TIMEOUT -> ACCEPTED_CORRECT')
-    compare('the same refusal', f('refuses'), f('refuses'), 0, '1 REJECTED -> REJECTED')
-    for a, b in (('refuses', 'right'), ('panics', 'right'), ('right', 'refuses'), ('right', 'works'), ('works', 'refuses'), ('works', 'works'), ('panics', 'panics'), ('wrong', 'right'), ('dies', 'right'), ('works', 'wrong'), ('loader', 'right'), ('right', 'loader'), ('loader', 'loader')):
+    for a, b in (('refuses', 'right'), ('refuses', 'refuses'), ('panics', 'right'), ('right', 'refuses'), ('right', 'works'), ('works', 'refuses'), ('works', 'works'), ('panics', 'panics'), ('wrong', 'right'), ('dies', 'right'), ('works', 'wrong'), ('loader', 'right'), ('right', 'loader'), ('loader', 'loader')):
         compare(f'{a} -> {b} is not explained', f(a), f(b), 1, 'NOT EXPLAINED 000000')
     whole = f('right').read_text(); lines = whole.split('\n')
-    for name, text in {'cut off': '\n'.join(lines[:40]) + '\n', 'no end of the last line': whole[:-1], 'a row too few': '\n'.join(lines[:5] + lines[6:]), 'a row twice': '\n'.join(lines[:5] + lines[4:5] + lines[6:]), 'no head': '\n'.join(lines[1:]), 'another class': whole.replace('ACCEPTED_CORRECT', 'FINE', 1), 'empty': ''}.items():
+    for name, text in {'cut off': '\n'.join(lines[:40]) + '\n', 'no end of the last line': whole[:-1], 'a row too few': '\n'.join(lines[:5] + lines[6:]), 'a row twice': '\n'.join(lines[:5] + lines[4:5] + lines[6:]), 'a last line of another count': whole.replace('END\t64', 'END\t63'), 'no last line': '\n'.join(lines[:-2]) + '\n', 'no head': '\n'.join(lines[1:]), 'another class': whole.replace('ACCEPTED_CORRECT', 'FINE', 1), 'empty': ''}.items():
         (t / 'odd.tsv').write_text(text); compare(f'a file with {name}', f('right'), t / 'odd.tsv', 1, 'FAIL:')
     (t / 'odd.tsv').write_text(whole.replace('\tmatrix\t', '\twalk\t')); compare('another set of programs', f('right'), t / 'odd.tsv', 1, 'FAIL:')
 sys.exit(failed)
