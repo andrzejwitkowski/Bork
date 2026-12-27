@@ -1,4 +1,4 @@
-# What the runs said. Base: 2114f33. New: src/ of 3702f12, which no later commit of the branch changes; both compilers below are named by their SHA-256.
+# What the runs said. Base: 2114f33. New: src/ of e3059d5, which no later commit of the branch changes; the compilers of layouts.py are named by their SHA-256.
 
 == run.sh of both, compare.sh BASE NEW
 same       corpus
@@ -18,22 +18,22 @@ inputs in which a value lost its ways: 1
 case:p6_source	f
 
 == layouts.py ask matrix, compare (rows: layouts-matrix-*.tsv)
-matrix: 2114f33 (compiler 212612d45572) against bd7d350 (compiler 59620621792e)
+matrix: 2114f33 (compiler 212612d45572) against e3059d5 (compiler c1b47721176b)
    40 ACCEPTED_CORRECT -> ACCEPTED_CORRECT
    24 TIMEOUT -> ACCEPTED_CORRECT  the hang of #570
   0 not explained
 exit 0
 
 == layouts.py ask walk, compare (rows: layouts-walk-*.tsv)
-walk: 2114f33 (compiler 212612d45572) against bd7d350 (compiler 59620621792e)
+walk: 2114f33 (compiler 212612d45572) against e3059d5 (compiler c1b47721176b)
    30 ACCEPTED_CORRECT -> ACCEPTED_CORRECT
    34 TIMEOUT -> ACCEPTED_CORRECT  the hang of #570
   0 not explained
 exit 0
 
 == lockstep.sh of both, lockstep.py (proofs: t17.tsv.gz)
-random: 20000 sequences, 1200000 steps, 19371 sequences reach Many
-answers about an object: 5996477 the same, 892 NEW proves less, 2631 T17 proven, 0 NOT EXPLAINED
+random: 20000 sequences, 1200000 steps, 19147 sequences reach Many
+answers about an object: 5996735 the same, 1371 NEW proves less, 1894 T17 proven, 0 NOT EXPLAINED
 RESULT explained
 exit 0
 
@@ -90,21 +90,21 @@ ok   wrong-unknown-points-to: what is planted has no proof, the 4 before it have
 ok   wrong-unrelated-field: what is planted has no proof, the 4 before it have one 
 exit 0
 
-== planted.sh: compilers with a mistake
-detected	sp_check: Many is silent	answers about an object: 5366679 the same, 758 NEW proves less, 3 T17 proven, 632560 NOT EXPLAINED
-detected	pv_consistent: Many agrees with every owner	answers about an object: 5989934 the same, 892 NEW proves less, 2631 T17 proven, 6543 NOT EXPLAINED
-detected	operand: a Many object does not count	answers about an object: 5995076 the same, 892 NEW proves less, 2638 T17 proven, 1394 NOT EXPLAINED
-detected	bind: an earlier instance is forgotten	answers about an object: 5996888 the same, 196 NEW proves less, 2631 T17 proven, 285 NOT EXPLAINED
-detected	copy: static storage	answers about an object: 5993821 the same, 890 NEW proves less, 2631 T17 proven, 2658 NOT EXPLAINED
-detected	join: Many gets ways back	answers about an object: 5808595 the same, 544 NEW proves less, 51 T17 proven, 190810 NOT EXPLAINED
-detected	field: a marked one is a proof	answers about an object: 5924247 the same, 884 NEW proves less, 2631 T17 proven, 72238 NOT EXPLAINED
-detected	field: an earlier instance is the current one	answers about an object: 5996141 the same, 892 NEW proves less, 2631 T17 proven, 336 NOT EXPLAINED
-detected	field: the pins of a Many holder are inherited	answers about an object: 5994265 the same, 1003 NEW proves less, 2326 T17 proven, 2406 NOT EXPLAINED
-not detected	override: a known owner is a way out	answers about an object: 5996611 the same, 758 NEW proves less, 2631 T17 proven, 0 NOT EXPLAINED
-exit 0
+== planted.sh, compilers with a mistake
+detected	sp_check: Many is silent	answers about an object: 5423833 the same, 1201 NEW proves less, 3 T17 proven, 574963 NOT EXPLAINED
+detected	pv_consistent: Many agrees with every owner	answers about an object: 5990511 the same, 1371 NEW proves less, 1889 T17 proven, 6229 NOT EXPLAINED
+detected	operand: a Many object does not count	answers about an object: 5995715 the same, 1371 NEW proves less, 1888 T17 proven, 1026 NOT EXPLAINED
+detected	bind: an earlier instance is forgotten	answers about an object: 5997113 the same, 729 NEW proves less, 1896 T17 proven, 262 NOT EXPLAINED
+detected	copy: static storage	answers about an object: 5996617 the same, 1369 NEW proves less, 1894 T17 proven, 120 NOT EXPLAINED
+detected	join: Many gets ways back	answers about an object: 5827977 the same, 815 NEW proves less, 48 T17 proven, 171160 NOT EXPLAINED
+detected	field: a marked one is a proof	answers about an object: 5938845 the same, 1357 NEW proves less, 1894 T17 proven, 57904 NOT EXPLAINED
+detected	field: an earlier instance is the current one	answers about an object: 5996526 the same, 1371 NEW proves less, 1894 T17 proven, 209 NOT EXPLAINED
+detected	field: the pins of a Many holder are inherited	answers about an object: 5994950 the same, 1408 NEW proves less, 1751 T17 proven, 1891 NOT EXPLAINED
+detected	deep read: the ways of the holder come with it	answers about an object: 5712259 the same, 1415 NEW proves less, 1894 T17 proven, 284432 NOT EXPLAINED
+not detected	override: a known owner is a way out	answers about an object: 5996827 the same, 1279 NEW proves less, 1894 T17 proven, 0 NOT EXPLAINED
 
 == cost.sh gate (cost.tsv)
 input          base ms    new ms     new     A/A   peak MB base, new
-corpus0        103.793   105.462   +1.6%   +0.6%   16, 16  held
-chain4000      259.132   265.493   +2.5%   -1.1%   42, 42  held
-self1000       119.996   121.094   +0.9%   -0.9%   20, 20  held
+corpus0        103.336   106.343   +2.9%   -0.2%   16, 16  held
+chain4000      259.517   260.223   +0.3%   -0.2%   42, 42  held
+self1000       118.359   119.313   +0.8%   +0.4%   20, 20  held

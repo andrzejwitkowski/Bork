@@ -6,7 +6,7 @@ The plan is [revision 2](https://github.com/andrzejwitkowski/Bork/issues/570#iss
 
 **It hangs the compiler on right programs.** #569 had it on a graph only. 24 of the 64 layouts of `p6_source.bork` (its six `if` one way or the other round) are never built by the base. `red.txt` has both red tests, `layouts.py` asks the programs.
 
-**The change.** `Pv::Many { claims }` absorbs every join. It proves nothing to any reader. A copy of it, and what is made of it, is `Many` too, with the claims of all inputs. Only a new value with valid evidence of its own leaves it: a `Vec` copy into a known arena, a field with a proven owner, a new observation. An arena operand that proves nothing takes that evidence away, whoever the owner is, and a field without a proven current owner has none.
+**The change.** `Pv::Many { claims }` absorbs every join. It proves nothing to any reader. A copy of it, and what is made of it, is `Many` too, with the claims of all inputs. Only a new value with valid evidence of its own leaves it: a `Vec` copy into a known arena, a field with a proven owner, a new observation. An arena operand that proves nothing takes that evidence away, whoever the owner is, and a field without a proven current owner has none, nor has anything read further down than one field.
 
 ## What is proven and what is measured
 
@@ -14,7 +14,7 @@ Of `pv` alone, by algebra (`pv_tests.rs` asks the real `join_pv`, for values and
 
 1. The join is associative, commutative and idempotent, so it is the least upper bound of an order. The longest way up has `MAX_ALTS + 2` = 10 steps: from no entry or from no way, over eight ways and `Many` without a claim, to `Many` with one.
 2. So the entry of a local at a block grows at most 10 times after the block got its first state, in every order of the work, whatever the transfers do.
-3. If the solver ends, the settled `pv` holds what every edge brings in. This needs transfers that give the same answer for the same state, not monotone ones.
+3. If the solver ends, the settled `pv` holds what every edge brings in. This needs transfers that give the same answer for the same state, not monotone ones. The deep read is monotone all the same: a holder that knows less gives a value that knows no more (`a_deep_read_is_monotone_and_ends_in_a_loop`, for every pair of 34 values). It changes no join and no value of the domain, so 1 and 2 are as they were.
 
 Not proven: that the solver ends for a whole program. That needs the joins of the other parts of the state to grow as well. On the graph of P6 nothing but `pv` changes, which the test checks. For the rest there is only the measurement: no open edge in any part of the state, in 4921 inputs (4057 and 864) and 22 orders. Neither says anything about the transfers. Those have tests of their own and the comparison with the base below.
 
@@ -27,9 +27,9 @@ Not proven: that the solver ends for a whole program. That needs the joins of th
     layouts.py matrix, the 64 programs             before: 24 TIMEOUT, 40 ACCEPTED_CORRECT; now: 64 ACCEPTED_CORRECT
     layouts.py walk, 64 whose loops run            before: 34 TIMEOUT, 30 ACCEPTED_CORRECT; now: 64 ACCEPTED_CORRECT
     P6 graph, 1616 runs in 202 orders              every one ends and holds every edge (release; a debug build, as in CI, takes 25 random orders of each layout and start, not 200)
-    lockstep, 1.2 million random steps             19,371 of 20,000 sequences reach `Many`; 2631 answers are proven that the base does not prove, each with its own proof (T17 below); 0 not explained
-    mutations                                      48 of 48 caught, each by the test that is there for it; 62 of 62 of the harness
-    cost, gate 5%                                  +0.9 to +2.5%, two copies of the base differ by 1.1% at most
+    lockstep, 1.2 million random steps             19,147 of 20,000 sequences reach `Many`; 1894 answers are proven that the base does not prove, each with its own proof (T17 below); 0 not explained
+    mutations                                      55 of 55 caught, each by the test that is there for it; 62 of 62 of the harness
+    cost, gate 5%                                  +0.3 to +2.9%, two copies of the base differ by 0.4% at most
 
 `results.txt` has the output, `mutations.txt` the tests that caught each mutation, `mutations-harness.txt` the same for the harness, `layouts-*.tsv` a row for every program, `t17.tsv.gz` the proof of every answer of T17, `cost.tsv` the times.
 
@@ -44,7 +44,7 @@ That this is the reason is not read off a mark, but proven for every answer by t
 
 An answer without both is not explained, and that is a STOP. What SP says is taken as it is: `sp` is 1 only if `sp_check` finds nothing at all, and whether the object is protected where it lives is an answer of its own. `t17.tsv.gz` has for each of them the step of the collapse and the step of the field. No program of any set shows the class.
 
-An earlier version of the comparison followed values with a mark. That was no proof: with `sp_check` made silent about `Many` it excused 22,499 answers, 18,793 more than without that mistake. The same mistake, and eight others that prove too much, are detected by the comparison as it is now (`planted.sh`, in `results.txt`). Only a difference without a proof counts as that: a file that is not whole, a crash of the comparison or a refusal of the guard gives no result.
+An earlier version of the comparison followed values with a mark. That was no proof: with `sp_check` made silent about `Many` it excused 22,499 answers, 18,793 more than without that mistake. The same mistake, and nine others that prove too much, are detected by the comparison as it is now (`planted.sh`, in `results.txt`). Only a difference without a proof counts as that: a file that is not whole, a crash of the comparison or a refusal of the guard gives no result.
 
 **24 programs are accepted now that had no answer before**: `TIMEOUT -> ACCEPTED_CORRECT`, the hang itself. No program goes from refused or crashed to accepted. `ACCEPTED_CORRECT` means: built with and without `-g`, and four runs, three of them under the lease audit (`off`, `tracing`, `rc-hybrid`), do what an oracle says that shares nothing with the compiler.
 
@@ -55,7 +55,7 @@ An earlier version of the comparison followed values with a mark. That was no pr
 ## Beside the table of RFC 0009 §2
 
 - What is read out of a field of a `Many` holder stays `Many` unless the field has a proven, unmarked owner in the current instance. So does a value made of a `Many` reference.
-- **Not so two class fields deep.** `x = q.p.child` through a `Many` holder `q` gives an ordinary way that proves nothing, and the claims of `q` are lost: `local_input` hands `derive` no holder for such a place, whatever the holder is. The base does the same, and nothing is proven by it, but it is a way out of `Many` without evidence. Found in the review of #582.
+- That holds for a read of any depth. `x = q.p.child` through a `Many` holder `q` was an ordinary way at first, and the claims of `q` were lost, because `local_input` handed `derive` no holder for a place that leaves the arena of its holder (found in the review of #582). The input names the holder now (`Input::Unknown`), and `derive` asks it one thing: whether it was `Many` before the statement. Nothing else of the holder comes with a deep read: no way, no pin, no root, no owner, as before. A proven owner of the first field is no evidence for what lies further down.
 - A copy of a reference onto itself (`x = clone x`) does not go through `ref_val_pairs`. It keeps `Many` as well.
 - The claims of a `Many` object that names the arena of an operand (`Home`, `ObjectArena`) were lost on the way into `derive`. They are kept. Ordinary ways lose their mark there, as before.
 - `CallFresh`: with a hidden arena named by a `Many` object the result is `Many`, which is stricter than the `Old(None)` of the table. The ordinary arguments of a call that says `Fresh` are not looked at, as before: that is the trust in `RetOrigin::Fresh`, #571.

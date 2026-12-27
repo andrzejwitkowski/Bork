@@ -1,17 +1,17 @@
-caught	cap: one unproven way, as before #570	9: every_order_ends_in_a_state_that_holds_every_edge, the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives
-caught	cap: nine ways are kept	4: a_claim_that_comes_late_still_arrives, a_result_in_the_arena_of_a_many_object_is_many, an_entry_grows_at_most_ten_times, the_poison_marker_survives_the_cap_and_the_combination_of_ways
-caught	join: Many gets ways back	9: every_order_ends_in_a_state_that_holds_every_edge, the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives
-caught	join: a late claim is lost	6: a_claim_that_comes_late_still_arrives, a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, a_known_owner_is_no_evidence_against_an_arena_operand, an_entry_grows_at_most_ten_times
-caught	claims: a dynamic arena is none	9: every_order_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives, a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
+caught	cap: one unproven way, as before #570	10: every_order_ends_in_a_state_that_holds_every_edge, the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives
+caught	cap: nine ways are kept	5: a_claim_that_comes_late_still_arrives, a_deep_read_is_monotone_and_ends_in_a_loop, a_result_in_the_arena_of_a_many_object_is_many, an_entry_grows_at_most_ten_times
+caught	join: Many gets ways back	10: every_order_ends_in_a_state_that_holds_every_edge, the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives
+caught	join: a late claim is lost	8: a_claim_that_comes_late_still_arrives, a_deep_read_is_monotone_and_ends_in_a_loop, a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, a_known_owner_is_no_evidence_against_an_arena_operand
+caught	claims: a dynamic arena is none	11: every_order_ends_in_a_state_that_holds_every_edge, the_production_fixpoint_ends_in_a_state_that_holds_every_edge, a_claim_that_comes_late_still_arrives, a_deep_read_counts_as_the_object_it_came_out_of
 caught	join: an entry of one side is lost	3: an_entry_grows_at_most_ten_times, the_join_is_a_semilattice_and_many_absorbs, the_join_of_whole_maps_has_the_same_laws
-caught	copy: unproven	2: a_copy_of_a_many_reference_is_many, an_observed_many_reference_gives_a_pin_and_keeps_its_claims
-caught	copy: static storage	2: a_copy_of_a_many_reference_is_many, an_observed_many_reference_gives_a_pin_and_keeps_its_claims
-caught	copy: the claim is lost	2: a_copy_of_a_many_reference_is_many, an_observed_many_reference_gives_a_pin_and_keeps_its_claims
-caught	copy: a field of a Many holder is a way out	1: a_copy_of_a_many_reference_is_many
+caught	copy: unproven	2: a_copy_of_a_many_reference_is_many, a_reference_deep_in_a_many_holder_keeps_its_claims
+caught	copy: static storage	2: a_copy_of_a_many_reference_is_many, a_reference_deep_in_a_many_holder_keeps_its_claims
+caught	copy: the claim is lost	2: a_copy_of_a_many_reference_is_many, a_reference_deep_in_a_many_holder_keeps_its_claims
+caught	copy: a field of a Many holder is a way out	2: a_copy_of_a_many_reference_is_many, a_reference_deep_in_a_many_holder_keeps_its_claims
 caught	copy onto itself: unproven	1: a_copy_of_a_many_reference_is_many
-caught	product: Many is lost beside something unknown	4: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many, a_value_made_of_a_many_value_is_many, a_vec_copy_of_a_many_value_is_marked_by_what_it_shares
+caught	product: Many is lost beside something unknown	5: a_deep_read_counts_as_the_object_it_came_out_of, a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many, a_value_made_of_a_many_value_is_many
 caught	product: only the claims of the first	3: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many, a_value_made_of_a_many_value_is_many
-caught	alias: a known arena is a way out	2: a_binding_matched_out_of_a_many_value_is_many, a_value_made_of_a_many_value_is_many
+caught	alias: a known arena is a way out	3: a_binding_matched_deep_in_a_many_holder_is_many, a_binding_matched_out_of_a_many_value_is_many, a_value_made_of_a_many_value_is_many
 caught	alias: the arena of the result is no claim	3: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many, a_value_made_of_a_many_value_is_many
 caught	alias: a Many reference is a way out	1: a_value_made_of_a_many_value_is_many
 caught	override: a known owner is a way out	2: a_known_owner_is_no_evidence_against_an_arena_operand, a_result_in_the_arena_of_a_many_object_is_many
@@ -27,23 +27,30 @@ caught	operand: the claims are lost	2: a_result_in_the_arena_of_a_many_object_is
 caught	operand: Many names no arena, so all are fine	3: a_result_in_the_arena_of_a_many_object_is_many, a_vec_copy_of_a_many_value_is_marked_by_what_it_shares, every_reader_takes_many_as_a_way_that_proves_nothing
 caught	call: an unknown operand leaves the owner exact	1: a_result_in_the_arena_of_a_many_object_is_many
 caught	call: the arena of a Many object is protected	2: a_result_in_the_arena_of_a_many_object_is_many, every_reader_takes_many_as_a_way_that_proves_nothing
-caught	match: a binding is a new value	1: a_binding_matched_out_of_a_many_value_is_many
-caught	sp_check: Many is silent	2: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, every_reader_takes_many_as_a_way_that_proves_nothing
+caught	match: a binding is a new value	2: a_binding_matched_deep_in_a_many_holder_is_many, a_binding_matched_out_of_a_many_value_is_many
+caught	match: a binding deep in Many is a new value	1: a_binding_matched_deep_in_a_many_holder_is_many
+caught	deep read: a way out, as before	5: a_binding_matched_deep_in_a_many_holder_is_many, a_deep_read_counts_as_the_object_it_came_out_of, a_deep_read_into_its_own_holder_is_many, a_deep_read_is_monotone_and_ends_in_a_loop
+caught	deep read: the claims are lost	5: a_binding_matched_deep_in_a_many_holder_is_many, a_deep_read_counts_as_the_object_it_came_out_of, a_deep_read_into_its_own_holder_is_many, a_deep_read_is_monotone_and_ends_in_a_loop
+caught	deep read: the ways of the holder come with it	2: a_deep_read_is_monotone_and_ends_in_a_loop, a_read_of_any_depth_through_a_many_holder_is_many
+caught	deep read: the holder as it is after the statement	3: a_deep_read_counts_as_the_object_it_came_out_of, a_deep_read_into_its_own_holder_is_many, a_value_made_of_a_many_value_is_many
+caught	deep read: an argument of a fresh call counts	1: a_deep_read_counts_as_the_object_it_came_out_of
+caught	sp_check: Many is silent	3: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, a_read_of_any_depth_through_a_many_holder_is_many, every_reader_takes_many_as_a_way_that_proves_nothing
 caught	pv_consistent: Many agrees with every owner	1: every_reader_takes_many_as_a_way_that_proves_nothing
 caught	owner_instance: Many is the current one	1: every_reader_takes_many_as_a_way_that_proves_nothing
 caught	claims_unproven: a value that lost its ways without a claim is proven	2: a_claim_that_comes_late_still_arrives, every_reader_takes_many_as_a_way_that_proves_nothing
 caught	claims_unproven: a holder that lost its ways is anywhere	1: every_reader_takes_many_as_a_way_that_proves_nothing
 caught	names_current_instance: Many is no entry	2: every_reader_takes_many_as_a_way_that_proves_nothing, many_does_not_age
 caught	a new instance: Many is no entry	1: many_does_not_age
-caught	Many ages	2: an_observed_many_reference_gives_a_pin_and_keeps_its_claims, many_does_not_age
+caught	Many ages	3: a_reference_deep_in_a_many_holder_keeps_its_claims, an_observed_many_reference_gives_a_pin_and_keeps_its_claims, many_does_not_age
 caught	vec: shared objects of Many are proven	1: a_vec_copy_of_a_many_value_is_marked_by_what_it_shares
 caught	vec: the claims of Many are no mark	2: a_new_value_in_a_known_arena_leaves_many, a_vec_copy_of_a_many_value_is_marked_by_what_it_shares
 caught	vec: Many is not marked	1: a_vec_copy_of_a_many_value_is_marked_by_what_it_shares
-caught	observe: the claims are lost	1: an_observed_many_reference_gives_a_pin_and_keeps_its_claims
-caught	field: the pins of a Many holder are inherited	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
+caught	observe: the claims are lost	2: a_reference_deep_in_a_many_holder_keeps_its_claims, an_observed_many_reference_gives_a_pin_and_keeps_its_claims
+caught	observe: a reference in a field of Many has no claims	1: a_reference_deep_in_a_many_holder_keeps_its_claims
+caught	field: the pins of a Many holder are inherited	2: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, a_read_of_any_depth_through_a_many_holder_is_many
 caught	field: an earlier instance is the current one	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
 caught	field: a marked one is a proof	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
-caught	field: no valid proof is a way out	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
+caught	field: no valid proof is a way out	2: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, a_read_of_any_depth_through_a_many_holder_is_many
 caught	field: one of an earlier instance is a way out	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
-caught	field: none is a proof	1: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone
-48 of 48 caught
+caught	field: none is a proof	2: a_field_read_through_a_many_holder_has_the_evidence_of_the_field_alone, a_read_of_any_depth_through_a_many_holder_is_many
+55 of 55 caught
