@@ -208,11 +208,11 @@ impl State {
             }
         }
         // Only a closure's own field stores of closures are said where it is made; named calls are followed as before.
-        for ((a, f), bs) in self.obj.fcaps() {
+        for ((a, f), bs) in self.obj.fcaps().iter().filter(|_| self.follows_closures) {
             let bodies: Vec<usize> = self.virt.get(a).filter(|(b, _)| self.closure_bodies.contains(b)).map(|(b, _)| *b).into_iter().collect();
             put(bodies, Fact::FieldCaps(*a, *f, bs.clone()));
         }
-        for (b, n) in &self.ret_in {
+        for (b, n) in self.ret_in.iter().filter(|_| self.follows_closures) {
             if *n == OUTSIDE {
                 put(vec![*b], Fact::Returned(*n));
             }
@@ -518,11 +518,12 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
     };
     let holder_caps = |cur: &HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &State, l: Local| -> Origins {
         let org = org_of(cur_org, st, l);
-        let mut out = owners_caps(cur, st, l, org.clone());
         if st.caps.rebound.contains(&(id, l)) && tcx.is_callable(body.locals[l.0 as usize].ty) {
+            let mut out = owners_caps(cur, st, l, org.clone());
             out.extend(org);
+            return out;
         }
-        out
+        owners_caps(cur, st, l, org)
     };
     // Transitively collects all `Ref` origins stored in `st.field` reachable from `seeds` via `st.nested_at` (for opaque object captures).
     let holder_ref_origins = |st: &State, seeds: Origins| -> Origins {
@@ -1459,7 +1460,9 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
         let facts = st.facts();
         count!(plan_rounds, 1);
         count!(plan_facts, facts.values().map(Vec::len).sum::<usize>());
-        st.index = Index::of(st);
+        if st.follows_closures {
+            st.index = Index::of(st);
+        }
         for (id, body) in bodies.iter().enumerate() {
             analyse(body, id, tcx, st, sites, &facts);
         }
@@ -1596,7 +1599,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
                 if decl.kind == LocalKind::Arg {
                     seeds.insert(Local(i as u32));
                 }
-                if pass.st.org.get(&(id, Local(i as u32))).is_some_and(|o| o.contains(&OUTSIDE)) {
+                if pass.st.follows_closures && pass.st.org.get(&(id, Local(i as u32))).is_some_and(|o| o.contains(&OUTSIDE)) {
                     seeds.insert(Local(i as u32));
                 }
             }
@@ -1756,7 +1759,9 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
 /// unique name starts at the bottom summary (no effects), so a callee not analysed yet is never "unknown".
 fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
     // First: what is marked below is already recorded by it.
-    st.follows_closures = bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. })));
+    st.follows_closures = bodies.iter().flat_map(|b| &b.blocks).any(|b| {
+        b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))) || b.term.as_ref().is_some_and(|t| matches!(t.kind, TermKind::CallClosure { .. }))
+    });
     // Index 0 is `OUTSIDE`: program-lived, dynamic, and its own contents.
     st.mark_program_quiet(&Origins::from([OUTSIDE]));
     st.deep.insert(OUTSIDE);
@@ -1810,6 +1815,11 @@ fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed
     let has_origin = |l: Local| st.org.get(&(id, l)).is_some_and(|o| !o.is_empty());
     // A parameter is named by its synthetic origin, so it is no unknown by itself.
     let outside = |l: Local| st.org.get(&(id, l)).is_some_and(|o| o.contains(&OUTSIDE));
+    let lost_here: HashSet<Local> = (0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect();
+    // Nothing is unknown here, so nothing is open.
+    if lost_here.is_empty() && !unfollowed.iter().any(|l| carrying(*l)) {
+        return;
+    }
     let mut into: HashMap<Local, Vec<Local>> = HashMap::new();
     for &(s, d) in flows {
         into.entry(s).or_default().push(d);
@@ -1826,7 +1836,7 @@ fn open_captures(body: &Body, id: usize, tcx: &TyCtx, st: &mut State, unfollowed
         set
     };
     // Nothing at all is known of these: what a captured value may be is then no better than "from outside".
-    let lost = grow((0..body.locals.len() as u32).map(Local).filter(|l| outside(*l) || (!arg(*l) && carrying(*l) && !has_origin(*l) && !empty.contains(l))).collect());
+    let lost = grow(lost_here);
     // A written variable is stricter: a call's result may be anything even where some of it is known (`w = same(n)`).
     let unknown = grow(lost.iter().chain(unfollowed).copied().collect());
     // Who flows into whom the other way round, built for the first written variable only.

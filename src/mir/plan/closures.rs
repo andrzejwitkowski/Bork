@@ -41,7 +41,7 @@ fn capture_param(body: &Body, j: usize) -> Option<Local> {
 
 /// `p` names the whole variable (or one element of it), not a field of the object it names.
 fn replaces(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
-    p.proj.iter().all(|x| matches!(x, Proj::Index(_))) || class_handle_slot(body, tcx, p).is_some()
+    p.proj.iter().all(|x| matches!(x, Proj::Index(_))) || (p.is_deref_only() && class_handle_slot(body, tcx, p).is_some())
 }
 
 /// `(function, captures, modes)` of every closure literal of `body`.
@@ -127,6 +127,10 @@ impl Captures {
         }
         for (id, mut work) in by_body {
             let body = &bodies[id];
+            // Tracking only changes what a store into a whole local records: a body without one needs none.
+            if !body.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(&s.kind, StmtKind::Ref(RefOp::Store { slot, .. }) if slot.is_bare())) {
+                continue;
+            }
             let mut sources: HashMap<Local, Vec<Local>> = HashMap::new();
             for (s, d) in body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| copied(body, tcx, &s.kind)) {
                 sources.entry(d).or_default().push(s);
@@ -685,6 +689,7 @@ mod tests {
     #[test]
     fn what_a_function_returns_from_outside_is_said_to_its_callers() {
         let mut st = State::default();
+        st.follows_closures = true;
         st.ret_in.insert((0, OUTSIDE));
         assert!(st.facts().get(&0).is_some_and(|f| f.iter().any(|f| matches!(f, Fact::Returned(n) if *n == OUTSIDE))));
     }
