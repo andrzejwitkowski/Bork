@@ -19,7 +19,7 @@ build "$base" base
 build "$new" new
 rounds=${4:-7}
 core=${COST_CORE:-2}
-run() { (cd "$2" && taskset -c "$core" "$work/$1.bin" --ignored --nocapture) | grep '^COST'; }
+run() { (cd "$2" && taskset -c "$core" "$work/$1.bin" --ignored --nocapture) | grep -o 'COST .*'; }
 : > "$work/a.txt"; : > "$work/b.txt"; : > "$work/a2.txt"
 for r in $(seq "$rounds"); do
     if [ $((r % 2)) = 1 ]; then
