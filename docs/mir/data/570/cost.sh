@@ -1,14 +1,18 @@
 #!/usr/bin/env bash
-# cost.sh build NAME DIR : in the root of a clean worktree, builds cost.rs of #569 without the instruments and puts it into DIR/cost-NAME.
+# cost.sh build NAME DIR : in the root of a clean worktree (75: BLOCKED), builds cost.rs of #569 without the instruments and puts it into DIR/cost-NAME.
 # cost.sh run DIR OUT.tsv : base, new and again (a second copy of base) in turns, five rounds, each input in a process of its own. With nothing else running, under `guarded.sh bench`.
 # cost.sh gate OUT.tsv : 0: every median is within 5 % of the base. 1: one is not. 75 (BLOCKED): the two copies of the base differ by more than 2.5 %. D569 as for run.sh.
 set -euo pipefail
 D=$(realpath "$(dirname "$0")"); D569=$(realpath "${D569:-$D/../569}")
 case $1 in
 build)
+    . "$D/worktree.sh"; own_worktree
     [ -z "$(git status --porcelain -- src crates tests)" ] || { echo "FAIL: src, crates or tests are changed" >&2; exit 1; }
-    mkdir -p "$3"; trap 'rm -f tests/cost.rs' EXIT; cp "$D569/cost.rs" tests/
-    exe=$(scripts/guarded.sh cargo test --release --no-run --test cost --message-format=json | python3 -I -c "import json,sys; print([m['executable'] for m in map(json.loads, sys.stdin) if m['reason']=='compiler-artifact' and m['target']['name']=='cost'][-1])")
+    mkdir -p "$3"; on_exit 'rm -f tests/cost.rs'; cp "$D569/cost.rs" tests/
+    # Without a build there is nothing to read, whatever the reason: the exit code of the guard says which it is.
+    code=0; built=$(scripts/guarded.sh cargo test --release --no-run --test cost --message-format=json) || code=$?
+    case $code in 0) ;; 75|137) echo "BLOCKED: no build, exit $code" >&2; exit 75 ;; *) echo "FAIL: no build, exit $code" >&2; exit 1 ;; esac
+    exe=$(python3 -I -c "import json,sys; print([m['executable'] for m in map(json.loads, sys.stdin) if m['reason']=='compiler-artifact' and m['target']['name']=='cost'][-1])" <<< "$built")
     cp "$exe" "$3/cost-$2" ;;
 run)
     [ ! -e "$3" ] || { echo "FAIL: $3 is there already" >&2; exit 1; }

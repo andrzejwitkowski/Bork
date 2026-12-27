@@ -13,7 +13,7 @@ for m in map(json.loads, open(sys.argv[1])):
 P
 )"
 : "${BORK_RUNTIME_DEBUG_LIB:?}" "${bin_bork:?}" "${bin_flip:?}" "${bin_flip_run:?}" "${bin_search_gate:?}" "${bin_e0:?}" "${bin_replay:?}"
-start search 240 SEARCH=1846 bash -o pipefail -c 'SEARCH=$1/cases.json $2 --exact the_cases_of_the_search --nocapture | grep "^SEARCH" | sort > $1/search.tsv && echo END >> $1/search.tsv' - "$out" "$bin_search_gate"
+start search 240 SEARCH=1846 bash -o pipefail -c 'SEARCH=$1/cases.json "$2" --exact the_cases_of_the_search --nocapture | grep "^SEARCH" | sort > "$1/search.tsv" && echo END >> "$1/search.tsv"' - "$out" "$bin_search_gate"
 start flip 240 PROGRAM=554,CASE=998 env OUT="$out/flip.tsv" "$bin_flip"
 start flip_run 240 - env OUT="$out/flip_run.tsv" "$bin_flip_run"
 start corpus 240 - python3 "$D569/corpus.py" "$bin_bork" "$out/corpus.tsv"

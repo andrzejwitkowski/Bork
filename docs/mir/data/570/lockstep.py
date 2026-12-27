@@ -3,20 +3,25 @@ What NEW proves and BASE does not has to be explained, every answer for itself, 
   1. BASE without its limit of ways proves it as well: so the limit, and nothing else, is why BASE does not;
   2. NEW does not prove it when a proven field read through a `Many` holder is no way out: so that field, and nothing else, is why NEW does;
 and by the two steps where it happened: a collapse in BASE, and the read of a field through a `Many` holder in NEW, neither later than the answer. PROOFS.tsv gets a line for each.
-Without all of it the difference is NOT EXPLAINED. Exit 1 then, and for files that are not whole or not of the same steps, or if fewer than half of the random sequences reach `Many`."""
+Without all of it the difference is NOT EXPLAINED.
+The exit code, and the word after RESULT in the last line: 0 explained. 10 unexplained: there is a difference without a proof, and nothing else ends with 10. 2 input: a file is not whole, or
+the two are not of the same steps. 3 few: every difference is explained, but fewer than half of the random sequences reach `Many`. 1 without a RESULT is Python: this script crashed."""
 import collections, re, sys
-RANK = {'sp': '01', 'claims': '10', 'instance': '-oc', 'identity': 'UOC'}                       # from proves nothing to proves most
-KEYS = ('sp', 'claims', 'instance', 'instance', 'instance', 'identity'); NAMES = ('sp', 'claims', 'in A', 'in B', 'in the root', 'identity')
-ANSWER = r'[01][01][-oc]{3}[UOC]'; STEP = r'(?:-|\d+)'
+RANK = {'sp': '01', 'protected': '01', 'claims': '10', 'instance': '-oc', 'identity': 'UOC'}                       # from proves nothing to proves most
+NAMES = ('sp', 'protected', 'claims', 'in A', 'in B', 'in the root', 'identity'); KEYS = ('sp', 'protected', 'claims', 'instance', 'instance', 'instance', 'identity')
+ANSWER = r'[01]{3}[-oc]{3}[UOC]'; STEP = r'(?:-|\d+)'
 CELL = {'before': re.compile(rf'({ANSWER}),({ANSWER}|\?),({STEP})()'), 'after': re.compile(rf'({ANSWER}),({ANSWER}),({STEP}|\*),([01])')}
+def stop(why): print(f'FAIL: {why}\nRESULT input'); sys.exit(2)
 def rank(q, a): return RANK[KEYS[q]].index(a[q])
 
 def load(path, side):
     """The steps of a whole file, in the order lockstep.rs takes them; anything else is no result."""
-    def fail(why): sys.exit(f'FAIL: {path}: {why}')
-    rows = open(path).read().split('\n')
-    head, end, rows = rows[0].split(' '), rows[-2:][0], rows[1:-2]
-    if len(head) != 6 or head[:3] != ['HEAD', 'lockstep', side]: fail(f'the head is not that of a run {side}: {" ".join(head)[:80]}')
+    def fail(why): stop(f'{path}: {why}')
+    try: *rows, rest = open(path).read().split('\n')
+    except (OSError, UnicodeError) as e: fail(str(e))
+    if rest or len(rows) < 2: fail(f'the last line is not whole: {rest[:80]!r}')
+    head, end, rows = rows[0].split(' '), rows[-1], rows[1:-1]
+    if len(head) != 6 or head[:3] != ['HEAD', 'lockstep', side] or not (head[4] + head[5]).isdigit(): fail(f'the head is not that of a run {side}: {" ".join(head)[:80]}')
     if end != f'END {len(rows)}': fail(f'the last line is {end!r} after {len(rows)} steps')
     if len(rows) != int(head[4]) * int(head[5]): fail(f'{len(rows)} steps, not {head[4]} times {head[5]}')
     steps = int(head[5]); out = []
@@ -39,16 +44,16 @@ def explain(q, step, old, new):
 
 def main(old, new, proofs=None):
     (h, a), (g, b) = load(old, 'before'), load(new, 'after')
-    if h != g: sys.exit(f'FAIL: not the same steps: {h} and {g}')
+    if h != g: stop(f'not the same steps: {h} and {g}')
     same = less = 0; proven, bad, lost = [], [], set()
     for (x, xs, _), (y, ys, many) in zip(a, b, strict=True):
-        if x != y: sys.exit(f'FAIL: not the same steps: {x} and {y}')
+        if x != y: stop(f'not the same steps: {x} and {y}')
         if many: lost.add(x[0])
         for l, o, n in zip('xyhgo', xs, ys):
             if o[0] == n[0]: same += 1; continue
             at = f'{l} {" ".join(x)}: {",".join(o[:3])} -> {",".join(n)}'
             if x[0] not in lost: bad.append(f'{at}: a difference before anything is `Many`'); continue
-            up = [q for q in range(6) if rank(q, n[0]) > rank(q, o[0])]
+            up = [q for q in range(7) if rank(q, n[0]) > rank(q, o[0])]
             if not up: less += 1; continue
             why = {NAMES[q]: w for q in up if (w := explain(q, int(x[1]), o, n))}
             if why: bad.append(f'{at}: ' + '; '.join(f'{q}: {w}' for q, w in why.items()))
@@ -57,5 +62,6 @@ def main(old, new, proofs=None):
     print(f'answers about an object: {same} the same, {less} NEW proves less, {len(proven)} T17 proven, {len(bad)} NOT EXPLAINED')
     if proofs: open(proofs, 'w').write('# sequence, step, operation, object, what NEW proves and BASE does not; BASE, BASE without a limit, step of its last collapse; NEW, NEW with the fields shut, step of the field (*: several, each enough)\n' + ''.join('\t'.join(p) + '\n' for p in proven) + f'END {len(proven)}\n')
     print('\n'.join('  NOT EXPLAINED ' + l for l in bad[:20]), end='\n' if bad else '')
-    sys.exit(bool(bad) or h[0] == 'random' and 2 * len(lost) < int(h[1]))
+    few = h[0] == 'random' and 2 * len(lost) < int(h[1])
+    print(f'RESULT unexplained {len(bad)}' if bad else 'RESULT few' if few else 'RESULT explained'); sys.exit(10 if bad else 3 if few else 0)
 if __name__ == '__main__': main(*sys.argv[1:])

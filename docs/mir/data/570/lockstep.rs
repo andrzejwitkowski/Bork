@@ -8,7 +8,8 @@
 //!
 //! `HEAD lockstep SIDE NAME SEQUENCES STEPS`, a line for each step, `END LINES`. A line is `sequence step operation state` and a cell for each object:
 //! before `answer,answer without the limit,step of the last collapse`, after `answer,answer with the fields shut,step of the field that makes the difference,1 if Many`; at the end
-//! 1 if anything is `Many`. An answer is `sp claims instances identity`: 1 if SP accepts it live at a call, 1 if storing it is a claim, for the arenas A and B and the root whether it
+//! 1 if anything is `Many`. An answer is `sp protected claims instances identity`: 1 if SP accepts the state with the object live at a call, that is `sp_check` finds nothing at all; 1 if it
+//! finds nothing about the protection of this object (`protected`), whatever else is wrong with the state; 1 if storing it is a claim, for the arenas A and B and the root whether it
 //! is known to be the current (c) or an earlier (o) instance, what `ident` says. `?`: more than `FREE` ways, so nothing is known without the limit.
 
 use super::tests::{alt, check_src_bodies};
@@ -152,6 +153,19 @@ impl Names {
     }
 }
 
+/// How much `sp_check` finds with these objects live at a call. None: SP accepts.
+fn findings(cx: &Ctx, st: &S, live: &[Local]) -> usize {
+    let mut found = 0;
+    cx.sp_check(st, &live.iter().copied().collect(), "call", &mut |_, _| found += 1, None);
+    found
+}
+
+/// Whether SP finds the object protected, apart from everything else it asks: that nothing is half built, and what it finds with nothing live.
+fn protected(cx: &Ctx, st: &S, l: Local) -> bool {
+    let built = S { building: Default::default(), stale: Default::default(), ..st.clone() };
+    findings(cx, &built, &[l]) == findings(cx, &built, &[])
+}
+
 /// One run: what was done, what each step let the state prove, and at which steps something collapsed and a field was a way out.
 #[derive(Default)]
 struct Run {
@@ -171,13 +185,12 @@ impl Run {
         self.exits.extend((exits..EXITS.get()).map(|_| at));
         self.steps.push((op.to_string(), lane));
         self.answers.push([n.x, n.y, n.h, n.g, n.o].map(|l| {
-            let mut found = Vec::new();
-            cx.sp_check(st, &BTreeSet::from([l]), "call", &mut |_, m| found.push(m), None);
-            let sp = found.iter().all(|m| !m.contains(&format!("_{} ", l.0)));
+            let sp = findings(cx, st, &[l]) == 0;
+            let protected = protected(cx, st, l);
             let instance = |o: Own| match Ctx::owner_fact(st, l).filter(|f| *f == o).and_then(|_| Ctx::owner_instance(st, l, o)) { Some(false) => 'c', Some(true) => 'o', None => '-' };
             let instances: String = [Own::Dyn(Local(ARENAS[0])), Own::Dyn(Local(ARENAS[1])), Own::Root].map(instance).iter().collect();
             let ident = match cx.ident(&ArenaTarget::ObjectArena(l), RegionId(0), st) { Ident::Cur(_) => 'C', Ident::Old(_) => 'O', Ident::Unknown => 'U' };
-            (format!("{}{}{instances}{ident}", sp as u8, Ctx::claims_unproven(st, l, n.h) as u8), st.pv.get(&l).is_some_and(many))
+            (format!("{}{}{}{instances}{ident}", sp as u8, protected as u8, Ctx::claims_unproven(st, l, n.h) as u8), st.pv.get(&l).is_some_and(many))
         }));
         self.hidden.push(st.pv.values().any(many));
     }
@@ -287,6 +300,10 @@ fn sequence(cx: &Ctx, seed: u64, steps: usize) -> Run {
             21 => {
                 let (d, class) = rng.one(&[(x, "C"), (h, "P"), (g, "P")]);
                 act(cx, st, StmtKind::Alloc { dst: Place::local(d), kind: AllocKind::Object { class: class.into() }, arena: arena(rng) }, site);
+                // One time in four its field stays unwritten, and SP refuses it.
+                if rng.to(4) > 0 {
+                    act(cx, st, StmtKind::Assign(field(d), if class == "C" { Rvalue::Use(Operand::Const(Const::Int(1))) } else { copy(Place::local(y)) }), site);
+                }
             }
             _ => {
                 let how = rng.one(&[Derivation::Alias, Derivation::Capture, Derivation::Bind, Derivation::CallDependent, Derivation::CallFresh]);
@@ -399,6 +416,27 @@ fn scenario(cx: &Ctx, name: &str) -> Run {
         _ => unreachable!("{name}"),
     }
     run
+}
+
+/// An object whose field is not written yet is protected where it lives, and SP refuses it all the same. The finding names it as `(_N)`: a search for `_N ` in the messages took it for accepted.
+#[test]
+fn a_half_built_object_is_not_accepted() {
+    let (tcx, bodies, sums) = check_src_bodies(PROGRAM);
+    let cx = make_ctx(bodies.iter().find(|b| b.name == "main").unwrap(), &tcx, None, &sums);
+    let n = Names::of(cx.body);
+    let mut st = n.proven(&mut Rng(1));
+    act(&cx, &mut st, StmtKind::Alloc { dst: Place::local(n.x), kind: AllocKind::Object { class: "C".into() }, arena: ArenaTarget::Fresh(ARENAS[0]) }, 1);
+    let mut said = Vec::new();
+    cx.sp_check(&st, &BTreeSet::from([n.x]), "call", &mut |_, m| said.push(m), None);
+    assert!(said.len() == 1 && said[0].contains("under construction") && !said[0].contains(&format!("_{} ", n.x.0)), "{said:?}");
+    let answer = |st: &S, l: Local| (findings(&cx, st, &[l]) == 0, protected(&cx, st, l));
+    assert_eq!((answer(&st, n.x), answer(&st, n.y)), ((false, true), (true, true)), "half built, and an object beside it");
+    act(&cx, &mut st, StmtKind::Assign(field(n.x), Rvalue::Use(Operand::Const(Const::Int(1)))), 1);
+    assert_eq!(answer(&st, n.x), (true, true), "built");
+    // The other way round: whole, and in an arena that nothing keeps.
+    st.rooted.clear();
+    st.pv.insert(n.x, make(BTreeSet::from([alt(&[(ARENAS[0], Root::Unrooted)], &[])])));
+    assert_eq!(answer(&st, n.x), (false, false), "not protected");
 }
 
 #[test]

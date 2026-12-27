@@ -26,14 +26,14 @@ Not proven: that the solver ends for a whole program. That needs the joins of th
     many.py, 864 inputs in 22 orders               612 lose their ways: open edges in all 612 before, in none now; the same verdicts (432 right plans accepted, 432 wrong ones refused)
     layouts.py matrix, the 64 programs             before: 24 TIMEOUT, 40 ACCEPTED_CORRECT; now: 64 ACCEPTED_CORRECT
     layouts.py walk, 64 whose loops run            before: 34 TIMEOUT, 30 ACCEPTED_CORRECT; now: 64 ACCEPTED_CORRECT
-    P6 graph, 1616 runs in all orders              every one ends and holds every edge (release; a debug build, as in CI, takes 25 random orders of each layout and start, not 200)
-    lockstep, 1.2 million random steps             19,359 of 20,000 sequences reach `Many`; 2504 answers are proven that the base does not prove, each with its own proof (T17 below); 0 not explained
-    mutations                                      48 of 48 caught, each by the test that is there for it; 40 of 40 of the harness
+    P6 graph, 1616 runs in 202 orders              every one ends and holds every edge (release; a debug build, as in CI, takes 25 random orders of each layout and start, not 200)
+    lockstep, 1.2 million random steps             19,371 of 20,000 sequences reach `Many`; 2631 answers are proven that the base does not prove, each with its own proof (T17 below); 0 not explained
+    mutations                                      48 of 48 caught, each by the test that is there for it; 62 of 62 of the harness
     cost, gate 5%                                  +0.9 to +2.5%, two copies of the base differ by 1.1% at most
 
 `results.txt` has the output, `mutations.txt` the tests that caught each mutation, `mutations-harness.txt` the same for the harness, `layouts-*.tsv` a row for every program, `t17.tsv.gz` the proof of every answer of T17, `cost.tsv` the times.
 
-**The corpus says nothing about the new rules.** One of its 4057 inputs reaches `Many`. What does is `many.py`, the lockstep comparison and the unit tests.
+**The corpus says nothing about the new rules.** Of the 4057 inputs of the replay, which are the corpus, the search and the cases of #569, one reaches `Many`: `case:p6_source`, of `cases-p.tsv`. No program of the corpus does. What does is `many.py`, the lockstep comparison and the unit tests.
 
 **The one class in which more is proven than before (T17).** A field with a proven owner is read through a holder that is `Many`. The value has one way, with the evidence of the field: its arena, the root that arena has now, no pin. The base could give it several that differ in the pins of the holder, and lost them all at a later join when there were more than eight.
 
@@ -42,9 +42,9 @@ That this is the reason is not read off a mark, but proven for every answer by t
 1. the base *without its limit* proves the answer too, so the limit is why the base does not;
 2. the new version, *with a proven field no way out of `Many`*, does not prove it, so that field is why it does.
 
-An answer without both is not explained, and that is a STOP. `t17.tsv.gz` has for each of them the step of the collapse and the step of the field. No program of any set shows the class.
+An answer without both is not explained, and that is a STOP. What SP says is taken as it is: `sp` is 1 only if `sp_check` finds nothing at all, and whether the object is protected where it lives is an answer of its own. `t17.tsv.gz` has for each of them the step of the collapse and the step of the field. No program of any set shows the class.
 
-An earlier version of the comparison followed values with a mark. That was no proof: with `sp_check` made silent about `Many` it excused 22,499 answers, 18,793 more than without that mistake. The same mistake, and eight others that prove too much, stop the comparison as it is now (`planted.sh`, in `results.txt`).
+An earlier version of the comparison followed values with a mark. That was no proof: with `sp_check` made silent about `Many` it excused 22,499 answers, 18,793 more than without that mistake. The same mistake, and eight others that prove too much, are detected by the comparison as it is now (`planted.sh`, in `results.txt`). Only a difference without a proof counts as that: a file that is not whole, a crash of the comparison or a refusal of the guard gives no result.
 
 **24 programs are accepted now that had no answer before**: `TIMEOUT -> ACCEPTED_CORRECT`, the hang itself. No program goes from refused or crashed to accepted. `ACCEPTED_CORRECT` means: built with and without `-g`, and four runs, three of them under the lease audit (`off`, `tracing`, `rc-hybrid`), do what an oracle says that shares nothing with the compiler.
 
@@ -55,6 +55,7 @@ An earlier version of the comparison followed values with a mark. That was no pr
 ## Beside the table of RFC 0009 §2
 
 - What is read out of a field of a `Many` holder stays `Many` unless the field has a proven, unmarked owner in the current instance. So does a value made of a `Many` reference.
+- **Not so two class fields deep.** `x = q.p.child` through a `Many` holder `q` gives an ordinary way that proves nothing, and the claims of `q` are lost: `local_input` hands `derive` no holder for such a place, whatever the holder is. The base does the same, and nothing is proven by it, but it is a way out of `Many` without evidence. Found in the review of #582.
 - A copy of a reference onto itself (`x = clone x`) does not go through `ref_val_pairs`. It keeps `Many` as well.
 - The claims of a `Many` object that names the arena of an operand (`Home`, `ObjectArena`) were lost on the way into `derive`. They are kept. Ordinary ways lose their mark there, as before.
 - `CallFresh`: with a hidden arena named by a `Many` object the result is `Many`, which is stricter than the `Old(None)` of the table. The ordinary arguments of a call that says `Fresh` are not looked at, as before: that is the trust in `RetOrigin::Fresh`, #571.
@@ -63,12 +64,25 @@ An earlier version of the comparison followed values with a mark. That was no pr
 
 ## Reproducing
 
-All of it runs as jobs of `scripts/guarded.sh`. `D569` names `docs/mir/data/569` with the results of #580 if the worktree does not have them.
+The scripts are those of this directory, also for the base, which has none: go into a clean worktree of the version to ask, and call them by their path there. Below `NEW` is this directory. All that is heavy runs as a job of `scripts/guarded.sh`.
 
-- `run.sh OUT` in a clean worktree of a version asks it everything (about 90 seconds): the corpus, the search, the flips and their runs, the cases of #569, the frozen replay, and `many.py`. `compare.sh frozen OUT` compares a run of the base with what #569 froze, `compare.sh BASE NEW` two versions.
-- `lockstep.sh OUT` in both worktrees, then `lockstep.py BASE/random.txt NEW/random.txt`, `test_lockstep.py BASE NEW` for the nine scenarios, and `planted.sh` for compilers with a mistake.
-- `layouts.py ask matrix|walk BORK COMMIT OUT.tsv DIR` for both compilers, then `layouts.py compare`. It asks two control programs first: a compiler that does not even start here gives no result (75), and no exit code alone counts as a refusal.
-- `mutate.py`, `mutate_harness.py`, `cost.sh`.
-- `test_run.sh`, `test_layouts.py` and `test_lockstep.py` test the harness. Of `run.sh`: a job that crashes, hangs, is refused by the guard, or leaves out a row, an order, an input or its last line never counts as done, nor do the files of an earlier run. `run.sh` of #569 lost the exit codes of its jobs, and its replay left out 324 inputs without a word: they are refused by the front end, which is now a row.
+```sh
+export LD_LIBRARY_PATH=..                                   # see AGENTS.md
+cd BASE_WORKTREE && $NEW/run.sh OUT/base                    # about 100 seconds; the same in a worktree of the new version, OUT/new
+$NEW/compare.sh frozen OUT/base; $NEW/compare.sh OUT/base OUT/new
 
-A run that is not complete is `FAIL` (1) or `BLOCKED` (75). A verdict that differs is neither: that is what `compare.sh` says.
+cd BASE_WORKTREE && $NEW/lockstep.sh OUT/lock-base          # the same in the other, OUT/lock-new
+python3 $NEW/lockstep.py OUT/lock-base/random.txt OUT/lock-new/random.txt OUT/t17.tsv      # the third file gets the proofs; t17.tsv.gz is that one
+python3 $NEW/test_lockstep.py OUT/lock-base OUT/lock-new    # the nine scenarios
+cd NEW_DETACHED_WORKTREE && $NEW/planted.sh OUT/lock-base/random.txt OUT/planted.txt       # compilers with a mistake
+
+python3 $NEW/layouts.py ask matrix BORK COMMIT OUT/base.tsv DIR                            # or walk; for both compilers, under the guard
+python3 $NEW/layouts.py compare OUT/base.tsv OUT/new.tsv
+
+python3 $NEW/mutate.py; python3 $NEW/mutate_harness.py      # in a worktree of the new version, under the guard
+```
+
+- The end of a script says what it is: 0 done, 1 `FAIL`, 75 `BLOCKED`. `lockstep.py` has a code for each outcome, 10 only for a difference without a proof. A verdict that differs is no failure of a run: that is what `compare.sh`, `lockstep.py` and `layouts.py compare` say.
+- `run.sh`, `lockstep.sh`, `planted.sh` and `cost.sh build` change the worktree they run in and put it back. They own it from before they look whether it is clean until it is clean again (`worktree.sh`). A second one ends with 75 and has touched nothing.
+- `run.sh` of #569 lost the exit codes of its jobs, and its replay left out 324 inputs without a word: they are refused by the front end, which is now a row.
+- `test_run.sh`, and with `python3` `test_layouts.py`, `test_lockstep.py` and `test_worktree.py`, test the harness without a compiler.

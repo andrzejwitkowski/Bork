@@ -10,6 +10,7 @@ n=$(basename "$in" .bork)
 [ "$FAKE" = nothing-runs ] && { echo "error while loading shared libraries: libLLVM.so" >&2; exit 127; }
 [ "$FAKE" = no-clang ] && { echo "error: failed to run clang: No such file or directory" >&2; exit 2; }
 [ $n = control-wrong ] && { [ "$FAKE" = takes-all ] && { prog 'exit 0'; exit 0; }; echo "$in:1:26: error: type: unknown binding" >&2; exit 1; }
+[ "$FAKE" = crowd ] && case $n in 0000??) while :; do :; done ;; esac
 if [ $n = 000000 ]; then case $FAKE in
     loader) echo "error while loading shared libraries: libLLVM.so" >&2; exit 127 ;;
     silent) exit 1 ;;
@@ -33,7 +34,7 @@ prog "$audit; exit 7"
 '''
 def check(name, ok, said=''):
     global failed; failed |= not ok; print('ok  ' if ok else 'FAIL', name, '' if ok else said)
-def layouts(*args, **env): return subprocess.run([sys.executable, '-I', str(HERE / 'layouts.py'), *map(str, args)], capture_output=True, text=True, env={**os.environ, **env})
+def layouts(*args, one_cpu=False, **env): return subprocess.run([sys.executable, '-I', str(HERE / 'layouts.py'), *map(str, args)], capture_output=True, text=True, env={**os.environ, **env}, preexec_fn=(lambda: os.sched_setaffinity(0, {sorted(os.sched_getaffinity(0))[os.getppid() % len(os.sched_getaffinity(0))]})) if one_cpu else None)
 with tempfile.TemporaryDirectory() as t:
     t = pathlib.Path(t); fake = t / 'bork'; fake.write_text(FAKE); fake.chmod(0o755)
     def ask(kind):
@@ -42,6 +43,10 @@ with tempfile.TemporaryDirectory() as t:
     for kind, want in {'right': 'ACCEPTED_CORRECT', 'loader': 'BUILD_ERROR', 'silent': 'BUILD_ERROR', 'unread': 'BUILD_ERROR', 'link': 'BUILD_ERROR', 'link-g': 'BUILD_ERROR', 'no-file': 'BUILD_ERROR', 'refuses': 'REJECTED', 'panics': 'COMPILER_CRASH', 'signal': 'COMPILER_CRASH',
                        'works': 'TIMEOUT', 'waits': 'BUILD_ERROR', 'wrong': 'WRONG_RESULT', 'prints': 'WRONG_RESULT', 'dies': 'RUNTIME_CRASH', 'dies-g': 'RUNTIME_CRASH', 'leaks': 'WRONG_RESULT', 'no-audit': 'WRONG_RESULT'}.items():
         r, rows = ask(kind); check(f'{kind}: {want}', r.returncode == 0 and rows[1][1:3] == ['000000', want] and all(x[2] == 'ACCEPTED_CORRECT' for x in rows[2:65]), (r.returncode, r.stderr[-300:], rows and rows[1]))
+    # Four that work, on one processor with eight programs at a time: none of them gets half of it. Asked again alone, each does. One that sleeps does not, however often it is asked.
+    for kind, busy in (('crowd', 4), ('waits', 0)):
+        r = layouts('ask', 'matrix', fake, 'c', t / f'{kind}-1.tsv', t / f'{kind}-1', 2, one_cpu=True, FAKE=kind, WORKERS='8'); classes = [l.split('\t')[2] for l in (t / f'{kind}-1.tsv').read_text().split('\n')[1:65]]
+        check(f'{kind} on one processor: {busy} TIMEOUT', classes == (['TIMEOUT'] * 4 + ['ACCEPTED_CORRECT'] * 60 if busy else ['BUILD_ERROR'] + ['ACCEPTED_CORRECT'] * 63), classes[:6])
     # Nothing works here: no answers at all, and no file that could be read as some.
     for kind in ('nothing-runs', 'no-clang', 'takes-all'): r, rows = ask(kind); check(f'{kind}: BLOCKED', r.returncode == 75 and rows is None and 'BLOCKED: control' in r.stderr, (r.returncode, r.stderr))
     r = layouts('ask', 'matrix', fake, 'x', t / 'right.tsv', t / 'again', 2, FAKE='right'); check('files of an earlier run', r.returncode == 1 and 'there already' in r.stderr, r.stderr)

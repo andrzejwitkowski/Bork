@@ -4,10 +4,12 @@
 matrix: the programs as they are (many.py). Their loop does not run (`c0` is false), so the right exit code says little about it.
 walk: the same `f` and the same six `if`, with counted loops and conditions that change, for 72 inputs. The oracle is `oracle` below, which shares nothing with the compiler.
 A row: CASE, the program, its class, the exit code of the compiler, its seconds of work, the runs (plain, then -g with the lease audit under off, tracing, rc-hybrid), the oracle, what was said.
-  TIMEOUT           the compiler was still working after SECONDS          REJECTED     it refused the program, with the place in it
+  TIMEOUT           not done after SECONDS, and at work for half of them    REJECTED     it refused the program, with the place in it
   COMPILER_CRASH    a panic or a signal, a refusal of its own MIR too     BUILD_ERROR  no answer about the program: not started, not linked, not read, or waiting
   RUNTIME_CRASH     the program ended by a signal or an abort             WRONG_RESULT it did what the oracle does not say, did not end, or the lease audit objects
-  ACCEPTED_CORRECT  all four runs did what the oracle says"""
+  ACCEPTED_CORRECT  all four runs did what the oracle says
+As many programs at a time as there are processors for this process, 8 at the most (WORKERS: another number). One that ran out of time with little work may have waited for the others: it is
+asked again, alone and for four times SECONDS, before it is taken for one that waits. The work it has to do for TIMEOUT stays the same."""
 import collections, concurrent.futures as cf, hashlib, itertools, os, pathlib, re, signal, subprocess, sys, tempfile, time
 sys.path.insert(0, str(pathlib.Path(__file__).parent)); sys.dont_write_bytecode = True
 import many
@@ -15,6 +17,7 @@ CLASSES = ('TIMEOUT', 'REJECTED', 'COMPILER_CRASH', 'BUILD_ERROR', 'RUNTIME_CRAS
 POLICIES = ('off', 'tracing', 'rc-hybrid')
 # What the audit of a right program counts none of (as in e0.rs of #569).
 ZERO = ('self_lease_attempts', 'scoped_escape_attempts', 'ledger_mismatch', 'unmatched_release', 'live_mismatch', 'invariant_aborts', 'unowned_handles')
+WAITING = 'waiting, not working'
 Done = collections.namedtuple('Done', 'code cpu out err late')
 
 def run(cmd, limit, env=None):
@@ -35,7 +38,7 @@ def short(text): return re.sub(r'\s+', ' ', text).strip()[:200] or '-'
 
 def compiled(d, file, limit):
     """The class of a compiler that made no program, and why; None if it made one."""
-    if d.late: return ('TIMEOUT', 'still working') if d.cpu > limit / 2 else ('BUILD_ERROR', f'waiting, not working: {d.cpu:.1f} s of work in {limit:g}')
+    if d.late: return ('TIMEOUT', 'still working') if d.cpu > limit / 2 else ('BUILD_ERROR', f'{WAITING}: {d.cpu:.1f} s of work in {limit:g}')
     if d.code == 0: return None
     if d.code < 0 or d.code in (101, 134, 139) or 'panicked at' in d.err: return 'COMPILER_CRASH', next((l for l in d.err.split('\n') if 'internal compiler error' in l or 'panicked' in l), d.err)
     # A refusal names the place in the program. An exit code alone may be anything: 127 is a compiler that was never started.
@@ -43,11 +46,11 @@ def compiled(d, file, limit):
     if d.code == 1 and said: return 'REJECTED', said.split(': error: ', 1)[1]
     return 'BUILD_ERROR', d.err
 
-def ask(bork, file, want, limit):
+def ask(bork, file, want, limit, patience=1):
     code, cpu, runs = '-', 0.0, []
     for flags, exe in (([], file.with_suffix('.exe')), (['-g'], file.with_suffix('.dbg'))):
         exe.unlink(missing_ok=True)
-        d = run([str(bork), 'build', *flags, '-o', str(exe), str(file)], limit); code, cpu = d.code, max(cpu, d.cpu)
+        d = run([str(bork), 'build', *flags, '-o', str(exe), str(file)], limit * patience); code, cpu = d.code, max(cpu, d.cpu)
         if why := compiled(d, file, limit): return why[0], code, cpu, '-', ' '.join([*flags, short(why[1])])
         if not exe.exists(): return 'BUILD_ERROR', code, cpu, '-', 'exit 0 and no program'
     for policy in (None, *POLICIES):
@@ -97,12 +100,13 @@ def ask_all(which, bork, commit, out, tmp, limit=15.0):
     bork, out, tmp, limit = pathlib.Path(bork).resolve(), pathlib.Path(out), pathlib.Path(tmp), float(limit)
     if out.exists(): sys.exit(f'FAIL: {out} is there already')
     tmp.mkdir(parents=True)
-    def one(name, source, want): file = (tmp / f'{name}.bork').resolve(); file.write_text(source); return ask(bork, file, want, limit)
+    def one(name, source, want, patience=1): file = (tmp / f'{name}.bork').resolve(); file.write_text(source); return ask(bork, file, want, limit, patience)
     # Two programs whose answers are known: a compiler that cannot run, link or refuse here says nothing about the others.
     for name, source, want, answer in (('control-right', 'fun main(): i32 { return 7 }\n', (7, []), 'ACCEPTED_CORRECT'), ('control-wrong', 'fun main(): i32 { return x }\n', (0, []), 'REJECTED')):
         if (got := one(name, source, want))[0] != answer: print(f'BLOCKED: {name} is {got[0]}, not {answer}: {got[4]}', file=sys.stderr); sys.exit(75)
     cases = programs(which)
-    with cf.ThreadPoolExecutor(8) as pool: rows = list(pool.map(lambda c: (c, one(*c)), cases))
+    with cf.ThreadPoolExecutor(int(os.environ.get('WORKERS') or min(8, len(os.sched_getaffinity(0))))) as pool: rows = list(pool.map(lambda c: (c, one(*c)), cases))
+    rows = [(c, one(*c, patience=4)) if got[0] == 'BUILD_ERROR' and WAITING in got[4] else (c, got) for c, got in rows]
     lines = [f'HEAD\tlayouts\t{which}\t{commit}\t{hashlib.sha256(bork.read_bytes()).hexdigest()}\t{limit:g}']
     lines += [f'CASE\t{n}\t{cls}\t{code}\t{cpu:.1f}\t{runs}\texit {want[0]}{", " + hashlib.sha256(" ".join(want[1]).encode()).hexdigest()[:12] if want[1] else ""}\t{why}' for (n, _, want), (cls, code, cpu, runs, why) in rows]
     out.write_text('\n'.join(lines) + f'\nEND\t{len(rows)}\n')

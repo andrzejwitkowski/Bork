@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # lockstep.sh OUT [SEQUENCES [STEPS]] : lockstep.rs in the version of the compiler this clean worktree has. OUT must not exist: random.txt and a file for each scenario go there.
-# Then lockstep.py BASE/random.txt NEW/random.txt, and test_lockstep.py BASE NEW for the scenarios.
+# 75: BLOCKED. Then lockstep.py BASE/random.txt NEW/random.txt, and test_lockstep.py BASE NEW for the scenarios.
 set -euo pipefail
+D=$(realpath "$(dirname "$0")"); . "$D/worktree.sh"; own_worktree
 out=$(realpath -m "$1"); mkdir "$out" || { echo "FAIL: $out is there already" >&2; exit 1; }
-D=$(realpath "$(dirname "$0")"); cd "$(git rev-parse --show-toplevel)"
+cd "$(git rev-parse --show-toplevel)"
 [ -z "$(git status --porcelain -- src)" ] || { echo "FAIL: src is changed" >&2; exit 1; }
-trap 'git checkout -q -- src; rm -f src/mir/lease/lockstep.rs' EXIT
+on_exit 'git checkout -q -- src; rm -f src/mir/lease/lockstep.rs'
 python3 -I - "$D/lockstep.rs" <<'P'
 import sys
 p = 'src/mir/lease.rs'; s = open(p).read(); at = s.index('\nmod tests {'); new = '\nenum Pv {' in s
@@ -35,4 +36,4 @@ use lockstep::{over as over_the_limit, shut as field_is_shut};
 ''', 1)
 open(p, 'w').write(s); open('src/mir/lease/lockstep.rs', 'w').write(open(sys.argv[1]).read() + '\n' + shim)
 P
-SEQUENCES=${2:-20000} STEPS=${3:-60} OUT=$out scripts/guarded.sh cargo test --release --lib -- --exact mir::lease::lockstep::lockstep
+SEQUENCES=${2:-20000} STEPS=${3:-60} OUT=$out scripts/guarded.sh cargo test --release --lib -- mir::lease::lockstep::
