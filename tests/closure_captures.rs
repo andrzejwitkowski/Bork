@@ -907,3 +907,251 @@ fn the_home_of_a_variable_that_is_not_captured_is_refused() {
         bork::mir::ArenaTarget::Home(bork::mir::Local(own as u32))
     }));
 }
+
+use bork::mir::{ArenaTarget, BlockId, Body, Local, Operand, Place, Rvalue, Statement, StmtKind, TermKind, Terminator};
+
+/// The first object write of the writing closure of `two_objects`, `a` being `_1` and `b` `_2`:
+/// `_6 = closure in home(a); _7 = alloc in home(a); _7.0 = copy _6; a = copy _7`.
+/// `edit` gets those four statements out of the body and puts back what it wants.
+fn object_write(edit: impl FnOnce(&mut Body, [Statement; 4])) -> Vec<String> {
+    verify_mutated(&closure_writes("two_objects"), |bodies| {
+        let b = bodies.iter_mut().find(|b| b.name == "main$closure4").expect("the writing closure");
+        let stmts = &mut b.blocks[0].stmts;
+        let lit = stmts.iter().position(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))).unwrap();
+        let alloc = stmts.iter().position(|s| matches!(s.kind, StmtKind::Alloc { .. })).unwrap();
+        let field = stmts.iter().position(|s| matches!(&s.kind, StmtKind::Assign(d, _) if !d.is_bare())).unwrap();
+        let store = field + 1 + stmts[field + 1..].iter().position(|s| matches!(&s.kind, StmtKind::Assign(d, _) if d.local == Local(1))).unwrap();
+        let four = [stmts[lit].clone(), stmts[alloc].clone(), stmts[field].clone(), stmts[store].clone()];
+        for i in [store, field, alloc, lit] {
+            stmts.remove(i);
+        }
+        edit(b, four);
+    })
+}
+
+/// Puts `new` where the four statements were: at the start of the writing closure's first block, after the region is entered.
+fn put(b: &mut Body, new: impl IntoIterator<Item = Statement>) {
+    let at = b.blocks[0].stmts.iter().position(|s| matches!(s.kind, StmtKind::RegionEnter(_))).map_or(0, |i| i + 1);
+    b.blocks[0].stmts.splice(at..at, new);
+}
+
+fn with(like: &Statement, kind: StmtKind) -> Statement {
+    Statement { kind, ..like.clone() }
+}
+
+/// A new local of the type of `like`.
+fn another(b: &mut Body, like: Local) -> Local {
+    let decl = b.locals[like.0 as usize].clone();
+    b.locals.push(decl);
+    Local(b.locals.len() as u32 - 1)
+}
+
+fn in_arena(mut literal: Statement, to: &ArenaTarget) -> Statement {
+    let StmtKind::Assign(_, Rvalue::Closure { arena, .. }) = &mut literal.kind else { panic!("not a literal") };
+    *arena = to.clone();
+    literal
+}
+
+fn alloc_in(mut alloc: Statement, x: Local) -> Statement {
+    let StmtKind::Alloc { arena, .. } = &mut alloc.kind else { panic!("not an allocation") };
+    *arena = ArenaTarget::Home(x);
+    alloc
+}
+
+/// The same literal without captures: `{ -> 1 }`.
+fn captureless(mut literal: Statement) -> Statement {
+    let StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, owned_refs, .. }) = &mut literal.kind else { panic!("not a literal") };
+    *function = "main$closure0".into();
+    captures.clear();
+    modes.clear();
+    owned_refs.clear();
+    literal
+}
+
+fn dst(s: &Statement) -> Place {
+    match &s.kind {
+        StmtKind::Assign(d, _) | StmtKind::Alloc { dst: d, .. } => d.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+const A: Local = Local(1);
+const B: Local = Local(2);
+
+fn wrong_arenas() -> [ArenaTarget; 3] {
+    [ArenaTarget::Current, ArenaTarget::Region(bork::mir::RegionId(0)), ArenaTarget::Home(B)]
+}
+
+#[test]
+fn a_literal_stored_straight_into_a_field_has_to_be_in_the_objects_home() {
+    let direct = |arena: &ArenaTarget, keep_captures: bool| {
+        object_write(|b, [lit, alloc, field, store]| {
+            let mut lit = in_arena(lit, arena);
+            if !keep_captures {
+                lit = captureless(lit);
+            }
+            let StmtKind::Assign(to, _) = &mut lit.kind else { unreachable!() };
+            *to = dst(&field);
+            put(b, [alloc, lit, store]);
+        })
+    };
+    assert_eq!(direct(&ArenaTarget::Home(A), true), Vec::<String>::new());
+    for arena in wrong_arenas() {
+        refused_for_the_home(&direct(&arena, true));
+    }
+    // A closure without captures is a constant.
+    assert_eq!(direct(&ArenaTarget::Current, false), Vec::<String>::new());
+}
+
+#[test]
+fn a_moved_or_copied_object_keeps_its_home() {
+    // `_7` is handed on through `hops` before the field is written.
+    let chain = |arena: &ArenaTarget, hops: &[fn(Place) -> Operand]| {
+        object_write(|b, [lit, alloc, field, store]| {
+            let mut new = vec![in_arena(lit, arena), alloc.clone()];
+            let mut last = dst(&alloc).local;
+            for hop in hops {
+                let next = another(b, last);
+                new.push(with(&alloc, StmtKind::Assign(Place::local(next), Rvalue::Use(hop(Place::local(last))))));
+                last = next;
+            }
+            let (mut field, mut store) = (field, store);
+            let StmtKind::Assign(to, _) = &mut field.kind else { unreachable!() };
+            to.local = last;
+            let StmtKind::Assign(_, Rvalue::Use(from)) = &mut store.kind else { unreachable!() };
+            *from = Operand::Move(Place::local(last));
+            new.extend([field, store]);
+            put(b, new);
+        })
+    };
+    for hops in [&[Operand::Copy as fn(Place) -> Operand][..], &[Operand::Move, Operand::Copy, Operand::Move]] {
+        assert_eq!(chain(&ArenaTarget::Home(A), hops), Vec::<String>::new(), "{} hops", hops.len());
+        for arena in wrong_arenas() {
+            refused_for_the_home(&chain(&arena, hops));
+        }
+    }
+}
+
+/// `first` and `second` are the two arms of a branch, each allocating the object in the home it names.
+fn two_homes_of_one_object(first: Local, second: Local, arena: &ArenaTarget, captures: bool) -> Vec<String> {
+    object_write(|b, [lit, alloc, field, store]| {
+        let mut lit = in_arena(lit, arena);
+        if !captures {
+            lit = captureless(lit);
+        }
+        let join = BlockId(b.blocks.len() as u32 + 2);
+        let jump = |kind| Terminator { kind, ..b.blocks[0].term.clone().unwrap() };
+        let template = b.blocks[0].clone();
+        let arm = |x| {
+            let mut block = template.clone();
+            (block.stmts, block.term) = (vec![alloc_in(alloc.clone(), x)], Some(jump(TermKind::Goto(join))));
+            block
+        };
+        let mut rest = b.blocks[0].clone();
+        rest.stmts.retain(|s| !matches!(s.kind, StmtKind::RegionEnter(_) | StmtKind::StorageLive(_)));
+        rest.stmts.splice(0..0, [field, store]);
+        let (one, two) = (arm(first), arm(second));
+        let branch = jump(TermKind::Switch { value: Operand::Const(bork::mir::Const::Int(0)), cases: vec![(0, BlockId(join.0 - 2))], otherwise: BlockId(join.0 - 1) });
+        b.blocks[0].stmts.retain(|s| matches!(s.kind, StmtKind::RegionEnter(_) | StmtKind::StorageLive(_)));
+        b.blocks[0].stmts.push(lit);
+        b.blocks[0].term = Some(branch);
+        b.blocks.extend([one, two, rest]);
+    })
+}
+
+#[test]
+fn an_object_with_two_possible_homes_takes_no_environment_with_captures() {
+    assert_eq!(two_homes_of_one_object(A, A, &ArenaTarget::Home(A), true), Vec::<String>::new());
+    for (first, second) in [(A, B), (B, A)] {
+        refused_for_the_home(&two_homes_of_one_object(first, second, &ArenaTarget::Home(A), true));
+        refused_for_the_home(&two_homes_of_one_object(first, second, &ArenaTarget::Home(B), true));
+        assert_eq!(two_homes_of_one_object(first, second, &ArenaTarget::Current, false), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn the_order_of_the_blocks_does_not_decide_the_home() {
+    // Execution runs bb0, then the last block (allocation and first move), then the one before it (second move), then the one
+    // before that (the writes): every use has a lower block number than its definition.
+    let backwards = |arena: &ArenaTarget| {
+        object_write(|b, [lit, alloc, field, store]| {
+            let first = dst(&alloc).local;
+            let (second, third) = (another(b, first), another(b, first));
+            let n = b.blocks.len() as u32;
+            let jump = |kind| Terminator { kind, ..b.blocks[0].term.clone().unwrap() };
+            let hop = |to: Local, from: Local| with(&alloc, StmtKind::Assign(Place::local(to), Rvalue::Use(Operand::Move(Place::local(from)))));
+            let mut writes = b.blocks[0].clone();
+            writes.stmts.retain(|s| !matches!(s.kind, StmtKind::RegionEnter(_) | StmtKind::StorageLive(_)));
+            let (mut field, mut store) = (field, store);
+            let StmtKind::Assign(to, _) = &mut field.kind else { unreachable!() };
+            to.local = third;
+            let StmtKind::Assign(_, Rvalue::Use(from)) = &mut store.kind else { unreachable!() };
+            *from = Operand::Move(Place::local(third));
+            writes.stmts.splice(0..0, [field, store]);
+            let (mut middle, mut start) = (b.blocks[0].clone(), b.blocks[0].clone());
+            (middle.stmts, middle.term) = (vec![hop(third, second)], Some(jump(TermKind::Goto(BlockId(n)))));
+            (start.stmts, start.term) = (vec![alloc.clone(), hop(second, first)], Some(jump(TermKind::Goto(BlockId(n + 1)))));
+            let enter = jump(TermKind::Goto(BlockId(n + 2)));
+            b.blocks[0].stmts.retain(|s| matches!(s.kind, StmtKind::RegionEnter(_) | StmtKind::StorageLive(_)));
+            b.blocks[0].stmts.push(in_arena(lit, arena));
+            b.blocks[0].term = Some(enter);
+            b.blocks.extend([writes, middle, start]);
+        })
+    };
+    assert_eq!(backwards(&ArenaTarget::Home(A)), Vec::<String>::new());
+    for arena in wrong_arenas() {
+        refused_for_the_home(&backwards(&arena));
+    }
+}
+
+#[test]
+fn an_environment_handed_on_through_temporaries_is_judged_where_it_arrives() {
+    let handed = |arena: &ArenaTarget| {
+        object_write(|b, [lit, alloc, field, store]| {
+            let first = dst(&lit).local;
+            let (second, third) = (another(b, first), another(b, first));
+            let hop = |to: Local, from: Operand| with(&alloc, StmtKind::Assign(Place::local(to), Rvalue::Use(from)));
+            let mut field = field;
+            let StmtKind::Assign(_, Rvalue::Use(value)) = &mut field.kind else { unreachable!() };
+            *value = Operand::Copy(Place::local(third));
+            put(b, [in_arena(lit, arena), hop(second, Operand::Copy(Place::local(first))), hop(third, Operand::Move(Place::local(second))), alloc.clone(), field, store]);
+        })
+    };
+    assert_eq!(handed(&ArenaTarget::Home(A)), Vec::<String>::new());
+    for arena in wrong_arenas() {
+        refused_for_the_home(&handed(&arena));
+    }
+}
+
+#[test]
+fn a_home_that_comes_round_a_loop_is_kept() {
+    // bb0: the literal and an allocation in `home(a)`; a loop whose body allocates the object in `home(second)`; the writes
+    // after it.
+    let looped = |second: Local| {
+        object_write(|b, [lit, alloc, field, store]| {
+            let n = b.blocks.len() as u32;
+            let jump = |kind| Terminator { kind, ..b.blocks[0].term.clone().unwrap() };
+            let mut after = b.blocks[0].clone();
+            after.stmts.retain(|s| !matches!(s.kind, StmtKind::RegionEnter(_) | StmtKind::StorageLive(_)));
+            after.stmts.splice(0..0, [field, store]);
+            let (mut head, mut round) = (b.blocks[0].clone(), b.blocks[0].clone());
+            let test = TermKind::Switch { value: Operand::Const(bork::mir::Const::Int(0)), cases: vec![(0, BlockId(n + 1))], otherwise: BlockId(n + 2) };
+            (head.stmts, head.term) = (Vec::new(), Some(jump(test)));
+            (round.stmts, round.term) = (vec![alloc_in(alloc.clone(), second)], Some(jump(TermKind::Goto(BlockId(n)))));
+            let enter = jump(TermKind::Goto(BlockId(n)));
+            b.blocks[0].stmts.retain(|s| matches!(s.kind, StmtKind::RegionEnter(_) | StmtKind::StorageLive(_)));
+            b.blocks[0].stmts.extend([in_arena(lit, &ArenaTarget::Home(A)), alloc]);
+            b.blocks[0].term = Some(enter);
+            b.blocks.extend([head, round, after]);
+        })
+    };
+    assert_eq!(looped(A), Vec::<String>::new());
+    refused_for_the_home(&looped(B));
+}
+
+#[test]
+fn an_environment_moved_into_a_variable_that_outlives_its_home_is_refused() {
+    // `a = { k }; b = move a` with `a` in an inner block: the store takes `a`'s environment, and `b` keeps it.
+    let src = fs::read_to_string(format!("{}/tests/fixtures/closure_writes_refused/inner_to_outer.bork", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    refused_for_the_home(&verify_mutated(&src, |_| {}));
+}

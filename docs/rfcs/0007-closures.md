@@ -98,7 +98,7 @@ An environment with a `ByAddress` capture is a view and has no `closure_copy_glu
 - an object or enum is a handle to memory its original arena frees; a returned closure holding one is rejected by the escape check;
 - `FnOnce` bodies use `CaptureMode::InPlace`: moving a `Ref` out nulls the environment's slot, so the registered release does not run twice, and a closure that is never called releases it with its arena;
   this holds for the captures that are moved out, not for the closure: what an `FnOnce` only reads or writes is taken as in 6.2. `owned_refs` marks a direct `Ref<T>` or `ArenaRef<T>` only; an `Option<ArenaRef<T>>`, a `Vec<Ref<T>>`, an object, an enum and an array have drop glue of their own;
-- a closure assigned to an existing `var` puts its environment in the region the variable was declared in (a closure value does not name an arena). Inside a closure body that writes a variable it captured by address, or holds in its own environment, that arena is the variable's `home`, not a region of the body (#565); the MIR verifier checks it from the capture modes alone.
+- a closure assigned to an existing `var` puts its environment in the region the variable was declared in (a closure value does not name an arena). Inside a closure body that writes a variable it captured by address, or holds in its own environment, that arena is the variable's `home`, not a region of the body (#565); the MIR verifier checks it from the capture modes and the statements of the body.
 
 ## 7. Invariants
 

@@ -44,11 +44,19 @@ In PR B:
 - The fallback of `ref_homes` for a callable no assignment binds cannot be reached from source (mutation 34).
 - PR A did not add the programs of the issue to `programs/build/closures` (plan, A5); PR B does.
 - The verifier rule is wider than the plan's B4.2 (one literal): the builder makes a literal in a temporary first, so it
-  follows whole-value copies and moves within one body, and fields of objects allocated in `home(x)`. One program it
-  refuses with an internal error: `a = { k }; b = move a` inside a closure, both captured. On `ee347c5` it compiled and
-  read freed memory (release exit 91). The other alias shapes tried (`val f = { k }; cb = move f` and the like) are
-  refused by the front end before and after. Aliases through fields, results, parameters and containers, and how long an
-  environment lives once it leaves the body, stay with #573.
+  follows whole-value copies and moves within one body, forward from the entry block, and keeps the homes of objects
+  allocated in `home(x)` (several after a branch or a loop, each to be satisfied). A literal is judged where it is put. A
+  value moved over from another captured variable is judged by what the variable still holds when the body returns:
+  a rule that judged it at the move refused programs `ee347c5` runs (`overwritten_then_moved`,
+  `moved_then_overwritten`).
+- Two programs compiled on `ee347c5`, read freed memory under `-g`, and are now refused with an internal error:
+  `a = { k }; b = move a` with both captured, when `b` still holds that environment as the body returns (also
+  `closure_writes_refused/inner_to_outer`, where `a` is gone when `b` is called). Making them run needs the move to copy
+  the environment into `b`'s arena (#573).
+- Aliases through fields, results, parameters and containers, and how long an environment lives once it leaves the body,
+  stay with #573.
+- Cost of the check (`verify_with` over all bodies, release, minimum of 15, two rounds, against `ee347c5`): a program of
+  1601 bodies without closures within noise, the corpus (495 programs) +1.3 to +1.7 %, 400 writing closures +2.8 to +3.0 %.
 
 ## A write through a closure makes no edge
 
