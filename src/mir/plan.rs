@@ -5,6 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
+mod objects;
+use objects::{Held, Identity, Objects};
+
 use super::body::*;
 use super::lease::{carries_caps, class_handle_slot, holders_of, place_ty};
 use crate::hir::NodeId;
@@ -53,28 +56,13 @@ type Origins = HashSet<NodeId>;
 #[derive(Default)]
 struct State {
     org: HashMap<(usize, Local), Origins>,
-    /// #482 (D): origins of `Ref` targets stored in closures inside field `i` of allocation `owner` (may-union, monotonic).
-    fcaps: HashMap<(NodeId, u32), Origins>,
-    field: HashMap<(NodeId, u32), Origins>,
+    /// What is known about particular objects: what each holds and where each is allocated.
+    obj: Objects,
     dynamic: HashSet<NodeId>,
     program: HashSet<NodeId>,
-    edges: HashSet<(NodeId, NodeId)>,
-    nested: HashSet<(NodeId, NodeId)>,
-    /// `nested` by field: the objects stored in field `i` of `owner`. A read of field `i` is complete only from here.
-    nested_at: HashMap<(NodeId, u32), Origins>,
-    /// Fields that may hold a value of unresolved provenance (owner allocation, field index), and fields of any owner.
-    bad: HashSet<(NodeId, u32)>,
-    bad_all: HashSet<u32>,
     returned: HashSet<NodeId>,
     /// `returned`, per body: what each body hands to its caller (the builder hoists only what it returns syntactically).
     ret_in: HashSet<(usize, NodeId)>,
-    /// Where each allocation lives: `(body, region)` of every site that allocates it (one node per generic instance).
-    scopes: HashMap<NodeId, HashSet<(usize, RegionId)>>,
-    /// Mono class name of every allocation: the sound fallback target set of a publication whose provenance is unknown.
-    class_of: HashMap<NodeId, String>,
-    /// The caller arena every neutral-MIR site of an allocation targets; `None` when a site targets anything else.
-    /// Per body: the caller arena every site that allocates (or, at a call, receives) the node targets, `None` otherwise.
-    placed: HashMap<(usize, NodeId), Option<Sink>>,
     /// Bodies whose returned value has provenance the analysis could not resolve (it may alias an argument or anything
     /// unfollowable): set by the last `promote_unknown` round, i.e. on the settled state.
     ret_unresolved: HashSet<usize>,
@@ -84,8 +72,6 @@ struct State {
     via_call: HashSet<(usize, NodeId)>,
     /// Lease-owner constraints of callees: parameter origin `0` is leased by `1` (replayed with the actual arguments).
     leases: HashSet<(NodeId, LeaseOwner)>,
-    /// Allocations that are enum slots: copied by value, so a copy roots the arenas of the objects they hold.
-    enum_slots: HashSet<NodeId>,
     /// Callee summaries are the facts about synthetic parameter origins (`virt`), substituted at each call site.
     /// Mono instance name -> body index (`None` when two bodies share it: treated as unknown).
     ids: HashMap<String, Option<usize>>,
@@ -99,10 +85,6 @@ struct State {
     deep: HashSet<NodeId>,
     /// Next free synthetic origin.
     next_syn: u32,
-    /// Call-site clone of a callee's fresh allocation -> (original, depth). Depth is capped (widening).
-    clones: HashMap<NodeId, (NodeId, u8)>,
-    /// `((body, block of the call), original)` -> its clone.
-    clone_at: HashMap<((usize, usize), NodeId), NodeId>,
 }
 
 /// Who holds a counted lease on a parameter's object, as far as a callee can say.
@@ -157,7 +139,7 @@ impl State {
         while let Some(n) = work.pop() {
             // A parameter's object holds, symbolically, whatever the caller's argument holds (`contents_of`): an edge like the others,
             // so a copy of a parameter keeps it, also for a node reached from another parameter's contents (#420).
-            let held = self.nested.iter().filter(|(a, _)| *a == n).map(|(_, b)| *b).chain(self.field.iter().filter(|((a, _), _)| *a == n).flat_map(|(_, t)| t.iter().copied())).chain(self.contents_of(&n));
+            let held = self.obj.nested().iter().filter(|(a, _)| *a == n).map(|(_, b)| *b).chain(self.obj.field().iter().filter(|((a, _), _)| *a == n).flat_map(|(_, t)| t.iter().copied())).chain(self.contents_of(&n));
             for h in held.collect::<Vec<_>>() {
                 if out.insert(h) {
                     work.push(h);
@@ -171,7 +153,7 @@ impl State {
     fn owners_of(&self, n: &NodeId) -> Vec<usize> {
         match self.virt.get(n) {
             Some((b, _)) => vec![*b],
-            None => self.scopes.get(n).into_iter().flatten().map(|(b, _)| *b).collect::<HashSet<_>>().into_iter().collect(),
+            None => self.obj.scopes().get(n).into_iter().flatten().map(|(b, _)| *b).collect::<HashSet<_>>().into_iter().collect(),
         }
     }
 
@@ -198,19 +180,19 @@ impl State {
             put(virt_body(t), Fact::Lease(*t, *o));
         }
         let both = |a: &NodeId, b: &NodeId| [self.owners_of(a), self.owners_of(b)].concat();
-        for (a, b) in &self.nested {
+        for (a, b) in self.obj.nested() {
             put(both(a, b), Fact::Nested(*a, *b));
         }
-        for ((a, f), bs) in &self.nested_at {
+        for ((a, f), bs) in self.obj.nested_at() {
             put(bs.iter().flat_map(|b| both(a, b)).collect(), Fact::NestedAt(*a, *f, bs.clone()));
         }
-        for (a, b) in &self.edges {
+        for (a, b) in self.obj.edges() {
             put(both(a, b), Fact::Edge(*a, *b));
         }
-        for ((a, f), bs) in &self.field {
+        for ((a, f), bs) in self.obj.field() {
             put(bs.iter().flat_map(|b| both(a, b)).collect(), Fact::Field(*a, *f, bs.clone()));
         }
-        for (a, f) in &self.bad {
+        for (a, f) in self.obj.bad() {
             put(self.owners_of(a), Fact::Bad(*a, *f));
         }
         out
@@ -219,24 +201,23 @@ impl State {
     /// The instance of `n` (allocated in a callee) that the call at `site` creates. Depth is capped: past it every
     /// instance shares the node, which only merges constraints (sound, less precise).
     fn clone_node(&mut self, site: (usize, usize), n: NodeId, here: RegionId) -> NodeId {
-        if let Some(c) = self.clone_at.get(&(site, n)) {
-            return *c;
+        if let Some(c) = self.obj.clone_at(site, n) {
+            return c;
         }
-        let (root, depth) = self.clones.get(&n).copied().unwrap_or((n, 0));
+        let (root, depth) = self.obj.clones().get(&n).copied().unwrap_or((n, 0));
         if depth >= 2 {
             return n;
         }
         let id = NodeId::synthetic(self.next_syn);
         self.next_syn += 1;
-        self.clones.insert(id, (root, depth + 1));
-        self.clone_at.insert((site, n), id);
-        if let Some(c) = self.class_of.get(&n).cloned() {
-            self.class_of.insert(id, c);
+        self.obj.identify(id, Identity::Clone { site, original: n, root, depth: depth + 1 });
+        if let Some(c) = self.obj.class_of().get(&n).cloned() {
+            self.obj.identify(id, Identity::Class(&c));
         }
-        if self.enum_slots.contains(&n) {
-            self.enum_slots.insert(id);
+        if self.obj.enum_slots().contains(&n) {
+            self.obj.identify(id, Identity::EnumSlot);
         }
-        self.scopes.entry(id).or_default().insert((site.0, here));
+        self.obj.identify(id, Identity::Scope(site.0, here));
         id
     }
 
@@ -252,10 +233,10 @@ impl State {
         for p in proj {
             let Proj::Field(i) = p else { continue };
             let mut next = Origins::new();
-            let mut known = !cur.is_empty() && !self.bad_all.contains(i);
+            let mut known = proves(&cur) && !self.obj.bad_all().contains(i);
             for o in &cur {
-                let stored = self.nested_at.get(&(*o, *i));
-                known &= stored.is_some_and(|t| !t.is_empty()) && !self.bad.contains(&(*o, *i));
+                let stored = self.obj.nested_at().get(&(*o, *i));
+                known &= stored.is_some_and(proves) && !self.obj.bad().contains(&(*o, *i));
                 next.extend(stored.into_iter().flatten().copied());
                 // A parameter's object also reaches whatever it held before the call.
                 if let Some(i) = self.contents_of(o) {
@@ -278,7 +259,7 @@ impl State {
             Some(t) if tcx.is_vec(t) || tcx.is_text(t) || tcx.is_array(t) => self.reach(&v),
             // An enum slot is copied into a new slot; a node-less `Some(..)` wrapper is its payload, which is kept.
             Some(t) if tcx.enum_args(t).is_some() => {
-                let (slots, mut rest): (Origins, Origins) = v.into_iter().partition(|n| self.enum_slots.contains(n));
+                let (slots, mut rest): (Origins, Origins) = v.into_iter().partition(|n| self.obj.enum_slots().contains(n));
                 rest.extend(self.reach(&slots));
                 // A parameter's own slot stands for the caller's: the copy keeps what the parameter holds (its contents).
                 let held: Vec<NodeId> = rest.iter().filter_map(|n| self.inner_of.get(n).copied()).collect();
@@ -291,28 +272,13 @@ impl State {
 
     fn size(&self) -> usize {
         self.org.values().map(HashSet::len).sum::<usize>()
-            + self.fcaps.values().map(HashSet::len).sum::<usize>()
-            + self.field.values().map(HashSet::len).sum::<usize>()
+            + self.obj.size()
             + self.dynamic.len()
             + self.program.len()
-            + self.edges.len()
-            + self.nested.len()
-            + self.nested_at.values().map(HashSet::len).sum::<usize>()
             + self.returned.len()
             + self.ret_in.len()
-            + self.scopes.values().map(HashSet::len).sum::<usize>()
-            + self.class_of.len()
-            + self.placed.len()
             + self.via_call.len()
             + self.leases.len()
-            + self.clones.len()
-            + self.clone_at.len()
-            + self.enum_slots.len()
-            // The taint sets feed provenance completeness; a placement only moves one way, `Some(sink)` -> `None`, which
-            // changes no length, so the lowered entries are counted too.
-            + self.bad.len()
-            + self.bad_all.len()
-            + self.placed.values().filter(|p| p.is_none()).count()
     }
 
     fn mark_dynamic(&mut self, o: &Origins) {
@@ -332,10 +298,15 @@ impl State {
         }
         for s in sources {
             for t in targets {
-                self.edges.insert((*s, *t));
+                self.obj.hold(*s, Held::Edge(*t));
             }
         }
     }
+}
+
+/// Whether a set of origins is evidence about where something lives. An empty one is no evidence.
+fn proves(owners: &Origins) -> bool {
+    !owners.is_empty()
 }
 
 /// `inner` is `outer` or nested in it.
@@ -431,12 +402,12 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             if !seen.insert(n) {
                 continue;
             }
-            for ((o, _), tg) in &st.fcaps {
+            for ((o, _), tg) in st.obj.fcaps() {
                 if *o == n {
                     out.extend(tg.iter().copied());
                 }
             }
-            for ((o, _), next) in &st.nested_at {
+            for ((o, _), next) in st.obj.nested_at() {
                 if *o == n {
                     work.extend(next.iter().copied().filter(|ns| !seen.contains(ns)));
                 }
@@ -456,12 +427,12 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
             if !seen.insert(n) {
                 continue;
             }
-            for ((o, _), tg) in &st.field {
+            for ((o, _), tg) in st.obj.field() {
                 if *o == n {
                     out.extend(tg.iter().copied());
                 }
             }
-            for ((o, _), next) in &st.nested_at {
+            for ((o, _), next) in st.obj.nested_at() {
                 if *o == n {
                     work.extend(next.iter().copied().filter(|ns| !seen.contains(ns)));
                 }
@@ -484,19 +455,19 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         };
         let Proj::Field(i) = p.proj[k] else { unreachable!() };
         let (owners, complete) = st.walk_nested(org_of(cur_org, st, p.local), &p.proj[..k]);
-        if owners.is_empty() || !complete {
+        if !proves(&owners) || !complete {
             return cur.get(&p.local).cloned().unwrap_or_default();
         }
         if is_obj_place {
             let mut next = Origins::new();
             for o in owners {
-                if let Some(tg) = st.nested_at.get(&(o, i)) {
+                if let Some(tg) = st.obj.nested_at().get(&(o, i)) {
                     next.extend(tg.iter().copied());
                 }
             }
             return owners_caps(cur, st, p.local, next);
         }
-        owners.into_iter().filter_map(|o| st.fcaps.get(&(o, i))).flatten().copied().collect()
+        owners.into_iter().filter_map(|o| st.obj.fcaps().get(&(o, i))).flatten().copied().collect()
     };
     let store_caps = |cur: &mut HashMap<Local, Origins>, cur_org: &HashMap<Local, Origins>, st: &mut State, dst: &Place, c: &Origins| {
         if dst.is_bare() || class_handle_slot(body, tcx, dst).is_some() {
@@ -513,9 +484,9 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
         if let Some(k) = dst.proj.iter().rposition(|pr| matches!(pr, Proj::Field(_))) {
             let Proj::Field(i) = dst.proj[k] else { unreachable!() };
             let (owners, complete) = st.walk_nested(org_of(cur_org, st, dst.local), &dst.proj[..k]);
-            if !owners.is_empty() && complete {
+            if proves(&owners) && complete {
                 for o in owners {
-                    st.fcaps.entry((o, i)).or_default().extend(c.iter().copied());
+                    st.obj.hold(o, Held::Caps(i, c));
                 }
                 return;
             }
@@ -680,7 +651,7 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                                         if !writable.insert(o) {
                                             continue;
                                         }
-                                        for ((no, _), next) in &st.nested_at {
+                                        for ((no, _), next) in st.obj.nested_at() {
                                             if *no == o {
                                                 work.extend(next.iter().copied().filter(|ns| !writable.contains(ns)));
                                             }
@@ -688,10 +659,10 @@ fn analyse_caps(body: &Body, id: usize, tcx: &TyCtx, st: &mut State) {
                                     }
                                     let mut poisons_ref_or_obj = false;
                                     for &o in &writable {
-                                        let fields = st.class_of.get(&o).and_then(|c| body.classes.get(c));
+                                        let fields = st.obj.class_of().get(&o).and_then(|c| body.classes.get(c));
                                         let nfields = fields.map_or(1, Vec::len);
                                         for fi in 0..nfields {
-                                            st.fcaps.entry((o, fi as u32)).or_default().extend(cc.iter().copied());
+                                            st.obj.hold(o, Held::Caps(fi as u32, &cc));
                                         }
                                         if fields.is_some_and(|fs| fs.iter().any(|&t| tcx.is_managed_ref(t) || (tcx.holds_object(t) && !tcx.is_callable(t)))) {
                                             poisons_ref_or_obj = true;
@@ -796,12 +767,12 @@ impl Pass<'_> {
 
     /// The regions of this body in which `node` is allocated (sites of other bodies are checked in their own pass).
     fn sites_of(&self, node: NodeId) -> Vec<RegionId> {
-        self.st.scopes.get(&node).into_iter().flatten().filter(|(b, _)| *b == self.id).map(|(_, r)| *r).collect()
+        self.st.obj.scopes().get(&node).into_iter().flatten().filter(|(b, _)| *b == self.id).map(|(_, r)| *r).collect()
     }
 
     /// The caller arena the allocation `n` of this body targets (`None`: this body's own regions).
     fn placed_in(&self, n: NodeId) -> Option<Sink> {
-        self.st.placed.get(&(self.id, n)).copied().flatten()
+        self.st.obj.placed().get(&(self.id, n)).copied().flatten()
     }
 
     /// P3: a counted lease from `owner` to each of `targets` needs the owner to live inside the target's scope.
@@ -822,7 +793,7 @@ impl Pass<'_> {
                 match &owner {
                     Owner::Region(_) => {}
                     Owner::Returned(k) => _ = self.st.leases.insert((*t, if root { LeaseOwner::SinkRoot(*k) } else { LeaseOwner::Sink(*k) })),
-                    Owner::Nodes(ns) if !ns.is_empty() => {
+                    Owner::Nodes(ns) if proves(ns) => {
                         for n in ns {
                             match (self.st.virt.contains_key(n), self.placed_in(*n)) {
                                 (true, _) => _ = self.st.leases.insert((*t, LeaseOwner::Param(*n))),
@@ -848,7 +819,7 @@ impl Pass<'_> {
                     Owner::Returned(k) => self.placed_in(*t) == Some(*k),
                     Owner::Region(r) => scopes.iter().all(|s| within(self.body, *s, *r)),
                     Owner::Nodes(ns) => {
-                        !ns.is_empty() && ns.iter().all(|n| {
+                        proves(ns) && ns.iter().all(|n| {
                             if self.st.virt.contains_key(n) {
                                 return false;
                             }
@@ -931,7 +902,7 @@ impl Pass<'_> {
         let mut fresh: HashMap<NodeId, NodeId> = HashMap::new();
         for f in facts {
             for n in f.nodes() {
-                if !self.st.virt.contains_key(&n) && !fresh.contains_key(&n) && self.st.scopes.get(&n).is_some_and(|ss| ss.iter().any(|(b, _)| *b == c)) {
+                if !self.st.virt.contains_key(&n) && !fresh.contains_key(&n) && self.st.obj.scopes().get(&n).is_some_and(|ss| ss.iter().any(|(b, _)| *b == c)) {
                     let inst = self.st.clone_node((self.id, bi), n, here);
                     fresh.insert(n, inst);
                 }
@@ -978,18 +949,15 @@ impl Pass<'_> {
                         continue;
                     }
                     // A node the callee returns is allocated in its result sink by lowering (the neutral MIR does not show it).
-                    let callee_placed = self.st.placed.get(&(c, *n)).copied().flatten().or_else(|| self.st.ret_in.contains(&(c, *n)).then_some(Sink::Result));
+                    let callee_placed = self.st.obj.placed().get(&(c, *n)).copied().flatten().or_else(|| self.st.ret_in.contains(&(c, *n)).then_some(Sink::Result));
                     let in_caller = callee_placed.and_then(|k| match sink_target(k) {
                         Some(ArenaTarget::ResultSink) => Some(Sink::Result),
                         Some(ArenaTarget::CallerParent) => Some(Sink::Parent),
                         _ => None,
                     });
                     let inst = fresh.get(n).copied().unwrap_or(*n);
-                    let seen = self.st.placed.entry((self.id, inst)).or_insert(in_caller);
-                    if *seen != in_caller {
-                        *seen = None;
-                    }
-                    self.st.scopes.entry(inst).or_default().insert((self.id, here));
+                    self.st.obj.identify(inst, Identity::Placed(self.id, in_caller));
+                    self.st.obj.identify(inst, Identity::Scope(self.id, here));
                     // Not placed in this body's sink: returning it would hand out an arena the body is about to free.
                     self.st.via_call.insert((self.id, inst));
                     if dest.is_bare() {
@@ -1008,7 +976,7 @@ impl Pass<'_> {
                     }
                     for x in &holders {
                         for y in &inner {
-                            self.st.nested.insert((*x, *y));
+                            self.st.obj.hold(*x, Held::Object(*y));
                         }
                     }
                 }
@@ -1020,7 +988,7 @@ impl Pass<'_> {
                         self.confine(Owner::Nodes(holders.clone()), &inner);
                     }
                     for x in holders {
-                        self.st.nested_at.entry((x, *i)).or_default().extend(inner.iter().copied());
+                        self.st.obj.hold(x, Held::ObjectsAt(*i, &inner));
                     }
                 }
                 Fact::Edge(a, b) => {
@@ -1030,12 +998,12 @@ impl Pass<'_> {
                 Fact::Field(a, i, bs) => {
                     let t: Origins = bs.iter().flat_map(|b| map(self.st, *b)).collect();
                     for x in map(self.st, *a) {
-                        self.st.field.entry((x, *i)).or_default().extend(t.iter().copied());
+                        self.st.obj.hold(x, Held::Refs(*i, &t));
                     }
                 }
                 Fact::Bad(a, i) => {
                     for x in map(self.st, *a) {
-                        self.st.bad.insert((x, *i));
+                        self.st.obj.hold(x, Held::Unresolved(*i));
                     }
                 }
                 // The callee leases the parameter from a caller arena (or another parameter): the same check, on what
@@ -1074,7 +1042,7 @@ impl Pass<'_> {
         match &s.kind {
             StmtKind::Alloc { dst, kind: AllocKind::Object { class: name } | AllocKind::EnumSlot { enum_name: name, .. }, arena } => {
                 if matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::EnumSlot { .. }, .. }) {
-                    s.node.into_iter().for_each(|n| _ = self.st.enum_slots.insert(n));
+                    s.node.into_iter().for_each(|n| self.st.obj.identify(n, Identity::EnumSlot));
                 }
                 self.alloc(s, dst, name, arena)
             }
@@ -1116,13 +1084,10 @@ impl Pass<'_> {
             ArenaTarget::CallerParent => Some(Sink::Parent),
             _ => None,
         };
-        let seen = self.st.placed.entry((self.id, node)).or_insert(here);
-        if *seen != here {
-            *seen = None;
-        }
+        self.st.obj.identify(node, Identity::Placed(self.id, here));
         let scope = self.body.regions[s.region.0 as usize].arena;
-        self.st.scopes.entry(node).or_default().insert((self.id, s.region));
-        self.st.class_of.entry(node).or_insert_with(|| name.to_owned());
+        self.st.obj.identify(node, Identity::Scope(self.id, s.region));
+        self.st.obj.identify(node, Identity::Class(name));
         self.sites.entry(node).or_insert_with(|| ArenaPlan {
             node,
             allocation_site: s.span,
@@ -1205,8 +1170,8 @@ impl Pass<'_> {
             }
             for owner in owners {
                 for inner in value {
-                    self.st.nested.insert((owner, *inner));
-                    self.st.nested_at.entry((owner, field)).or_default().insert(*inner);
+                    self.st.obj.hold(owner, Held::Object(*inner));
+                    self.st.obj.hold(owner, Held::ObjectsAt(field, &Origins::from([*inner])));
                 }
             }
         }
@@ -1292,9 +1257,9 @@ impl Pass<'_> {
 
     /// Every possible owner has a known, non-empty target set stored in field `i`.
     fn field_known(&self, owners: &Origins, i: u32) -> bool {
-        !owners.is_empty()
-            && !self.st.bad_all.contains(&i)
-            && owners.iter().all(|o| self.st.field.get(&(*o, i)).is_some_and(|t| !t.is_empty()) && !self.st.bad.contains(&(*o, i)))
+        proves(owners)
+            && !self.st.obj.bad_all().contains(&i)
+            && owners.iter().all(|o| self.st.obj.field().get(&(*o, i)).is_some_and(proves) && !self.st.obj.bad().contains(&(*o, i)))
     }
 
     /// A `Ref` read out of a field holds what was stored into that field, along the whole path (`h.inner.r`); any other
@@ -1305,7 +1270,7 @@ impl Pass<'_> {
         let owners = self.walk(self.local_origins(p.local), &p.proj[..p.proj.len() - 1]).0;
         let mut out = Origins::new();
         for source in owners {
-            if let Some(stored) = self.st.field.get(&(source, *i)) {
+            if let Some(stored) = self.st.obj.field().get(&(source, *i)) {
                 out.extend(stored.iter().copied());
             }
             // A parameter's field holds whatever the caller put there: the clone reaches the parameter.
@@ -1333,7 +1298,7 @@ impl Pass<'_> {
         let field = last_field.and_then(|k| if let Proj::Field(i) = slot.proj[k] { Some(i) } else { None });
         if let Some(i) = field {
             for source in sources {
-                self.st.field.entry((source, i)).or_default().extend(targets.iter().copied());
+                self.st.obj.hold(source, Held::Refs(i, &targets));
             }
         }
     }
@@ -1352,7 +1317,7 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
             // The builder hoists a value into the result sink only along a syntactic return. What reached this body
             // through a call and then leaves it in the result, without being placed in that sink, outlives every region.
             // An instance and its original are one allocation in the plan: what one needs, the other gets.
-            let pairs: Vec<_> = st.clones.iter().map(|(c, (o, _))| (*c, *o)).collect();
+            let pairs: Vec<_> = st.obj.clones().iter().map(|(c, (o, _))| (*c, *o)).collect();
             for (c, o) in pairs {
                 for (from, to) in [(c, o), (o, c)] {
                     if st.program.contains(&from) && !st.program.contains(&to) {
@@ -1369,19 +1334,19 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
             // hangs off the body's region and would be freed on return.
             let rets: Vec<_> = st.ret_in.iter().copied().collect();
             for (b, n) in rets {
-                if st.dynamic.contains(&n) && !st.program.contains(&n) && st.scopes.get(&n).is_some_and(|ss| ss.iter().any(|(sb, _)| *sb == b)) {
+                if st.dynamic.contains(&n) && !st.program.contains(&n) && st.obj.scopes().get(&n).is_some_and(|ss| ss.iter().any(|(sb, _)| *sb == b)) {
                     st.mark_program(&Origins::from([n]));
                     grew = true;
                 }
             }
             let via: Vec<_> = st.via_call.iter().copied().collect();
             for (b, n) in via {
-                if st.ret_in.contains(&(b, n)) && !st.program.contains(&n) && st.placed.get(&(b, n)).copied().flatten().is_none() {
+                if st.ret_in.contains(&(b, n)) && !st.program.contains(&n) && st.obj.placed().get(&(b, n)).copied().flatten().is_none() {
                     st.mark_program(&Origins::from([n]));
                     grew = true;
                 }
             }
-            let nested: Vec<_> = st.nested.iter().copied().collect();
+            let nested: Vec<_> = st.obj.nested().iter().copied().collect();
             for (owner, inner) in &nested {
                 let bodies: Vec<usize> = st.ret_in.iter().filter(|(_, n)| n == owner).map(|(b, _)| *b).collect();
                 for b in bodies {
@@ -1393,7 +1358,7 @@ fn converge(bodies: &[Body], tcx: &TyCtx, st: &mut State, sites: &mut HashMap<No
                     grew |= st.returned.insert(inner);
                 }
             }
-            let edges: Vec<_> = st.edges.iter().copied().collect();
+            let edges: Vec<_> = st.obj.edges().iter().copied().collect();
             for (source, target) in edges {
                 if (st.program.contains(&source) || st.returned.contains(&source)) && !st.program.contains(&target) {
                     st.mark_program(&Origins::from([target]));
@@ -1459,7 +1424,7 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
     // unresolved value taints the field for every alias of the owner. `bad_all`: the owner was unknown, so any owner.
     loop {
     ret_unres.clear();
-    let bad_before = st.bad.len() + st.bad_all.len();
+    let bad_before = st.obj.bad().len() + st.obj.bad_all().len();
     for (id, body) in bodies.iter().enumerate() {
         let carrying = |l: Local| carries(tcx, body.locals[l.0 as usize].ty);
         let mut seeds: HashSet<Local> = HashSet::new();
@@ -1599,21 +1564,19 @@ fn promote_unknown(bodies: &[Body], tcx: &TyCtx, st: &mut State) -> bool {
         }
         for (owners, i) in tainted {
             match owners {
-                Some(owners) => st.bad.extend(owners.into_iter().map(|o| (o, i))),
-                None => {
-                    st.bad_all.insert(i);
-                }
+                Some(owners) => owners.into_iter().for_each(|o| st.obj.hold(o, Held::Unresolved(i))),
+                None => st.obj.taint_any(i),
             }
         }
         for l in unresolved {
             let mut targets = Vec::new();
             adaptive_targets(tcx, body.locals[l.0 as usize].ty, &mut targets);
             for target in targets {
-                hits.extend(st.class_of.iter().filter(|(_, c)| target.as_ref().is_none_or(|t| *c == t)).map(|(n, _)| *n));
+                hits.extend(st.obj.class_of().iter().filter(|(_, c)| target.as_ref().is_none_or(|t| *c == t)).map(|(n, _)| *n));
             }
         }
     }
-    if st.bad.len() + st.bad_all.len() == bad_before {
+    if st.obj.bad().len() + st.obj.bad_all().len() == bad_before {
         break;
     }
     }
@@ -1659,6 +1622,12 @@ fn seed_params(bodies: &[Body], tcx: &TyCtx, st: &mut State) {
 
 /// Plan of every object / enum allocation in `bodies`, sorted by source position like `memory::plan`.
 pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
+    let (st, sites) = settle(bodies, tcx);
+    plan_of(bodies, tcx, st, sites)
+}
+
+/// The fixed point of every body's facts, before anything is read off it.
+fn settle(bodies: &[Body], tcx: &TyCtx) -> (State, HashMap<NodeId, ArenaPlan>) {
     let mut st = State::default();
     let mut sites = HashMap::new();
     seed_params(bodies, tcx, &mut st);
@@ -1670,6 +1639,10 @@ pub fn derive_memory_plan(bodies: &[Body], tcx: &TyCtx) -> MemoryPlan {
             break;
         }
     }
+    (st, sites)
+}
+
+fn plan_of(bodies: &[Body], tcx: &TyCtx, st: State, sites: HashMap<NodeId, ArenaPlan>) -> MemoryPlan {
     let mut allocations: Vec<ArenaPlan> = sites.into_values().collect();
     for a in &mut allocations {
         if st.dynamic.contains(&a.node) {
@@ -1791,12 +1764,12 @@ mod tests {
     fn caps_insertion_changes_state_size() {
         let mut st = State::default();
         let before = st.size();
-        st.fcaps.entry((NodeId::synthetic(0), 0)).or_default().insert(NodeId::synthetic(1));
+        st.obj.hold(NodeId::synthetic(0), Held::Caps(0, &Origins::from([NodeId::synthetic(1)])));
         assert_eq!(st.size(), before + 1);
-        st.fcaps.entry((NodeId::synthetic(0), 0)).or_default().insert(NodeId::synthetic(2));
+        st.obj.hold(NodeId::synthetic(0), Held::Caps(0, &Origins::from([NodeId::synthetic(2)])));
         assert_eq!(st.size(), before + 2);
         // Duplicate insertion does not increase size.
-        st.fcaps.entry((NodeId::synthetic(0), 0)).or_default().insert(NodeId::synthetic(2));
+        st.obj.hold(NodeId::synthetic(0), Held::Caps(0, &Origins::from([NodeId::synthetic(2)])));
         assert_eq!(st.size(), before + 2);
     }
 }
