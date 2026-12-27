@@ -36,6 +36,8 @@ Not proven: that the solver ends for a whole program. That needs the joins of th
 
 **The one class in which more is proven than before (T17).** A field with a proven owner is read through a holder that is `Many`. The value has one way, with the evidence of the field: its arena, the root that arena has now, no pin. The base could give it several that differ in the pins of the holder, and lost them all at a later join when there were more than eight. The comparison follows where a value comes from and allows only this. No program of any set shows it.
 
+**24 programs are accepted now that had no answer before**: the layouts on which the base goes round for ever. It never refused them, and it accepts the other 40 layouts of the same graph. All 64 give the right exit code without `-g`, and with the debug runtime and the lease audit under `off`, `tracing` and `rc-hybrid` (`e0.rs` of #569), with nothing to object to.
+
 **One planted mistake the lockstep comparison does not see**: leaving `Many` although an arena operand took the evidence away. The way that comes out proves nothing either, so it is no more than the base proves. The rule is there so that no ways gather again, and `a_known_owner_is_no_evidence_against_an_arena_operand` holds it.
 
 ## Beside the table of RFC 0009 §2
