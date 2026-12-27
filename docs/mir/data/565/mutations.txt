@@ -27,4 +27,4 @@
 24	caught	closures in fields are not replayed	--test closure_writes the_plan
 25	caught	the index is built in the first round only	--test closure_writes the_plan
 26	caught	nothing is open	--test closure_writes every_fixture owner_from_payload,mixed_known_unknown,id_call
-27 mutations: 25 caught, 2 equivalent, none survives, none times out
+27 mutations: {'caught': 25, 'equivalent': 2, 'SURVIVED': 0, 'DID NOT COMPILE': 0, 'BASELINE RED': 0, 'TIMEOUT': 0}
