@@ -1,0 +1,110 @@
+# What the runs said. Base: 2114f33. New: src/ of e3059d5, which no later commit of the branch changes; the compilers of layouts.py are named by their SHA-256.
+
+== run.sh of both, compare.sh BASE NEW
+same       corpus
+same       search
+same       flip
+same       flip_run
+same       p
+same       m
+same       b
+same       replay, verdicts and findings
+same       replay, inputs left out
+same       replay, carriers and other orders (for #572)
+same       many ways, verdicts and findings
+many ways: 864 inputs, 612 lose their ways, open edges in 612 before, 0 now, orders that differ 0 before, 0 now
+replay, open edges: 16 before, 0 now
+inputs in which a value lost its ways: 1
+case:p6_source	f
+
+== layouts.py ask matrix, compare (rows: layouts-matrix-*.tsv)
+matrix: 2114f33 (compiler 212612d45572) against e3059d5 (compiler c1b47721176b)
+   40 ACCEPTED_CORRECT -> ACCEPTED_CORRECT
+   24 TIMEOUT -> ACCEPTED_CORRECT  the hang of #570
+  0 not explained
+exit 0
+
+== layouts.py ask walk, compare (rows: layouts-walk-*.tsv)
+walk: 2114f33 (compiler 212612d45572) against e3059d5 (compiler c1b47721176b)
+   30 ACCEPTED_CORRECT -> ACCEPTED_CORRECT
+   34 TIMEOUT -> ACCEPTED_CORRECT  the hang of #570
+  0 not explained
+exit 0
+
+== lockstep.sh of both, lockstep.py (proofs: t17.tsv.gz)
+random: 20000 sequences, 1200000 steps, 19147 sequences reach Many
+answers about an object: 5996735 the same, 1371 NEW proves less, 1894 T17 proven, 0 NOT EXPLAINED
+RESULT explained
+exit 0
+
+== test_lockstep.py with the runs of both
+ok   the same answers 
+ok   NEW proves less 
+ok   a difference with its proof 
+ok   its proof is written down 
+ok   several fields, each enough 
+ok   an ordinary unproven way, no collapse 
+ok   an ordinary unproven way, and a collapse elsewhere 
+ok   too many ways to know 
+ok   no field is the reason 
+ok   the field is the reason for a part only 
+ok   the limit is the reason for a part only 
+ok   nothing had collapsed 
+ok   the collapse came later 
+ok   no field was read 
+ok   the field was read later 
+ok   an earlier instance taken for the current one, with its proof 
+ok   a difference before anything is Many 
+ok   few sequences reach Many 
+ok   NEW has cut off in a line 
+ok   NEW has cut off after a line 
+ok   NEW has no last line 
+ok   NEW has a last line of another count 
+ok   NEW has something behind the last line 
+ok   NEW has a step too few 
+ok   NEW has a step twice 
+ok   NEW has steps in another order 
+ok   NEW has a cell that is not readable 
+ok   NEW has something behind the last line, cut off 
+ok   NEW has its last line cut off 
+ok   NEW has a head without numbers 
+ok   NEW has nothing in it 
+ok   NEW has no head 
+ok   NEW has a file of the other side 
+ok   there is no NEW 
+ok   BASE has no last line 
+ok   both stop early 
+ok   both have a step twice 
+ok   another operation at a step 
+ok   another state at a step 
+ok   another set of sequences 
+ok   nine scenarios in both versions 
+ok   right-read: 1 proven 
+ok   right-stored-and-read-again: 3 proven 
+ok   wrong-join-of-origins: what is planted has no proof, the 1 before it have one 
+ok   wrong-limit-forgotten: what is planted has no proof, the 3 before it have one 
+ok   wrong-ordinary-unproven: what is planted has no proof, the 2 before it have one 
+ok   wrong-overwritten-field: what is planted has no proof, the 5 before it have one 
+ok   wrong-site-used-again: what is planted has no proof, the 5 before it have one 
+ok   wrong-unknown-points-to: what is planted has no proof, the 4 before it have one 
+ok   wrong-unrelated-field: what is planted has no proof, the 4 before it have one 
+exit 0
+
+== planted.sh, compilers with a mistake
+detected	sp_check: Many is silent	answers about an object: 5423833 the same, 1201 NEW proves less, 3 T17 proven, 574963 NOT EXPLAINED
+detected	pv_consistent: Many agrees with every owner	answers about an object: 5990511 the same, 1371 NEW proves less, 1889 T17 proven, 6229 NOT EXPLAINED
+detected	operand: a Many object does not count	answers about an object: 5995715 the same, 1371 NEW proves less, 1888 T17 proven, 1026 NOT EXPLAINED
+detected	bind: an earlier instance is forgotten	answers about an object: 5997113 the same, 729 NEW proves less, 1896 T17 proven, 262 NOT EXPLAINED
+detected	copy: static storage	answers about an object: 5996617 the same, 1369 NEW proves less, 1894 T17 proven, 120 NOT EXPLAINED
+detected	join: Many gets ways back	answers about an object: 5827977 the same, 815 NEW proves less, 48 T17 proven, 171160 NOT EXPLAINED
+detected	field: a marked one is a proof	answers about an object: 5938845 the same, 1357 NEW proves less, 1894 T17 proven, 57904 NOT EXPLAINED
+detected	field: an earlier instance is the current one	answers about an object: 5996526 the same, 1371 NEW proves less, 1894 T17 proven, 209 NOT EXPLAINED
+detected	field: the pins of a Many holder are inherited	answers about an object: 5994950 the same, 1408 NEW proves less, 1751 T17 proven, 1891 NOT EXPLAINED
+detected	deep read: the ways of the holder come with it	answers about an object: 5712259 the same, 1415 NEW proves less, 1894 T17 proven, 284432 NOT EXPLAINED
+not detected	override: a known owner is a way out	answers about an object: 5996827 the same, 1279 NEW proves less, 1894 T17 proven, 0 NOT EXPLAINED
+
+== cost.sh gate (cost.tsv)
+input          base ms    new ms     new     A/A   peak MB base, new
+corpus0        103.336   106.343   +2.9%   -0.2%   16, 16  held
+chain4000      259.517   260.223   +0.3%   -0.2%   42, 42  held
+self1000       118.359   119.313   +0.8%   +0.4%   20, 20  held

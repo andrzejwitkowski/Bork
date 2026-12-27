@@ -1,0 +1,36 @@
+# The red test of #570, before the fix: p6-fixpoint.patch of #569, unchanged, on 2114f33.
+# scripts/guarded.sh cargo test --release --lib p6_ -- --nocapture --test-threads=1
+running 2 tests
+test mir::lease::p6_tests::p6_measure ... P6	blocks=25	flip=(false, false)	r1=a1 r2=a2	fifo	settles visits=579	open edges 3
+P6	blocks=25	flip=(false, false)	r1=a1 r2=a2	lifo	settles visits=290	open edges 0
+P6	the production loop visits the same 987 blocks and goes on
+P6	blocks=25	flip=(false, false)	r1=a6 r2=a7	fifo	cycle start=886 period=101	open edges -
+P6	blocks=25	flip=(false, false)	r1=a6 r2=a7	lifo	settles visits=293	open edges 0
+P6	blocks=25	flip=(false, true)	r1=a1 r2=a2	fifo	settles visits=526	open edges 1
+P6	blocks=25	flip=(false, true)	r1=a1 r2=a2	lifo	settles visits=197	open edges 0
+P6	blocks=25	flip=(false, true)	r1=a6 r2=a7	fifo	settles visits=753	open edges 4
+P6	blocks=25	flip=(false, true)	r1=a6 r2=a7	lifo	settles visits=200	open edges 0
+P6	blocks=25	flip=(true, false)	r1=a1 r2=a2	fifo	settles visits=488	open edges 1
+P6	blocks=25	flip=(true, false)	r1=a1 r2=a2	lifo	settles visits=226	open edges 0
+P6	blocks=25	flip=(true, false)	r1=a6 r2=a7	fifo	settles visits=499	open edges 0
+P6	blocks=25	flip=(true, false)	r1=a6 r2=a7	lifo	settles visits=280	open edges 0
+P6	blocks=25	flip=(true, true)	r1=a1 r2=a2	fifo	settles visits=488	open edges 1
+P6	blocks=25	flip=(true, true)	r1=a1 r2=a2	lifo	settles visits=206	open edges 0
+P6	blocks=25	flip=(true, true)	r1=a6 r2=a7	fifo	settles visits=499	open edges 0
+P6	blocks=25	flip=(true, true)	r1=a6 r2=a7	lifo	settles visits=260	open edges 0
+P6	random, seeds 569-768: settled 200, not a fixpoint 70, distinct final states 178
+ok
+test mir::lease::p6_tests::p6_the_production_fixpoint_ends ... 
+thread 'mir::lease::p6_tests::p6_the_production_fixpoint_ends' panicked at src/mir/lease/p6_tests.rs:151:17:
+no fixpoint after 5000 visits
+FAILED
+failures:
+failures:
+    mir::lease::p6_tests::p6_the_production_fixpoint_ends
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 1211 filtered out; finished
+
+# The same graph as a program (p6_tests.rs, the_analysis_of_a_program_..), also on 2114f33: the hang is in the solver of the lease pass.
+test mir::lease::p6_tests::the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge ... FAILED
+thread 'mir::lease::p6_tests::the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge' panicked at src/mir/lease/p6_tests.rs:238:13:
+no fixpoint after 5000 visits of 30 blocks
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1213 filtered out; finished

@@ -28,6 +28,10 @@ mod buf_tests;
 #[cfg(test)]
 mod call_tests;
 #[cfg(test)]
+mod p6_tests;
+#[cfg(test)]
+mod pv_tests;
+#[cfg(test)]
 mod scale_tests;
 #[cfg(test)]
 mod storage_laws;
@@ -207,17 +211,114 @@ struct Alt {
     obs: BTreeSet<Pin>,
     /// #470: this way may be a value read out of a field that was stored with an arena claim nobody proved (`fo_poison`). It is
     /// provenance information, not protection and not ownership: it proves nothing, never makes `pairs` or `obs` stronger, and only
-    /// tells a later store of the value to mark its destination field (`claims_unproven`). Combining ways keeps it (`both`, `cap`,
+    /// tells a later store of the value to mark its destination field (`claims_unproven`). Combining ways keeps it (`both`, `Pv::Many`,
     /// `derive`); only a store with a proven owner clears the mark of a *field*, never of a value.
     poison: bool,
 }
 
-/// All the ways, one per distinct path (an empty set: not a pointer, or not assigned yet). The pointer is protected
-/// only when every way is: missing provenance is never "safe".
-type Pv = BTreeSet<Alt>;
+/// Where a pointer local may have got its value. It has no iterator on purpose: over `Many` an `all` would be true and a loop would
+/// report nothing, so every reader has to say what `Many` means to it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum Pv {
+    /// All the ways, one per distinct path (an empty set: not a pointer, or not assigned yet), at most `MAX_ALTS`. The pointer is
+    /// protected only when every way is: missing provenance is never "safe".
+    Ways(BTreeSet<Alt>),
+    /// More ways than are kept apart (#570, RFC 0009 §2). It proves nothing: no protection, no owner, no current instance. It absorbs
+    /// every join, so a value cannot get its ways back; only a new value with valid evidence of its own replaces it. `claims`: one of
+    /// the ways was marked (`Alt::poison`) or named a dynamic arena, which is what `claims_unproven` would have seen.
+    Many { claims: bool },
+}
 
-/// More distinct ways than this collapse to "unproven": a sound loss of precision that bounds the lattice.
+/// More distinct ways than this become `Pv::Many`: a sound loss of precision that bounds the lattice.
 const MAX_ALTS: usize = 8;
+
+impl Default for Pv {
+    fn default() -> Pv {
+        Pv::Ways(BTreeSet::new())
+    }
+}
+
+impl Pv {
+    fn one(way: Alt) -> Pv {
+        Pv::Ways(BTreeSet::from([way]))
+    }
+
+    /// One way into these arenas, with no pin and no mark.
+    fn of_pairs(pairs: Option<BTreeMap<Local, Root>>) -> Pv {
+        Pv::one(Alt { pairs, obs: BTreeSet::new(), poison: false })
+    }
+
+    /// The ways, if there are any and they are known. `None` proves nothing.
+    fn ways(&self) -> Option<&BTreeSet<Alt>> {
+        match self {
+            Pv::Ways(v) if !v.is_empty() => Some(v),
+            Pv::Ways(_) | Pv::Many { .. } => None,
+        }
+    }
+
+    /// Whether a way is marked or names a dynamic arena.
+    fn claims(&self) -> bool {
+        match self {
+            Pv::Ways(v) => v.iter().any(|a| a.poison || a.pairs.as_ref().is_some_and(|m| !m.is_empty())),
+            Pv::Many { claims } => *claims,
+        }
+    }
+
+    /// Whether what is made of this value is marked (#470).
+    fn poisoned(&self) -> bool {
+        match self {
+            Pv::Ways(v) => v.iter().any(|a| a.poison),
+            Pv::Many { claims } => *claims,
+        }
+    }
+
+    fn mark(&mut self) {
+        match self {
+            Pv::Ways(_) => self.map_ways(|a| Alt { poison: true, ..a }),
+            Pv::Many { claims } => *claims = true,
+        }
+    }
+
+    /// Changes every way. `Many` has none left to change: what ages, loses a root or gets one was given up with them.
+    fn map_ways(&mut self, f: impl FnMut(Alt) -> Alt) {
+        if let Pv::Ways(v) = self {
+            *v = std::mem::take(v).into_iter().map(f).collect();
+        }
+    }
+
+    /// The ways of both. Associative, commutative and idempotent, so a state that only takes joins never goes back (#570).
+    fn join(self, other: &Pv) -> Pv {
+        match (self, other) {
+            (Pv::Ways(mut a), Pv::Ways(b)) => {
+                a.extend(b.iter().cloned());
+                cap(a)
+            }
+            (a, b) => Pv::Many { claims: a.claims() || b.claims() },
+        }
+    }
+
+    /// Every way of the one with every way of the other (`both`): a value made of the two.
+    fn product(&self, other: &Pv) -> Pv {
+        match (self, other) {
+            (Pv::Ways(a), Pv::Ways(b)) => cap(a.iter().flat_map(|x| b.iter().map(|y| both(x, y))).collect()),
+            (a, b) => Pv::Many { claims: a.claims() || b.claims() },
+        }
+    }
+}
+
+#[cfg(test)]
+impl FromIterator<Alt> for Pv {
+    fn from_iter<I: IntoIterator<Item = Alt>>(ways: I) -> Pv {
+        Pv::Ways(ways.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+impl<const N: usize> From<[Alt; N]> for Pv {
+    fn from(ways: [Alt; N]) -> Pv {
+        ways.into_iter().collect()
+    }
+}
 
 /// A way of a value read out of a poisoned field (#470): unproven, and marked.
 fn poisoned() -> Alt {
@@ -255,29 +356,23 @@ fn both(a: &Alt, b: &Alt) -> Alt {
     Alt { pairs, obs: if a.obs == b.obs { a.obs.clone() } else { BTreeSet::new() }, poison: a.poison || b.poison }
 }
 
-fn cap(mut v: Pv) -> Pv {
-    if v.len() > MAX_ALTS {
-        // The widened result stays "unproven"; it is marked (#470) if any way was marked or named a dynamic arena, so a later store of it
-        // still marks its field: widening never drops what `claims_unproven` would have seen.
-        let claims = v.iter().any(|a| a.poison || a.pairs.as_ref().is_some_and(|m| !m.is_empty()));
-        v = BTreeSet::from([if claims { poisoned() } else { unproven() }]);
-    }
-    v
+fn cap(ways: BTreeSet<Alt>) -> Pv {
+    let many = ways.len() > MAX_ALTS;
+    let v = Pv::Ways(ways);
+    if many { Pv::Many { claims: v.claims() } } else { v }
 }
 
 fn join_pv(a: &BTreeMap<Local, Pv>, b: &BTreeMap<Local, Pv>) -> BTreeMap<Local, Pv> {
     let mut out = a.clone();
     for (l, y) in b {
         let e = out.entry(*l).or_default();
-        e.extend(y.iter().cloned());
-        *e = cap(std::mem::take(e));
+        *e = std::mem::take(e).join(y);
     }
     // A pointer given a value on one side only is unassigned on the other path: a use there has no provenance, which is
     // never "safe" (a live read of it is reported; a local dead at the join is not looked at).
-    for (l, alts) in out.iter_mut() {
+    for (l, v) in out.iter_mut() {
         if !a.contains_key(l) || !b.contains_key(l) {
-            alts.insert(unproven());
-            *alts = cap(std::mem::take(alts));
+            *v = std::mem::take(v).join(&Pv::one(unproven()));
         }
     }
     out
@@ -2282,7 +2377,7 @@ fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePo
         }
         // The caller proves protection of what it passes (every argument is live at the call, and `sp_check` runs there).
         if tcx.uses_arena_storage(l.ty) && !tcx.is_managed_ref(l.ty) {
-            entry.pv.insert(local, BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new(), poison: false }]));
+            entry.pv.insert(local, Pv::of_pairs(Some(BTreeMap::new())));
         }
         // #482 (A): a callable, holder, or `Ref`-holding parameter may carry arbitrary values from the caller
         // (opaque for `cap_results`, but cannot hold scoped arenas belonging to this body).
@@ -2321,12 +2416,12 @@ enum Ident {
 /// What a pointer local's provenance is derived from.
 enum Input {
     Local(Local),
-    /// A pointer read through a projection that leaves the holder's arena (a second class field, an element): where its
-    /// payload lives is not known, so nothing is derived from the holder.
-    Unknown,
+    /// A pointer read out of this local through a projection that leaves its arena (a second class field, an element): where its
+    /// payload lives is not known, so nothing is derived from the holder but that it is `Many` (#570).
+    Unknown(Local),
     Arena(Ident),
     /// An arena operand with no unique identity whose every feasible arena is named by these alternatives (pre-call state,
-    /// observation pins stripped: a pin protects the operand's own payload, not what the callee builds).
+    /// observation pins stripped: a pin protects the operand's own payload, not what the callee builds). `Many`: they are not known.
     Alts(Pv),
 }
 
@@ -2335,9 +2430,10 @@ enum Input {
 /// - `Alias`: a copy, projection, pattern bind or intrinsic result. It *is* its inputs: the arena the transfer function
 ///   named (`st.f`) places it, an unproven input poisons it, and a pin every input shares still protects it.
 /// - `Capture`: a closure environment. Arena operand and every captured pointer (a `Ref` capture keeps its own target).
-/// - `Bind`: the bindings a `match` terminator introduces. The transfer function names their arena (`st.f`) and that decides
-///   even when the scrutinee read is unproven (the binding is copied into the arena the transfer names); no pin is inherited.
-///   This is the behaviour terminators had before the call-result contract and is kept unchanged.
+/// - `Bind`: a `Vec` copy, and the bindings a `match` terminator introduces. The transfer function names their arena (`st.f`) and that
+///   decides even when what was read is unproven; no pin is inherited. A `Vec` copy has a new header in that arena. A binding is
+///   the handle it was matched out of, so one out of a `Many` value is an `Alias` (#570); the others keep the behaviour terminators had
+///   before the call-result contract.
 /// - `CallDependent`: a call result that may be, hold or point into an argument (`ret_borrows`, container method, a
 ///   closure call, a callee whose result origin is `Unknown`). Arena operands and **every** argument's provenance; the
 ///   known owner of `st.f` never overrides it.
@@ -3096,15 +3192,15 @@ impl Ctx<'_> {
             && (st.fo_poison.contains(&(Self::untracked_key(class), k)) || self.site_class.iter().any(|(site, c)| class.as_ref().is_none_or(|x| *x == c.key) && st.fo_poison.contains(&(*site, k))))
     }
 
-    /// #489: a stored value whose provenance is unproven (missing `pv`, empty `Pv`, `pairs: None`, `poison: true`) or that claims
+    /// #489: a stored value whose provenance is unproven (missing `pv`, empty `Pv`, `Many`, `pairs: None`, `poison: true`) or that claims
     /// a dynamic arena not provably equal to the holder's single current arena. Static/lexical storage (`pairs: Some({})`, `!poison`)
     /// on every reachable way is not a claim.
     fn claims_unproven(st: &S, l: Local, holder: Local) -> bool {
         if matches!(st.f.get(&l), Some(Own::Dyn(_))) {
             return true;
         }
-        // Missing `pv` or empty `Pv` is unproven (I1: absence of evidence is not evidence).
-        let Some(value) = st.pv.get(&l).filter(|v| !v.is_empty()) else { return true };
+        // Missing `pv`, empty `Pv` or `Many` is unproven (I1: absence of evidence is not evidence).
+        let Some(value) = st.pv.get(&l).and_then(Pv::ways) else { return true };
         if value.iter().any(|a| a.poison || a.pairs.is_none()) {
             return true;
         }
@@ -3116,7 +3212,7 @@ impl Ctx<'_> {
         if !names_dyn {
             return false;
         }
-        let single = |v: &Pv| -> Option<Local> {
+        let single = |v: &BTreeSet<Alt>| -> Option<Local> {
             let mut arena = None;
             for a in v {
                 let m = a.pairs.as_ref()?;
@@ -3129,7 +3225,7 @@ impl Ctx<'_> {
             arena
         };
         // A holder with no known provenance may be in any arena: the value is a claim against it.
-        let Some(holder_pv) = st.pv.get(&holder).filter(|v| !v.is_empty() && v.iter().all(|a| a.pairs.is_some())) else { return true };
+        let Some(holder_pv) = st.pv.get(&holder).and_then(Pv::ways).filter(|v| v.iter().all(|a| a.pairs.is_some())) else { return true };
         !(single(value).is_some() && single(value) == single(holder_pv))
     }
 
@@ -3139,12 +3235,12 @@ impl Ctx<'_> {
     /// way is an earlier instance, else `Some(false)` (the same condition `ident` calls `Cur`). Any other owner needs no dynamic
     /// arena (`owner_fact` already required the pairs to be empty, or `pv` to be missing).
     fn owner_instance(st: &S, l: Local, owner: Own) -> Option<bool> {
-        // A value marked as unproven (`Alt::poison`) proves no owner, whatever `st.f` and the other ways say.
-        if st.pv.get(&l).is_some_and(|v| v.iter().any(|a| a.poison)) {
+        // A value marked as unproven (`Alt::poison`) or `Many` proves no owner, whatever `st.f` and the other ways say.
+        if st.pv.get(&l).is_some_and(|v| v.poisoned() || matches!(v, Pv::Many { .. })) {
             return None;
         }
         let Own::Dyn(n) = owner else { return Some(false) };
-        let alts = st.pv.get(&l).filter(|v| !v.is_empty())?;
+        let alts = st.pv.get(&l).and_then(Pv::ways)?;
         let exact = alts.iter().all(|a| a.pairs.as_ref().is_some_and(|m| m.len() == 1 && m.contains_key(&n)));
         exact.then(|| alts.iter().any(|a| a.pairs.iter().flatten().any(|(_, r)| matches!(r, Root::Old(_)))))
     }
@@ -3739,13 +3835,14 @@ impl Ctx<'_> {
     }
 
     fn pv_consistent(st: &S, l: Local, o: Own) -> bool {
-        st.pv.get(&l).is_none_or(|alts| {
-            alts.iter().all(|a| match (&a.pairs, o) {
+        st.pv.get(&l).is_none_or(|pv| match pv {
+            Pv::Ways(alts) => alts.iter().all(|a| match (&a.pairs, o) {
                 (Some(m), Own::Dyn(n)) => m.keys().all(|k| *k == n),
                 (Some(m), _) => m.is_empty(),
                 // Unproven provenance proves no owner: the result sink is where the callee was told to allocate, nothing more.
                 (None, _) => false,
-            })
+            }),
+            Pv::Many { .. } => false,
         })
     }
 
@@ -3974,17 +4071,14 @@ impl Ctx<'_> {
         st.fv.retain(|_, o| !self.dies_with(*o, r));
         // A pointer whose arena was rooted by an owner that dies here is no longer protected on those paths.
         for pv in st.pv.values_mut() {
-            *pv = std::mem::take(pv)
-                .into_iter()
-                .map(|mut alt| {
-                    for root in alt.pairs.iter_mut().flat_map(|m| m.values_mut()) {
-                        if matches!(root, Root::By(os) | Root::Old(Some(os)) if os.iter().any(|o| self.dies_with(*o, r))) {
-                            *root = if matches!(root, Root::Old(_)) { Root::Old(None) } else { Root::Unrooted };
-                        }
+            pv.map_ways(|mut alt| {
+                for root in alt.pairs.iter_mut().flat_map(|m| m.values_mut()) {
+                    if matches!(root, Root::By(os) | Root::Old(Some(os)) if os.iter().any(|o| self.dies_with(*o, r))) {
+                        *root = if matches!(root, Root::Old(_)) { Root::Old(None) } else { Root::Unrooted };
                     }
-                    alt
-                })
-                .collect();
+                }
+                alt
+            });
         }
         st.cleanup.retain(|(_, a)| !self.dies_with(*a, r));
         st.stale_reg.retain(|(_, n)| !self.dies_with(Own::Dyn(*n), r));
@@ -4380,6 +4474,8 @@ impl Ctx<'_> {
         let how = match &t.kind {
             TermKind::Call { ret_origin: RetOrigin::Fresh, .. } if !aliases_args => Derivation::CallFresh,
             TermKind::Call { .. } | TermKind::CallClosure { .. } => Derivation::CallDependent,
+            // A binding is the handle it was matched out of, in no arena of its own: out of a `Many` value it is that value (#570).
+            _ if inputs.iter().any(|i| matches!(i, Input::Local(l) | Input::Unknown(l) if matches!(st.pv.get(l), Some(Pv::Many { .. })))) => Derivation::Alias,
             _ => Derivation::Bind,
         };
         self.derive(st, &defs, &inputs, how, &prev);
@@ -4391,7 +4487,7 @@ impl Ctx<'_> {
                 continue;
             }
             let pairs = self.target_pairs(st, Some(*d), st.refs.get(d));
-            self.set_ref_pv(st, *d, pairs);
+            self.set_ref_pv(st, *d, Pv::of_pairs(pairs));
         }
         for d in tdef {
             let target = self.place_targets(st, &Place::local(d));
@@ -4446,7 +4542,7 @@ impl Ctx<'_> {
             // Two independent protection paths per way the pointer got its value: an observation pin that is still held,
             // or every arena the payload may live in being protected.
             let held = |p: &Pin| self.held(st, p);
-            let Some(alts) = st.pv.get(l).filter(|a| !a.is_empty()) else {
+            let Some(alts) = st.pv.get(l).and_then(Pv::ways) else {
                 rep(si, format!("SP: _{} has no proven protection path at the {what} (its provenance is unknown)", l.0));
                 continue;
             };
@@ -4476,28 +4572,34 @@ impl Ctx<'_> {
     /// A reference held in a **local** is judged by that local's own tracked target (`pv`, filled at `Create`, `Clone`,
     /// `MoveOut`, `Store`, `Rehome` and copies), never by where the local is declared. A reference read from a **field**
     /// of an object is, by the structural rule of RFC 0008 8.4, an `ArenaRef`/borrow into the arena of the object that holds
-    /// it or an ancestor of it: it is protected exactly when the holder is, in the same instance. `None`: not provable.
-    fn ref_val_pairs(&self, st: &S, src: &Operand) -> Option<BTreeMap<Local, Root>> {
-        let Some(p) = src.place() else { return Some(BTreeMap::new()) };
-        let alts = st.pv.get(&p.local).filter(|a| !a.is_empty())?;
+    /// it or an ancestor of it: it is protected exactly when the holder is, in the same instance. One way with the arenas of all,
+    /// unproven if they cannot be proven. A copy of `Many` is `Many`, and so is what is read out of a `Many` holder (#570).
+    fn ref_val_pairs(&self, st: &S, src: &Operand) -> Pv {
+        let Some(p) = src.place() else { return Pv::of_pairs(Some(BTreeMap::new())) };
+        if let Some(many @ Pv::Many { .. }) = st.pv.get(&p.local) {
+            return many.clone();
+        }
         // Only an `ArenaRef` read from a field is structural (same arena or an ancestor of its holder's). An adaptive `Ref`
         // there may be a Weak/Back handle to a different arena entirely: its target is not the holder's.
         if !p.is_bare() && !(self.contained(p) && self.place_ty(p).is_some_and(|t| self.tcx.is_arena_ref(t))) {
-            return None;
+            return Pv::one(unproven());
         }
-        let mut out: BTreeMap<Local, Root> = BTreeMap::new();
-        for a in alts {
-            for (n, r) in a.pairs.as_ref()? {
-                let r = merge_root(out.get(n), r);
-                out.insert(*n, r);
+        let arenas = |alts: &BTreeSet<Alt>| {
+            let mut out: BTreeMap<Local, Root> = BTreeMap::new();
+            for a in alts {
+                for (n, r) in a.pairs.as_ref()? {
+                    let r = merge_root(out.get(n), r);
+                    out.insert(*n, r);
+                }
             }
-        }
-        Some(out)
+            Some(out)
+        };
+        Pv::of_pairs(st.pv.get(&p.local).and_then(Pv::ways).and_then(arenas))
     }
 
     /// Records where the reference now held by the local `dst` points, so an `Observe` of it is judged by its target.
-    fn set_ref_pv(&self, st: &mut S, dst: Local, pairs: Option<BTreeMap<Local, Root>>) {
-        st.pv.insert(dst, BTreeSet::from([Alt { pairs, obs: BTreeSet::new(), poison: false }]));
+    fn set_ref_pv(&self, st: &mut S, dst: Local, pv: Pv) {
+        st.pv.insert(dst, pv);
     }
 
     /// The dynamic arenas an adaptive `Ref` with these targets may point into. The static type does not say whether the
@@ -4550,7 +4652,7 @@ impl Ctx<'_> {
             }
             ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => match Self::owner_fact(st, *l) {
                 None => Ident::Unknown,
-                Some(Own::Dyn(n)) => match st.pv.get(l).filter(|v| !v.is_empty()) {
+                Some(Own::Dyn(n)) => match st.pv.get(l).and_then(Pv::ways) {
                     Some(v) if v.iter().any(|a| matches!(a.pairs.as_ref().and_then(|m| m.get(&n)), Some(Root::Old(_)))) => Ident::Old(n),
                     // Known only when every way the object got its value names this one arena and no other dynamic arena: an
                     // object that may live elsewhere (a returned borrow of an argument from another arena) has no provable arena.
@@ -4572,7 +4674,7 @@ impl Ctx<'_> {
         }
         let (ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) = owner else { return None };
         let mut leaves: BTreeSet<Own> = BTreeSet::new();
-        for alt in st.pv.get(l).filter(|v| !v.is_empty())? {
+        for alt in st.pv.get(l).and_then(Pv::ways)? {
             let pairs = alt.pairs.as_ref().filter(|m| !m.is_empty())?;
             for r in pairs.values() {
                 match r {
@@ -4595,7 +4697,7 @@ impl Ctx<'_> {
                 if !p.is_bare() && self.place_ty(p).is_some_and(|t| !self.tcx.uses_arena_storage(t) && !self.tcx.is_managed_ref(t)) {
                     return None;
                 }
-                Some(if p.is_bare() || self.contained(p) { Input::Local(p.local) } else { Input::Unknown })
+                Some(if p.is_bare() || self.contained(p) { Input::Local(p.local) } else { Input::Unknown(p.local) })
             }
             _ => None,
         }
@@ -4642,20 +4744,22 @@ impl Ctx<'_> {
     /// - a dynamic arena that is an earlier or unproven instance (`old`): `Root::Old(None)`. No root of the current instance
     ///   protects it, no pin is inherited, and `Conf` still reads its scope;
     /// - an owner that proves nothing (`Empty`, `Fresh`, `RefArg`, `AnyScoped`, `NotScoped`): `None`, `derive`'s result stands.
+    ///
+    /// The evidence is the one of the field: a holder that is `Many` gives no pin, no root and no instance.
     fn field_read_pv(st: &S, prev: &Snap, holder: Local, owner: Own, old: bool) -> Option<Pv> {
         let alt = |pairs: BTreeMap<Local, Root>, obs: BTreeSet<Pin>| Alt { pairs: Some(pairs), obs, poison: false };
         match owner {
-            Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_) => Some(BTreeSet::from([alt(BTreeMap::new(), BTreeSet::new())])),
-            Own::Dyn(n) if old => Some(BTreeSet::from([alt(BTreeMap::from([(n, Root::Old(None))]), BTreeSet::new())])),
+            Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_) => Some(Pv::one(alt(BTreeMap::new(), BTreeSet::new()))),
+            Own::Dyn(n) if old => Some(Pv::one(alt(BTreeMap::from([(n, Root::Old(None))]), BTreeSet::new()))),
             Own::Dyn(n) => {
                 let root = Self::root_state(st, n);
                 let same_instance = |h: &Alt| h.pairs.as_ref().is_some_and(|m| m.len() == 1 && m.get(&n).is_some_and(|r| !matches!(r, Root::Old(_))));
-                let holder_pv = prev.pv.get(&holder).or_else(|| st.pv.get(&holder)).filter(|v| !v.is_empty());
+                let holder_pv = prev.pv.get(&holder).or_else(|| st.pv.get(&holder)).and_then(Pv::ways);
                 Some(match holder_pv {
-                    None => BTreeSet::from([alt(BTreeMap::from([(n, root)]), BTreeSet::new())]),
+                    None => Pv::one(alt(BTreeMap::from([(n, root)]), BTreeSet::new())),
                     // A pin is inherited only from an observation whose tracked target is exactly this arena: a pin on another arena keeps
                     // nothing of `n` alive.
-                    Some(v) => v.iter().map(|h| alt(BTreeMap::from([(n, root.clone())]), if same_instance(h) { h.obs.iter().filter(|Pin::Obs(o)| st.obs.get(o).is_some_and(|x| x.target == BTreeSet::from([Own::Dyn(n)]))).copied().collect() } else { BTreeSet::new() })).collect(),
+                    Some(v) => Pv::Ways(v.iter().map(|h| alt(BTreeMap::from([(n, root.clone())]), if same_instance(h) { h.obs.iter().filter(|Pin::Obs(o)| st.obs.get(o).is_some_and(|x| x.target == BTreeSet::from([Own::Dyn(n)]))).copied().collect() } else { BTreeSet::new() })).collect()),
                 })
             }
             Own::Empty | Own::Fresh | Own::RefArg(_) | Own::AnyScoped | Own::NotScoped => None,
@@ -4684,6 +4788,9 @@ impl Ctx<'_> {
     }
 
     /// Derives the provenance of `defs` from `inputs` under one [`Derivation`] category.
+    ///
+    /// #570: what is made of a `Many` input is `Many`, with the claims of all inputs. Only a new value (`Bind`, `CallFresh`) in a known arena
+    /// has evidence of its own, and it counts only if no arena operand contradicts it (`arena_override`): a known owner alone is none.
     fn derive(&self, st: &mut S, defs: &[Local], inputs: &[Input], how: Derivation, prev: &Snap) {
         let arena_alt = |st: &S, o: Option<Own>| match o {
             None => unproven(),
@@ -4706,26 +4813,33 @@ impl Ctx<'_> {
             // Arena operands that name an earlier instance or cannot be proven: they override what `st.f` says.
             let mut arena_override: Vec<Alt> = Vec::new();
             let mut seen: BTreeSet<Local> = BTreeSet::new();
+            // `Many`, as it was before the statement overwrote anything: what is made of it stays `Many`, whatever else the input says.
+            let lost = |l: &Local| prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|v| matches!(v, Pv::Many { .. })).cloned();
             for i in inputs {
-                if fresh && matches!(i, Input::Local(_) | Input::Unknown) {
+                if fresh && matches!(i, Input::Local(_) | Input::Unknown(_)) {
                     continue;
                 }
                 match i {
                     Input::Arena(id) => match (id, own) {
-                        (Ident::Cur(o), None) => parts.push(BTreeSet::from([arena_alt(st, Some(*o))])),
+                        (Ident::Cur(o), None) => parts.push(Pv::one(arena_alt(st, Some(*o)))),
                         (Ident::Old(n), _) => {
                             let alt = Alt { pairs: Some(BTreeMap::from([(*n, Root::Old(None))])), obs: BTreeSet::new(), poison: false };
                             arena_override.push(alt.clone());
-                            parts.push(BTreeSet::from([alt]));
+                            parts.push(Pv::one(alt));
                         }
                         (Ident::Unknown, _) => {
                             arena_override.push(unproven());
-                            parts.push(BTreeSet::from([unproven()]));
+                            parts.push(Pv::one(unproven()));
                         }
                         (Ident::Cur(_), Some(_)) => {}
                     },
-                    Input::Unknown => parts.push(BTreeSet::from([unproven()])),
-                    Input::Alts(alts) => parts.push(alts.clone()),
+                    Input::Unknown(l) => parts.push(lost(l).unwrap_or_else(|| Pv::one(unproven()))),
+                    Input::Alts(alts) => {
+                        if matches!(alts, Pv::Many { .. }) {
+                            arena_override.push(unproven());
+                        }
+                        parts.push(alts.clone());
+                    }
                     Input::Local(l) if !seen.insert(*l) => {}
                     Input::Local(l) => {
                         let Some(ld) = self.body.local(*l) else { continue };
@@ -4738,15 +4852,20 @@ impl Ctx<'_> {
                         if is_ref && how.refs_ok() {
                             continue;
                         }
-                        parts.push(if is_ref { BTreeSet::from([unproven()]) } else { prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|a| !a.is_empty()).cloned().unwrap_or_else(|| BTreeSet::from([unproven()])) });
+                        let known = if is_ref { lost(l) } else { prev.pv.get(l).or_else(|| st.pv.get(l)).filter(|v| **v != Pv::default()).cloned() };
+                        parts.push(known.unwrap_or_else(|| Pv::one(unproven())));
                     }
                 }
             }
+            let many = parts.iter().any(|p| matches!(p, Pv::Many { .. }));
+            let new = fresh || how == Derivation::Bind;
             let alts: Pv = match own {
+                Some(o) if many && (!new || !arena_override.is_empty()) => Pv::Many { claims: matches!(o, Own::Dyn(_)) || parts.iter().any(Pv::claims) },
                 // The transfer function knows the arena: it decides, and a pin the inputs all share still counts.
                 Some(o) => {
                     // A call result is built by the callee in that arena: an argument's pin protects the argument's own payload, not it.
-                    let obs = if fresh || how == Derivation::Bind { BTreeSet::new() } else { parts.iter().flat_map(|p| p.iter().map(|a| a.obs.clone())).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
+                    let ways = || parts.iter().filter_map(Pv::ways).flatten();
+                    let obs = if new { BTreeSet::new() } else { ways().map(|a| a.obs.clone()).reduce(|a, b| a.intersection(&b).copied().collect()).unwrap_or_default() };
                     let mut alt = arena_alt(st, Some(o));
                     // An arena operand that names an earlier instance or cannot be proven overrides what `st.f` says.
                     for x in &arena_override {
@@ -4755,26 +4874,28 @@ impl Ctx<'_> {
                     // A copy of a handle keeps the root state the handle already had: a handle to an earlier instance of the
                     // arena stays `Old`, whatever the current instance is rooted by.
                     if let (Own::Dyn(n), Some(m)) = (o, alt.pairs.as_mut()) {
-                        let carried = parts.iter().flatten().filter_map(|a| a.pairs.as_ref()?.get(&n)).fold(None, |acc: Option<Root>, r| Some(merge_root(acc.as_ref(), r)));
+                        // The ways `Many` gave up may have named an earlier instance of it.
+                        let lost = parts.iter().any(|p| matches!(p, Pv::Many { claims: true })).then_some(Root::Old(None));
+                        let carried = ways().filter_map(|a| a.pairs.as_ref()?.get(&n)).fold(lost, |acc: Option<Root>, r| Some(merge_root(acc.as_ref(), r)));
                         if let Some(r) = carried {
                             m.insert(n, r);
                         }
                     }
                     let mut out = BTreeSet::from([Alt { obs, ..alt }]);
                     // Unknown provenance is not made known by an unrelated arena fact: an alias of an unproven input stays so.
-                    if !fresh && how != Derivation::Bind && parts.iter().flatten().any(|a| a.pairs.is_none() && a.obs.is_empty()) {
+                    if !new && ways().any(|a| a.pairs.is_none() && a.obs.is_empty()) {
                         out.insert(unproven());
                     }
                     // A result derived from a marked value is marked (#470); the known arena decides where it lives, never that it is proven.
-                    if !fresh && parts.iter().flatten().any(|a| a.poison) {
+                    if !fresh && parts.iter().any(Pv::poisoned) {
                         out = out.into_iter().map(|a| Alt { poison: true, ..a }).collect();
                     }
-                    out
+                    Pv::Ways(out)
                 }
-                None if parts.is_empty() => BTreeSet::from([Alt { pairs: Some(BTreeMap::new()), obs: BTreeSet::new(), poison: false }]),
-                None => parts.into_iter().reduce(|a, b| cap(a.iter().flat_map(|x| b.iter().map(|y| both(x, y))).collect())).unwrap_or_default(),
+                None if parts.is_empty() => Pv::of_pairs(Some(BTreeMap::new())),
+                None => parts.into_iter().reduce(|a, b| a.product(&b)).unwrap_or_default(),
             };
-            st.pv.insert(*d, cap(alts));
+            st.pv.insert(*d, alts);
         }
     }
 
@@ -4791,18 +4912,23 @@ impl Ctx<'_> {
                 Ident::Old(n) => rep(None, format!("SP: the call is handed an earlier instance of dynamic arena _{} that has no protected strong root", n.0)),
                 // The callee polls while it allocates there: an arena this body cannot identify has no proof of protection.
                 // No unique identity is not unknown protection: every arena the operand may name must be rooted (pv alternatives).
-                Ident::Unknown if !self.arena_alts(st, a).is_some_and(|alts| alts.iter().all(|x| x.pairs.iter().flatten().all(|(_, r)| self.root_ok(st, r)))) => rep(None, "SP: the call is handed an arena whose identity is not provable and not every arena it may name is protected".to_string()),
+                Ident::Unknown if !matches!(self.arena_alts(st, a), Some(Pv::Ways(alts)) if alts.iter().all(|x| x.pairs.iter().flatten().all(|(_, r)| self.root_ok(st, r)))) => rep(None, "SP: the call is handed an arena whose identity is not provable and not every arena it may name is protected".to_string()),
                 _ => {}
             }
         }
     }
 
     /// The alternatives for the arena a `Home`/`ObjectArena` operand may name, from the pointer facts of the object: `None`
-    /// unless every way the object got its value names its arenas (a path with unknown provenance has no proof).
+    /// unless every way the object got its value names its arenas (a path with unknown provenance has no proof). `Many` stays `Many`:
+    /// it names none, and its claims go to what is made there.
     fn arena_alts(&self, st: &S, a: &ArenaTarget) -> Option<Pv> {
         let (ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l)) = a else { return None };
-        let alts = st.pv.get(l).filter(|v| !v.is_empty())?;
-        alts.iter().all(|x| x.pairs.is_some()).then(|| alts.iter().map(|x| Alt { pairs: x.pairs.clone(), obs: BTreeSet::new(), poison: x.poison }).collect())
+        let pv = st.pv.get(l)?;
+        if matches!(pv, Pv::Many { .. }) {
+            return Some(pv.clone());
+        }
+        let alts = pv.ways()?;
+        alts.iter().all(|x| x.pairs.is_some()).then(|| Pv::Ways(alts.iter().map(|x| Alt { pairs: x.pairs.clone(), obs: BTreeSet::new(), poison: x.poison }).collect()))
     }
 
     fn root_ok(&self, _st: &S, r: &Root) -> bool {
@@ -5626,7 +5752,7 @@ impl Ctx<'_> {
         if let StmtKind::ArenaCreateDynamic { dst, .. } = &s.kind {
             // A new instance of the arena: pointers into the previous instance are not protected by its roots.
             for alts in st.pv.values_mut() {
-                *alts = std::mem::take(alts).into_iter().map(|mut a| { if let Some(r) = a.pairs.as_mut().and_then(|m| m.get_mut(dst)) { *r = Root::Old(match &*r { Root::By(l) => Some(l.clone()), Root::Old(l) => l.clone(), Root::Unrooted => None }); } a }).collect();
+                alts.map_ways(|mut a| { if let Some(r) = a.pairs.as_mut().and_then(|m| m.get_mut(dst)) { *r = Root::Old(match &*r { Root::By(l) => Some(l.clone()), Root::Old(l) => l.clone(), Root::Unrooted => None }); } a });
             }
             // Roots the earlier instance owned belong to that instance: the new one owns none, so a chain through it must not
             // be rebuilt out of them.
@@ -5653,20 +5779,17 @@ impl Ctx<'_> {
         if rooted_add.is_some() {
             // A new root can complete the chain of any arena below it (`A` rooted after `B` was rooted by `A`): refresh every
             // pair still unproven from the current chain, whatever arena the registration named.
-            let unproven_arenas: BTreeSet<Local> = st.pv.values().flatten().flat_map(|a| a.pairs.iter().flat_map(|m| m.iter())).filter(|(_, r)| matches!(r, Root::Unrooted)).map(|(n, _)| *n).collect();
+            let unproven_arenas: BTreeSet<Local> = st.pv.values().filter_map(Pv::ways).flatten().flat_map(|a| a.pairs.iter().flat_map(|m| m.iter())).filter(|(_, r)| matches!(r, Root::Unrooted)).map(|(n, _)| *n).collect();
             let fresh: BTreeMap<Local, BTreeSet<Own>> = unproven_arenas.into_iter().filter_map(|n| match Self::root_state(st, n) { Root::By(l) => Some((n, l)), _ => None }).collect();
             for pv in st.pv.values_mut() {
-                *pv = std::mem::take(pv)
-                    .into_iter()
-                    .map(|mut alt| {
-                        for (n, root) in alt.pairs.iter_mut().flat_map(|m| m.iter_mut()) {
-                            if let (Root::Unrooted, Some(leaves)) = (&*root, fresh.get(n)) {
-                                *root = Root::By(leaves.clone());
-                            }
+                pv.map_ways(|mut alt| {
+                    for (n, root) in alt.pairs.iter_mut().flat_map(|m| m.iter_mut()) {
+                        if let (Root::Unrooted, Some(leaves)) = (&*root, fresh.get(n)) {
+                            *root = Root::By(leaves.clone());
                         }
-                        alt
-                    })
-                    .collect();
+                    }
+                    alt
+                });
             }
         }
         // A relocation consumes every storage its source may name and every local that may name any of them
@@ -5740,21 +5863,21 @@ impl Ctx<'_> {
                 // stay poisoned unless the source is bare and proven.
                 let shallow_objs = self.place_ty(src).and_then(|t| self.tcx.vec_elem(t)).is_some_and(|e| self.tcx.holds_object(e));
                 let poisoned = if src.is_bare() {
-                    prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(|v| v.iter().any(|a| a.poison))
+                    prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(Pv::poisoned)
                 } else {
                     match Self::class_field(src) {
                         Some((b, fk)) => {
-                            let holder_poison = prev.pv.get(&b).or_else(|| st.pv.get(&b)).is_some_and(|v| v.iter().any(|a| a.poison));
+                            let holder_poison = prev.pv.get(&b).or_else(|| st.pv.get(&b)).is_some_and(Pv::poisoned);
                             let field_poison = self.field_may_be_poisoned(st, b, &self.holder_class(src), fk);
                             let field_unproven = shallow_objs && Self::site_of(st, b).is_none_or(|site| !st.fo.contains_key(&(site, fk)) || st.fo_old.contains(&(site, fk)));
                             holder_poison || field_poison || field_unproven
                         }
-                        None => shallow_objs || prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(|v| v.iter().any(|a| a.poison)),
+                        None => shallow_objs || prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_some_and(Pv::poisoned),
                     }
                 };
                 let src_unproven = shallow_objs
                     && (if src.is_bare() {
-                        prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).is_none_or(|v| v.is_empty() || v.iter().any(|a| a.pairs.is_none()))
+                        prev.pv.get(&src.local).or_else(|| st.pv.get(&src.local)).and_then(Pv::ways).is_none_or(|v| v.iter().any(|a| a.pairs.is_none()))
                     } else {
                         true
                     });
@@ -5789,7 +5912,7 @@ impl Ctx<'_> {
         if vec_copy_src_poison == Some(true) {
             for d in &defs {
                 if let Some(pv) = st.pv.get_mut(d) {
-                    *pv = std::mem::take(pv).into_iter().map(|a| Alt { poison: true, ..a }).collect();
+                    pv.mark();
                 }
             }
         }
@@ -5800,6 +5923,7 @@ impl Ctx<'_> {
         // 3. `CallClosure` (`fo_poison_closure`) without independent containment proof -> `poisoned()`.
         // 4. Independent whole-program containment proof (`Summaries::field_is_contained`) -> `derive` (`None`).
         // 5. Otherwise -> `unproven()`.
+        // #570: only the current owner of 1. is evidence of its own. Without it what is read through a `Many` holder stays `Many`.
         for (d, holder, field, owner, old, poison) in field_reads {
             let contained = field.as_ref().is_some_and(|f| self.sums.field_is_contained(f));
             let valid_owner = owner.filter(|_| !poison);
@@ -5810,13 +5934,18 @@ impl Ctx<'_> {
             }
             let pv = match valid_owner {
                 Some(o) => Self::field_read_pv(st, &prev, holder, o, old),
-                None if poison || st.fo_poison_all => Some(BTreeSet::from([poisoned()])),
-                None if st.fo_poison_closure && !contained => Some(BTreeSet::from([poisoned()])),
+                None if poison || st.fo_poison_all => Some(Pv::one(poisoned())),
+                None if st.fo_poison_closure && !contained => Some(Pv::one(poisoned())),
                 None if contained => None,
-                None => Some(BTreeSet::from([unproven()])),
+                None => Some(Pv::one(unproven())),
             };
-            if let Some(pv) = pv.filter(|_| st.pv.contains_key(&d)) {
-                st.pv.insert(d, cap(pv));
+            if let Some(mut pv) = pv.filter(|_| st.pv.contains_key(&d)) {
+                if valid_owner.is_none() || old {
+                    if let Some(many @ Pv::Many { .. }) = prev.pv.get(&holder).or_else(|| st.pv.get(&holder)) {
+                        pv = pv.join(many);
+                    }
+                }
+                st.pv.insert(d, pv);
             }
         }
         self.derive_ref_old(st, &defs, &inputs, &prev);
@@ -5834,7 +5963,7 @@ impl Ctx<'_> {
                     Ident::Cur(_) => {}
                 }
                 let pairs = self.target_pairs(st, Some(dst.local), st.refs.get(&dst.local));
-                self.set_ref_pv(st, dst.local, pairs);
+                self.set_ref_pv(st, dst.local, Pv::of_pairs(pairs));
             }
         }
         // A reference copied, moved or stored keeps the target of its source; a constant `None` points nowhere.
@@ -5849,17 +5978,20 @@ impl Ctx<'_> {
         };
         if let Some((d, op)) = moved {
             // Read the source before the destination was cleared (`x = clone x`).
-            let pairs = match op.place().filter(|p| p.local == d && p.is_bare()) {
-                Some(_) => prev.pv.get(&d).and_then(|a| a.iter().next().and_then(|x| x.pairs.clone())).filter(|_| prev.pv.get(&d).is_some_and(|a| a.len() == 1)),
+            let pv = match op.place().filter(|p| p.local == d && p.is_bare()) {
+                Some(_) => match prev.pv.get(&d) {
+                    Some(many @ Pv::Many { .. }) => many.clone(),
+                    pv => Pv::of_pairs(pv.and_then(Pv::ways).filter(|a| a.len() == 1).and_then(|a| a.first()?.pairs.clone())),
+                },
                 None => self.ref_val_pairs(st, &op),
             };
-            self.set_ref_pv(st, d, pairs);
+            self.set_ref_pv(st, d, pv);
         }
         if let StmtKind::Observe { obs, object, value, .. } = &s.kind {
             // A new observation into this slot revokes the pin of every payload an earlier one produced (slot reuse, and
             // a loop's previous iteration): evidence names the slot, not the payload, so it must not outlive the pin.
             for alts in st.pv.values_mut() {
-                *alts = std::mem::take(alts).into_iter().map(|mut a| { a.obs.remove(&Pin::Obs(*obs)); a }).collect();
+                alts.map_ways(|mut a| { a.obs.remove(&Pin::Obs(*obs)); a });
             }
             // The pin is one protection path next to where the target lives: the holder's arena for an `ArenaRef`, the
             // targets for an adaptive `Ref` (which may be Weak: the handle is no protection at all).
@@ -5869,11 +6001,13 @@ impl Ctx<'_> {
             // instances), never by where the reference itself is stored: a reference cloned out of a field of a dynamic
             // object into a lexical temporary still points into the dynamic arena. A reference this body cannot name (a
             // projected place, an unknown target) has unproven provenance.
-            let via = match ty {
-                Some(t) if self.tcx.is_managed_ref(t) => self.ref_val_pairs(st, value),
-                _ => None,
+            let (pairs, poison) = match value.place().and_then(|p| st.pv.get(&p.local)) {
+                // The pin is new and holds; where the target lives was given up, and its claims stay on the payload (#570).
+                Some(Pv::Many { claims }) => (None, *claims),
+                _ if ty.is_some_and(|t| self.tcx.is_managed_ref(t)) => (self.ref_val_pairs(st, value).ways().and_then(|v| v.first()?.pairs.clone()), false),
+                _ => (None, false),
             };
-            st.pv.insert(*object, BTreeSet::from([Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs: via, poison: false }]));
+            st.pv.insert(*object, Pv::one(Alt { obs: BTreeSet::from([Pin::Obs(*obs)]), pairs, poison }));
         }
         // #440 case 4: a projected write (through any alias of a holder) of a value that may hold a buffer, or `CopyInto`/
         // `Promote`, may change what a field place names, so no revival survives it; a scalar field write cannot. A consumed
@@ -6282,7 +6416,7 @@ mod tests {
             assert_eq!((run_stmt(cx, &mut after, &observe), b > 0), (vec![], true));
             assert_eq!(after.obs[&obs].target, BTreeSet::from([Own::NotScoped]));
             assert!(!after.f.contains_key(&object), "owner");
-            assert!(after.pv[&object].iter().all(|a| a.pairs.is_none()), "protection");
+            assert!(after.pv[&object].ways().unwrap().iter().all(|a| a.pairs.is_none()), "protection");
         });
     }
 
@@ -6291,8 +6425,8 @@ mod tests {
         with_refs(|cx, r, _| {
             // The object, which `f` puts into a free arena of this body, and provenance that agrees with that or names the scoped one.
             let (object, free) = (Local(3), Own::Dyn(Local(8)));
-            let known = BTreeMap::from([(object, BTreeSet::from([alt(&[(8, Root::Unrooted)], &[])]))]);
-            let other = BTreeMap::from([(object, BTreeSet::from([alt(&[(9, Root::Unrooted)], &[])]))]);
+            let known = BTreeMap::from([(object, Pv::from([alt(&[(8, Root::Unrooted)], &[])]))]);
+            let other = BTreeMap::from([(object, Pv::from([alt(&[(9, Root::Unrooted)], &[])]))]);
             for (pv, placed, open) in [(known.clone(), true, false), (known, false, true), (other, true, true)] {
                 for adaptive in [true, false] {
                     *cx.fx.cur.borrow_mut() = BufEffects::default();
@@ -6436,10 +6570,10 @@ fun main(): i32 {\n    val n = Node(7)\n    val a: ArenaRef<Node> = n\n    val s
         st.fv.insert(l, Own::Dyn(n));
         assert_eq!(Ctx::field_owner_fact(&st, l), Some(Own::Dyn(n)));
         // The pointer may also point into another dynamic arena: the owner is unknown.
-        st.pv.insert(l, BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(Local(9), Root::Old(None))])), obs: BTreeSet::new(), poison: false }]));
+        st.pv.insert(l, Pv::from([Alt { pairs: Some(BTreeMap::from([(Local(9), Root::Old(None))])), obs: BTreeSet::new(), poison: false }]));
         assert_eq!(Ctx::field_owner_fact(&st, l), None);
         // Unproven provenance proves no owner either.
-        st.pv.insert(l, BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new(), poison: false }]));
+        st.pv.insert(l, Pv::from([Alt { pairs: None, obs: BTreeSet::new(), poison: false }]));
         assert_eq!(Ctx::field_owner_fact(&st, l), None);
         // `fv` is not `f`: nothing that reads the allocation owner sees it.
         assert_eq!(Ctx::owner_fact(&st, l), None);
@@ -6554,7 +6688,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             let mut st = s();
             st.pts.insert(parent_l, BTreeSet::from([7]));
             st.f.insert(child_l, Own::Dyn(n));
-            st.pv.insert(child_l, BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(n, root)])), obs: BTreeSet::new(), poison: false }]));
+            st.pv.insert(child_l, Pv::from([Alt { pairs: Some(BTreeMap::from([(n, root)])), obs: BTreeSet::new(), poison: false }]));
             st
         };
         // The handle names the earlier instance of `_2`: the owner is kept for its scope but marked as no proof about the
@@ -6608,7 +6742,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
 
     /// A `Parent { child: Child }` body, its `Parent` handle (`holder`) and `Child` handle (`x`), and the statements `holder.f = x`
     /// and `x = holder.f`. The holder's allocation site is 7.
-    fn with_field_fixture<R>(f: impl FnOnce(&Ctx, Local, Local, &Statement, &Statement) -> R) -> R {
+    pub(super) fn with_field_fixture<R>(f: impl FnOnce(&Ctx, Local, Local, &Statement, &Statement) -> R) -> R {
         with_field_fixture_in(BTreeMap::new(), f)
     }
 
@@ -6632,13 +6766,13 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         f(&cx, holder, x, &load, &store)
     }
 
-    fn alt(pairs: &[(u32, Root)], obs: &[u32]) -> Alt {
+    pub(super) fn alt(pairs: &[(u32, Root)], obs: &[u32]) -> Alt {
         Alt { pairs: Some(pairs.iter().map(|(n, r)| (Local(*n), r.clone())).collect()), obs: obs.iter().map(|o| Pin::Obs(Local(*o))).collect(), poison: false }
     }
 
     /// The state `x = holder.f` runs in: the holder is the newest object of site 7 with the given provenance, `fo` says the
     /// field holds a value owned by `owner` (`old`: through a handle to an earlier instance), and `rooted` arenas have a strong root.
-    fn read_state(holder: Local, holder_pv: Vec<Alt>, owner: Own, old: bool, rooted: &[u32]) -> S {
+    pub(super) fn read_state(holder: Local, holder_pv: Vec<Alt>, owner: Own, old: bool, rooted: &[u32]) -> S {
         let mut st = s();
         st.pts.insert(holder, BTreeSet::from([7]));
         st.fo.insert((7, 0), owner);
@@ -6654,14 +6788,14 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         st
     }
 
-    fn run_stmt(cx: &Ctx, st: &mut S, stmt: &Statement) -> Vec<String> {
+    pub(super) fn run_stmt(cx: &Ctx, st: &mut S, stmt: &Statement) -> Vec<String> {
         let mut found = Vec::new();
         cx.stmt(st, stmt, 0, 0, &mut |_, m| found.push(m));
         found
     }
 
-    const A: u32 = 20;
-    const B: u32 = 21;
+    pub(super) const A: u32 = 20;
+    pub(super) const B: u32 = 21;
 
     #[test]
     fn a_value_read_from_a_field_lives_in_its_own_arena_not_the_holders() {
@@ -6669,13 +6803,13 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // The holder is in the pinned arena A; the value was stored from arena B, which has its own strong root.
             let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[9])], Own::Dyn(Local(B)), false, &[B]);
             assert_eq!(run_stmt(cx, &mut st, load), Vec::<String>::new());
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(B, Root::By(BTreeSet::from([Own::Root])))], &[])]), "the pin of A protects nothing in B");
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(B, Root::By(BTreeSet::from([Own::Root])))], &[])]), "the pin of A protects nothing in B");
             assert_eq!(Ctx::field_owner_fact(&st, x), Some(Own::Dyn(Local(B))));
             assert!(!st.fv_old.contains(&x));
             // Control, N2: B has no root: the value is not protected, whatever protects A.
             let mut st = read_state(holder, vec![alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])], Own::Dyn(Local(B)), false, &[]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(B, Root::Unrooted)], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(B, Root::Unrooted)], &[])]));
             assert!(!cx.root_ok(&st, &Root::Unrooted));
         });
     }
@@ -6686,19 +6820,19 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // T2: holder and value in the current instance of one arena, no strong root: the pin still protects the payload.
             let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[9])], Own::Dyn(Local(A)), false, &[]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(A, Root::Unrooted)], &[9])]));
             // N4: the holder is an earlier instance of A, the value the current one: the pin protected the earlier instance.
             let mut st = read_state(holder, vec![alt(&[(A, Root::Old(None))], &[9])], Own::Dyn(Local(A)), false, &[]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
             // The holder may be in another arena as well on some path: that alternative gives no pin.
             let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted), (B, Root::Unrooted)], &[9])], Own::Dyn(Local(A)), false, &[]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
             // Alternatives are judged one by one: only the one that names the same instance keeps its pin.
             let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[9]), alt(&[(B, Root::Unrooted)], &[8])], Own::Dyn(Local(A)), false, &[]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9]), alt(&[(A, Root::Unrooted)], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(A, Root::Unrooted)], &[9]), alt(&[(A, Root::Unrooted)], &[])]));
         });
     }
 
@@ -6708,15 +6842,15 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // N3: the holder is the current instance (pinned, rooted), the value an earlier instance of the same site.
             let mut st = read_state(holder, vec![alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])], Own::Dyn(Local(A)), true, &[A]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(A, Root::Old(None))], &[])]));
             assert!(st.fv_old.contains(&x));
             assert_eq!(Ctx::field_owner_fact(&st, x), Some(Own::Dyn(Local(A))), "the scope fact stays for Conf");
             assert!(!cx.names_current_instance(&st, &ArenaTarget::ObjectArena(x), load.region), "no order exemption");
-            assert!(!cx.arena_alts(&st, &ArenaTarget::ObjectArena(x)).unwrap().iter().all(|a| a.pairs.iter().flatten().all(|(_, r)| cx.root_ok(&st, r))), "SP rejects the use");
+            assert!(!cx.arena_alts(&st, &ArenaTarget::ObjectArena(x)).unwrap().ways().unwrap().iter().all(|a| a.pairs.iter().flatten().all(|(_, r)| cx.root_ok(&st, r))), "SP rejects the use");
             // N5: both the holder and the value are earlier instances of A: nothing says it is the same one, no pin travels.
             let mut st = read_state(holder, vec![alt(&[(A, Root::Old(None))], &[9])], Own::Dyn(Local(A)), true, &[A]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(A, Root::Old(None))], &[])]));
         });
     }
 
@@ -6724,18 +6858,18 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     fn a_read_without_a_field_owner_fact_keeps_what_the_holder_says() {
         with_field_fixture(|cx, holder, x, load, _| {
             // #489: no `fo`, no `fo_poison`, and no independent containment proof -> fail-closed (`unproven()`), never inheriting the holder's root/pin.
-            let holder_pv = BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9])]);
+            let holder_pv = Pv::from([alt(&[(A, Root::Unrooted)], &[9])]);
             let mut st = s();
             st.pts.insert(holder, BTreeSet::from([7]));
             st.pv.insert(holder, holder_pv.clone());
             run_stmt(cx, &mut st, load);
-            assert_eq!((st.pv.get(&x), st.fv.get(&x)), (Some(&BTreeSet::from([unproven()])), None));
+            assert_eq!((st.pv.get(&x), st.fv.get(&x)), (Some(&Pv::from([unproven()])), None));
             // An owner that proves nothing gives no new provenance either.
             for o in [Own::Empty, Own::Fresh, Own::RefArg(0), Own::AnyScoped, Own::NotScoped] {
                 assert_eq!(Ctx::field_read_pv(&st, &Snap::default(), holder, o, false), None, "{o:?}");
             }
             // An arena a collection never frees needs no dynamic arena; it is not an unknown owner.
-            assert_eq!(Ctx::field_read_pv(&st, &Snap::default(), holder, Own::Lex(RegionId(0)), false), Some(BTreeSet::from([alt(&[], &[])])));
+            assert_eq!(Ctx::field_read_pv(&st, &Snap::default(), holder, Own::Lex(RegionId(0)), false), Some(Pv::from([alt(&[], &[])])));
         });
     }
 
@@ -6746,16 +6880,16 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[])], Own::Dyn(Local(B)), false, &[]);
             st.rooted.insert(Local(B), Own::Lex(RegionId(0)));
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(B, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(B, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
             cx.close(&mut st, RegionId(0), false, &mut |_, _| {}, 0);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(B, Root::Unrooted)], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(B, Root::Unrooted)], &[])]));
             // N10: B is created again: the value read before is an earlier instance, the new root protects only the new one.
             let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[])], Own::Dyn(Local(B)), false, &[B]);
             run_stmt(cx, &mut st, load);
             let again = Statement { kind: StmtKind::ArenaCreateDynamic { dst: Local(B), parent: ArenaTarget::Root, scoped: false }, ..load.clone() };
             run_stmt(cx, &mut st, &again);
             assert!(st.fo.is_empty(), "the field owner of the old instance is dropped");
-            assert!(st.pv[&x].iter().all(|a| matches!(a.pairs.as_ref().and_then(|m| m.get(&Local(B))), Some(Root::Old(_)))), "{:?}", st.pv[&x]);
+            assert!(st.pv[&x].ways().unwrap().iter().all(|a| matches!(a.pairs.as_ref().and_then(|m| m.get(&Local(B))), Some(Root::Old(_)))), "{:?}", st.pv[&x]);
         });
     }
 
@@ -6764,24 +6898,24 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let (l, merged_pins) = (Local(3), |a: &S, b: &S| join(a, b).pv.get(&Local(3)).cloned());
         // N8: the field value is current on one path and an earlier instance on the other: the join keeps both ways.
         let mut cur = s();
-        cur.pv.insert(l, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9])]));
+        cur.pv.insert(l, Pv::from([alt(&[(A, Root::Unrooted)], &[9])]));
         cur.fv.insert(l, Own::Dyn(Local(A)));
         let mut old = s();
-        old.pv.insert(l, BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
+        old.pv.insert(l, Pv::from([alt(&[(A, Root::Old(None))], &[])]));
         old.fv.insert(l, Own::Dyn(Local(A)));
         old.fv_old.insert(l);
         for (x, y) in [(&cur, &old), (&old, &cur)] {
             let j = join(x, y);
             assert!(j.fv_old.contains(&l), "may-fact: one path may be an earlier instance");
-            assert_eq!(j.pv[&l].len(), 2, "both ways stay, none is strengthened: {:?}", j.pv[&l]);
+            assert_eq!(j.pv[&l].ways().unwrap().len(), 2, "both ways stay, none is strengthened: {:?}", j.pv[&l]);
         }
         // Different owners: no common fact. A pin on one path only protects the pointer on neither alternative's behalf.
         let mut other = cur.clone();
         other.fv.insert(l, Own::Dyn(Local(B)));
         assert!(join(&cur, &other).fv.is_empty());
         let mut unpinned = cur.clone();
-        unpinned.pv.insert(l, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
-        let both_ways = BTreeSet::from([alt(&[(A, Root::Unrooted)], &[9]), alt(&[(A, Root::Unrooted)], &[])]);
+        unpinned.pv.insert(l, Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
+        let both_ways = Pv::from([alt(&[(A, Root::Unrooted)], &[9]), alt(&[(A, Root::Unrooted)], &[])]);
         assert_eq!(merged_pins(&cur, &unpinned), Some(both_ways.clone()), "the unpinned way stays");
         assert_eq!(merged_pins(&unpinned, &cur), Some(both_ways));
     }
@@ -6798,7 +6932,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             if let Some(v) = xpv {
                 st.pv.insert(x, v.into_iter().collect());
             }
-            st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            st.pv.insert(holder, Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
             run_stmt(cx, &mut st, store);
             let stored = st.clone();
             run_stmt(cx, &mut st, load);
@@ -6950,7 +7084,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         let f = with_field_fixture(|cx, holder, x, load, _| {
             let mut st = s();
             st.pts.insert(holder, BTreeSet::from([7]));
-            st.pv.insert(holder, BTreeSet::from([Alt { pairs: None, obs: BTreeSet::new(), poison: false }]));
+            st.pv.insert(holder, Pv::from([Alt { pairs: None, obs: BTreeSet::new(), poison: false }]));
             run_stmt(cx, &mut st, load);
             let mut found = Vec::new();
             cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
@@ -7009,18 +7143,18 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             st.pv.insert(x, ways.iter().cloned().collect());
             st.rooted.insert(Local(A), Own::Root);
             st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([ObsSt::Pinned]) });
-            st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])]));
+            st.pv.insert(holder, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo.is_empty() && st.fo_poison.contains(&(7, 0)), "no fact, one poison: {:?} {:?}", st.fo, st.fo_poison);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([poisoned()]));
+            assert_eq!(st.pv[&x], Pv::from([poisoned()]));
             let mut found = Vec::new();
             cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
             assert!(is_unproven_for(&found, x), "{found:?}");
             assert_eq!(cx.resolve_owner(&ArenaTarget::ObjectArena(x), load.region, &st), None);
             // A later store with a proven owner clears the poison.
             st.f.insert(x, Own::Dyn(Local(A)));
-            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            st.pv.insert(x, Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.is_empty() && st.fo.get(&(7, 0)) == Some(&Own::Dyn(Local(A))));
         });
@@ -7029,10 +7163,10 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     // #470 `fo_poison` is a may-fact: a read must consider every holder it may name, not only an exactly identified one.
 
     /// A state where the holder (pointing at `pts`) has a protected provenance: its arena A is rooted and a pin of A is held.
-    fn protected_holder(holder: Local, pts: &[u32]) -> S {
+    pub(super) fn protected_holder(holder: Local, pts: &[u32]) -> S {
         let mut st = s();
         st.pts.insert(holder, pts.iter().copied().collect());
-        st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])]));
+        st.pv.insert(holder, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[9])]));
         st.rooted.insert(Local(A), Own::Root);
         st.obs.insert(Local(9), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([ObsSt::Pinned]) });
         st
@@ -7043,11 +7177,11 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         match proven {
             None => {
                 st.f.insert(x, Own::Dyn(Local(B)));
-                st.pv.insert(x, BTreeSet::from([alt(&[(B, Root::Old(None))], &[]), alt(&[], &[])]));
+                st.pv.insert(x, Pv::from([alt(&[(B, Root::Old(None))], &[]), alt(&[], &[])]));
             }
             Some(n) => {
                 st.f.insert(x, Own::Dyn(Local(n)));
-                st.pv.insert(x, BTreeSet::from([alt(&[(n, Root::Unrooted)], &[])]));
+                st.pv.insert(x, Pv::from([alt(&[(n, Root::Unrooted)], &[])]));
             }
         }
         run_stmt(cx, st, store);
@@ -7093,16 +7227,16 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // P4 two holders that are not poisoned: #489 fail-closed (no `fo`, no containment proof -> `unproven()`, not `poisoned()`).
             let mut j = join(&other(), &protected_holder(holder, &[9]));
             run_stmt(cx, &mut j, load);
-            assert_eq!(j.pv.get(&x), Some(&BTreeSet::from([unproven()])), "P4: not poisoned, still unproven without a proof");
+            assert_eq!(j.pv.get(&x), Some(&Pv::from([unproven()])), "P4: not poisoned, still unproven without a proof");
             // P9 another field is poisoned, P10 another holder is poisoned: not poisoned (still unproven without a proof).
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((7, 1));
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "P9");
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([unproven()])), "P9");
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((8, 0));
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "P10");
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([unproven()])), "P10");
         });
     }
 
@@ -7125,7 +7259,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             let mut st = protected_holder(holder, &[7]);
             st.fo_poison.insert((Ctx::untracked_key(&Some("Parent".into())), 0));
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "a tracked, unrelated holder is not poisoned (still unproven without a proof)");
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([unproven()])), "a tracked, unrelated holder is not poisoned (still unproven without a proof)");
             // A positive fact for one possible object does not hide the poison of another.
             let mut st = protected_holder(holder, &[7, 8]);
             st.fo.insert((7, 0), Own::Dyn(Local(A)));
@@ -7190,7 +7324,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             let mut st = protected_holder(holder, &[7]);
             store_claim(cx, &mut st, x, store, None);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([poisoned()]));
+            assert_eq!(st.pv[&x], Pv::from([poisoned()]));
             assert!(!st.f.contains_key(&x));
             st.pts.insert(holder, BTreeSet::from([8]));
             run_stmt(cx, &mut st, store);
@@ -7198,7 +7332,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             assert!(unproven_read(cx, &mut st, x, load), "the second read");
             // The claim may be in `pv` alone (a join dropped `f`): a way naming B beside a way naming nothing.
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(x, BTreeSet::from([alt(&[(B, Root::Unrooted)], &[]), alt(&[], &[])]));
+            st.pv.insert(x, Pv::from([alt(&[(B, Root::Unrooted)], &[]), alt(&[], &[])]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.contains(&(7, 0)) && st.fo.is_empty(), "claim by pv: {:?}", st.fo_poison);
             // A write through a holder that may be site 7 or 8 drops the proven fact of site 7 and poisons it, so the exact holder of site 7
@@ -7212,7 +7346,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             assert!(unproven_read(cx, &mut st, x, load), "exact holder of site 7");
             // A value with no provenance claim at all (static storage, or none known) poisons nothing.
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(x, BTreeSet::from([alt(&[], &[])]));
+            st.pv.insert(x, Pv::from([alt(&[], &[])]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.is_empty());
         });
@@ -7244,34 +7378,33 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             st.fo_poison.insert((5, 0));
             st.pts.remove(&holder);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "another class is not poisoned");
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([unproven()])), "another class is not poisoned");
             // A holder that names tracked sites only keeps the precise answer (not poisoned, unproven without a proof).
             let mut st = protected_holder(holder, &[8]);
             st.fo_poison.insert((7, 0));
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])), "a tracked holder of another site is not poisoned");
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([unproven()])), "a tracked holder of another site is not poisoned");
         });
     }
 
     #[test]
     fn the_poison_marker_survives_the_cap_and_the_combination_of_ways() {
         let ordinary = |n: u32| alt(&[(n, Root::Unrooted)], &[]);
-        let nine: Pv = std::iter::once(poisoned()).chain((0..8).map(|n| ordinary(100 + n))).collect();
-        assert_eq!(nine.len(), 9);
-        assert_eq!(cap(nine), BTreeSet::from([poisoned()]), "nine ways, one marked");
-        let eight: Pv = std::iter::once(poisoned()).chain((0..7).map(|n| ordinary(100 + n))).collect();
-        assert_eq!(cap(eight.clone()), eight, "eight ways are kept as they are");
-        let plain: Pv = (0..9).map(|n| alt(&[], &[9 + n])).collect();
-        assert_eq!(cap(plain), BTreeSet::from([unproven()]), "nine ways that name no dynamic arena stay plainly unproven");
-        let marked_only: Pv = std::iter::once(poisoned()).chain((0..8).map(|n| alt(&[], &[9 + n]))).collect();
-        assert_eq!(cap(marked_only), BTreeSet::from([poisoned()]), "nine ways, only the mark makes it a claim");
-        let naming: Pv = (0..9).map(|n| ordinary(100 + n)).collect();
-        assert_eq!(cap(naming), BTreeSet::from([poisoned()]), "nine ways that name arenas keep that claim");
+        let nine = std::iter::once(poisoned()).chain((0..8).map(|n| ordinary(100 + n))).collect();
+        assert_eq!(cap(nine), Pv::Many { claims: true }, "nine ways, one marked");
+        let eight: BTreeSet<Alt> = std::iter::once(poisoned()).chain((0..7).map(|n| ordinary(100 + n))).collect();
+        assert_eq!(cap(eight.clone()), Pv::Ways(eight), "eight ways are kept as they are");
+        let plain = (0..9).map(|n| alt(&[], &[9 + n])).collect();
+        assert_eq!(cap(plain), Pv::Many { claims: false }, "nine ways that name no dynamic arena claim nothing");
+        let marked_only = std::iter::once(poisoned()).chain((0..8).map(|n| alt(&[], &[9 + n]))).collect();
+        assert_eq!(cap(marked_only), Pv::Many { claims: true }, "nine ways, only the mark makes it a claim");
+        let naming = (0..9).map(|n| ordinary(100 + n)).collect();
+        assert_eq!(cap(naming), Pv::Many { claims: true }, "nine ways that name arenas keep that claim");
         assert!(both(&poisoned(), &ordinary(1)).poison);
         // And the re-store still marks the destination after the cap: a value of nine ways, one of them marked.
         with_field_fixture(|cx, holder, x, _, store| {
             let mut st = protected_holder(holder, &[7]);
-            let mut ways: Pv = (0..8).map(|n| ordinary(100 + n)).collect();
+            let mut ways: BTreeSet<Alt> = (0..8).map(|n| ordinary(100 + n)).collect();
             ways.insert(poisoned());
             st.pv.insert(x, cap(ways));
             run_stmt(cx, &mut st, store);
@@ -7284,13 +7417,13 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         with_field_fixture(|cx, holder, x, load, store| {
             // Review of #487: `x` names the earlier instance of A and the holder is in A: the keys match, the instances do not.
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
+            st.pv.insert(x, Pv::from([alt(&[(A, Root::Old(None))], &[])]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.contains(&(7, 0)), "{:?}", st.fo_poison);
             assert!(unproven_read(cx, &mut st, x, load));
             // The ordinary case: the same current instance, no claim.
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            st.pv.insert(x, Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.is_empty());
         });
@@ -7318,7 +7451,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             let mut st = read_state(holder, vec![alt(&[(A, Root::Unrooted)], &[9])], Own::Dyn(Local(A)), false, &[]);
             st.obs.get_mut(&Local(9)).unwrap().target = BTreeSet::from([Own::Dyn(Local(30))]);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv[&x], BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            assert_eq!(st.pv[&x], Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
             // A value stored from a holder with a poisoned field: `h.f = a.f` (a projected source) marks the destination field.
             let direct = Statement { kind: StmtKind::Assign(Place { local: holder, proj: vec![Proj::Deref, Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place { local: x, proj: vec![Proj::Deref, Proj::Field(0)] }))), ..store.clone() };
             let mut st = protected_holder(holder, &[8]);
@@ -7337,8 +7470,8 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     fn a_value_of_the_current_instance_stored_into_an_earlier_instance_holder_is_a_claim() {
         with_field_fixture(|cx, holder, x, _, store| {
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::Old(None))], &[])]));
-            st.pv.insert(x, BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+            st.pv.insert(holder, Pv::from([alt(&[(A, Root::Old(None))], &[])]));
+            st.pv.insert(x, Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.contains(&(7, 0)), "{:?}", st.fo_poison);
         });
@@ -7348,7 +7481,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
     fn the_message_of_a_marked_value_names_no_observation() {
         with_field_fixture(|cx, holder, x, _, _| {
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(x, BTreeSet::from([poisoned()]));
+            st.pv.insert(x, Pv::from([poisoned()]));
             let mut found = Vec::new();
             cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| found.push(m), None);
             assert!(found.iter().any(|m| m.contains(&format!("_{} has no proven protection path", x.0))) && found.iter().all(|m| !m.contains("4294967295")), "{found:?}");
@@ -7361,12 +7494,12 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // Review of #487: `y = f(x)` with a known result arena: the marker is no pin, so the pin intersection must not drop it.
             let mut st = s();
             st.f.insert(holder, Own::Dyn(Local(B)));
-            st.pv.insert(x, BTreeSet::from([poisoned()]));
+            st.pv.insert(x, Pv::from([poisoned()]));
             let prev = Ctx::snap(&st, &[holder]);
-            let hidden = Input::Alts(BTreeSet::from([alt(&[(B, Root::Unrooted)], &[])]));
+            let hidden = Input::Alts(Pv::from([alt(&[(B, Root::Unrooted)], &[])]));
             cx.derive(&mut st, &[holder], &[Input::Local(x), hidden], Derivation::Alias, &prev);
-            assert!(st.pv[&holder].iter().all(|a| a.poison), "{:?}", st.pv[&holder]);
-            assert!(st.pv[&holder].iter().any(|a| a.pairs.is_none()), "the unproven way is not replaced by the known arena: {:?}", st.pv[&holder]);
+            assert!(st.pv[&holder].ways().unwrap().iter().all(|a| a.poison), "{:?}", st.pv[&holder]);
+            assert!(st.pv[&holder].ways().unwrap().iter().any(|a| a.pairs.is_none()), "the unproven way is not replaced by the known arena: {:?}", st.pv[&holder]);
             assert!(Ctx::claims_unproven(&st, holder, Local(99)));
         });
     }
@@ -7410,11 +7543,11 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             };
             // A marked way proves nothing: SP rejects it on its own.
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(x, BTreeSet::from([poisoned()]));
+            st.pv.insert(x, Pv::from([poisoned()]));
             assert!(is_unproven_for(&check(&st), x));
             // A marked way that is also held by a real pin keeps the protection that pin gives, and the mark still says "claim".
             let marked_pinned = Alt { pairs: None, obs: BTreeSet::from([Pin::Obs(Local(9))]), poison: true };
-            st.pv.insert(x, BTreeSet::from([marked_pinned]));
+            st.pv.insert(x, Pv::from([marked_pinned]));
             assert_eq!(check(&st), Vec::<String>::new());
             assert!(Ctx::claims_unproven(&st, x, holder));
             // Releasing the pin takes that protection away; the mark does not replace it.
@@ -7422,7 +7555,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             assert!(!check(&st).is_empty());
             // The mark of a value does not turn into a field fact: a store of it never gives `fo`, and Conf has no owner for it.
             let mut st = protected_holder(holder, &[7]);
-            st.pv.insert(x, BTreeSet::from([poisoned()]));
+            st.pv.insert(x, Pv::from([poisoned()]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo.is_empty() && st.fo_poison.contains(&(7, 0)));
         });
@@ -7433,13 +7566,13 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         // Monotonicity: a join keeps every mark of either side, every poisoned way, and the may-instances.
         let mut a = s();
         a.fo_poison.insert((7, 0));
-        a.pv.insert(Local(1), BTreeSet::from([poisoned()]));
+        a.pv.insert(Local(1), Pv::from([poisoned()]));
         let mut b = s();
         b.fo_poison.insert((8, 1));
-        b.pv.insert(Local(1), BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])]));
+        b.pv.insert(Local(1), Pv::from([alt(&[(A, Root::Unrooted)], &[])]));
         for j in [join(&a, &b), join(&b, &a)] {
             assert!(j.fo_poison.is_superset(&a.fo_poison) && j.fo_poison.is_superset(&b.fo_poison));
-            assert!(j.pv[&Local(1)].iter().any(|w| w.poison) && j.pv[&Local(1)].len() == 2);
+            assert!(j.pv[&Local(1)].ways().unwrap().iter().any(|w| w.poison) && j.pv[&Local(1)].ways().unwrap().len() == 2);
         }
         // The join is idempotent and stable (a fixed point of itself).
         assert_eq!(join(&a, &a).fo_poison, a.fo_poison);
@@ -7454,7 +7587,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             // a proven owner (and must not clear a mark): no `fo`, the field is marked, the read-back is unproven and has no owner.
             let mut st = protected_holder(holder, &[7]);
             st.f.insert(x, Own::Dyn(Local(B)));
-            st.pv.insert(x, BTreeSet::from([Alt { pairs: Some(BTreeMap::from([(Local(B), Root::Unrooted)])), obs: BTreeSet::new(), poison: true }]));
+            st.pv.insert(x, Pv::from([Alt { pairs: Some(BTreeMap::from([(Local(B), Root::Unrooted)])), obs: BTreeSet::new(), poison: true }]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo.is_empty() && st.fo_poison.contains(&(7, 0)), "{:?} {:?}", st.fo, st.fo_poison);
             assert!(unproven_read(cx, &mut st, x, load));
@@ -7485,7 +7618,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         with_field_fixture(|cx, holder, x, load, store| {
             // Nine ways, none marked, each naming an arena, no `st.f`: the stored value still claims.
             let mut st = protected_holder(holder, &[7]);
-            let nine: Pv = (0..9).map(|n| alt(&[(100 + n, Root::Unrooted)], &[])).collect();
+            let nine = (0..9).map(|n| alt(&[(100 + n, Root::Unrooted)], &[])).collect();
             st.pv.insert(x, cap(nine));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.contains(&(7, 0)), "{:?}", st.fo_poison);
@@ -7495,7 +7628,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
 
     // --- #489 sound contained-read rule regression tests ---
 
-    fn check_src_bodies(src: &str) -> (crate::ty::TyCtx, Vec<Body>, Summaries) {
+    pub(super) fn check_src_bodies(src: &str) -> (crate::ty::TyCtx, Vec<Body>, Summaries) {
         let mut checked = crate::frontend::check(src);
         let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
         let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
@@ -7532,14 +7665,14 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         cx.block_body(0, &mut st, &mut |_, _| {});
         assert!(st.fo.is_empty() && st.fo_poison_all, "unknown call clears fo and sets fo_poison_all");
         run_stmt(&cx, &mut st, &load);
-        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        assert_eq!(st.pv.get(&x), Some(&Pv::from([poisoned()])));
         assert!(unproven_read(&cx, &mut st, x, &load), "field with prior fo after unknown call must be rejected");
         // Field that never had a prior `fo` entry also fails closed after unknown call.
         let mut st2 = protected_holder(holder, &[7]);
         cx.block_body(0, &mut st2, &mut |_, _| {});
         assert!(st2.fo_poison_all);
         run_stmt(&cx, &mut st2, &load);
-        assert_eq!(st2.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        assert_eq!(st2.pv.get(&x), Some(&Pv::from([poisoned()])));
         assert!(unproven_read(&cx, &mut st2, x, &load), "field without prior fo after unknown call must be rejected");
     }
 
@@ -7556,30 +7689,30 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.contains(&(7, 0)) && st.fo.is_empty());
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([poisoned()])));
             assert!(unproven_read(cx, &mut st, x, load));
 
             // Case 2: `pairs: None` without `Own::Dyn` in `st.f`.
             let mut st = protected_holder(holder, &[7]);
             st.f.remove(&x);
-            st.pv.insert(x, BTreeSet::from([unproven()]));
+            st.pv.insert(x, Pv::from([unproven()]));
             assert!(Ctx::claims_unproven(&st, x, holder));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.contains(&(7, 0)) && st.fo.is_empty());
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([poisoned()])));
 
             // Case 3: propagation through a second field (`x = h1.f; h2.g = x; y = h2.g`) never resurrects protection.
             let mut st = protected_holder(holder, &[7]);
             st.f.remove(&x);
             st.pv.remove(&x);
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([unproven()])));
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([unproven()])));
             st.pts.insert(holder, BTreeSet::from([8]));
             run_stmt(cx, &mut st, store);
             assert!(st.fo_poison.contains(&(8, 0)));
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([poisoned()])));
             assert!(unproven_read(cx, &mut st, x, load));
         });
     }
@@ -7657,7 +7790,7 @@ fun main(): i32 {
             cx.invalidate_field_id(&mut st, &FieldId { class: "Parent".into(), index: 0 });
             assert!(!st.fo.contains_key(&(7, 0)) && st.fo_poison.contains(&(7, 0)));
             run_stmt(cx, &mut st, load);
-            assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+            assert_eq!(st.pv.get(&x), Some(&Pv::from([poisoned()])));
         });
     }
 
@@ -7692,41 +7825,41 @@ fun main(): i32 {
         st.fo.insert((7, 0), Own::Dyn(Local(A)));
         st.fo_poison.insert((7, 0));
         run_stmt(&cx, &mut st, load);
-        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        assert_eq!(st.pv.get(&x), Some(&Pv::from([poisoned()])));
         // With `fo_poison_all`, unknown call WINS over `contained_fields`.
         let mut st = protected_holder(holder, &[7]);
         st.fo_poison_all = true;
         run_stmt(&cx, &mut st, load);
-        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([poisoned()])));
+        assert_eq!(st.pv.get(&x), Some(&Pv::from([poisoned()])));
     }
 
     #[test]
     fn claims_unproven_classifies_empty_none_poison_mixed_and_dyn() {
         let mut st = s();
         let (v, h) = (Local(1), Local(2));
-        st.pv.insert(h, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[])]));
+        st.pv.insert(h, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[])]));
         // Missing pv
         assert!(Ctx::claims_unproven(&st, v, h));
         // Empty Pv
-        st.pv.insert(v, BTreeSet::new());
+        st.pv.insert(v, Pv::default());
         assert!(Ctx::claims_unproven(&st, v, h));
         // `pairs: None` without Own::Dyn
-        st.pv.insert(v, BTreeSet::from([unproven()]));
+        st.pv.insert(v, Pv::from([unproven()]));
         assert!(Ctx::claims_unproven(&st, v, h));
         // `poison: true`
-        st.pv.insert(v, BTreeSet::from([poisoned()]));
+        st.pv.insert(v, Pv::from([poisoned()]));
         assert!(Ctx::claims_unproven(&st, v, h));
         // Mixed alternatives: safe + unproven -> unproven
-        st.pv.insert(v, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[]), unproven()]));
+        st.pv.insert(v, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[]), unproven()]));
         assert!(Ctx::claims_unproven(&st, v, h));
         // Dynamic value with valid matching owner (accepted by `owner_fact` + `owner_instance`!)
         st.f.insert(v, Own::Dyn(Local(A)));
-        st.pv.insert(v, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[])]));
+        st.pv.insert(v, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Root])))], &[])]));
         assert_eq!(Ctx::owner_fact(&st, v), Some(Own::Dyn(Local(A))));
         assert_eq!(Ctx::owner_instance(&st, v, Own::Dyn(Local(A))), Some(false));
         // Static/lexical provenance with no Own::Dyn -> not a claim
         st.f.remove(&v);
-        st.pv.insert(v, BTreeSet::from([alt(&[], &[])]));
+        st.pv.insert(v, Pv::from([alt(&[], &[])]));
         assert!(!Ctx::claims_unproven(&st, v, h));
     }
 
@@ -7908,18 +8041,18 @@ fun main(): i32 {
         let mut st = protected_holder(holder, &[7]);
         st.fo_poison.insert((7, 0));
         run_stmt(&cx, &mut st, &proj_copy);
-        assert!(st.pv[&dst].iter().any(|a| a.poison), "poisoned projected Vec copy must stay poisoned: {:?}", st.pv[&dst]);
+        assert!(st.pv[&dst].ways().unwrap().iter().any(|a| a.poison), "poisoned projected Vec copy must stay poisoned: {:?}", st.pv[&dst]);
         assert!(Ctx::claims_unproven(&st, dst, holder));
         // Case 2: unpoisoned handle-free `Vec<i32>` field with NO `fo` -> fresh header/buffer in `arena` stays clean (PRRT_kwDOUjWs-c7GifrS).
         let mut st2 = protected_holder(holder, &[7]);
         run_stmt(&cx, &mut st2, &proj_copy);
-        assert!(st2.pv[&dst].iter().all(|a| !a.poison), "unpoisoned projected Vec<i32> copy stays clean: {:?}", st2.pv[&dst]);
+        assert!(st2.pv[&dst].ways().unwrap().iter().all(|a| !a.poison), "unpoisoned projected Vec<i32> copy stays clean: {:?}", st2.pv[&dst]);
         assert_eq!(st2.f.get(&dst), Some(&Own::Lex(RegionId(0))));
         // Case 3: exact non-poisoned field with valid `fo` -> clean header provenance in `arena`.
         let mut st3 = protected_holder(holder, &[7]);
         st3.fo.insert((7, 0), Own::Lex(RegionId(0)));
         run_stmt(&cx, &mut st3, &proj_copy);
-        assert!(st3.pv[&dst].iter().all(|a| !a.poison), "proven projected Vec copy stays clean: {:?}", st3.pv[&dst]);
+        assert!(st3.pv[&dst].ways().unwrap().iter().all(|a| !a.poison), "proven projected Vec copy stays clean: {:?}", st3.pv[&dst]);
         assert_eq!(st3.f.get(&dst), Some(&Own::Lex(RegionId(0))));
     }
 
@@ -8106,13 +8239,13 @@ fun main(): i32 {
         st.pts.insert(holder, BTreeSet::from([7]));
         st.f.insert(holder, Own::Dyn(Local(A)));
         st.rooted.insert(Local(A), Own::Lex(RegionId(1)));
-        st.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(1))])))], &[])]));
+        st.pv.insert(holder, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(1))])))], &[])]));
         st.fo.insert((7, 0), Own::Dyn(Local(A)));
         run_stmt(&cx, &mut st, &reset_r1);
         assert!(st.fo.is_empty() && st.fo_old.is_empty());
-        assert_eq!(st.pv.get(&holder), Some(&BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])])));
+        assert_eq!(st.pv.get(&holder), Some(&Pv::from([alt(&[(A, Root::Unrooted)], &[])])));
         run_stmt(&cx, &mut st, &load);
-        assert_eq!(st.pv.get(&x), Some(&BTreeSet::from([alt(&[(A, Root::Unrooted)], &[])])), "post-reset read must stay Unrooted");
+        assert_eq!(st.pv.get(&x), Some(&Pv::from([alt(&[(A, Root::Unrooted)], &[])])), "post-reset read must stay Unrooted");
         let mut msgs = Vec::new();
         cx.sp_check(&st, &BTreeSet::from([x]), "call", &mut |_, m| msgs.push(m), None);
         assert!(msgs.iter().any(|m| m.starts_with("SP:") && m.contains("no protected strong root")), "expected SP unrooted rejection, got {msgs:?}");
@@ -8122,7 +8255,7 @@ fun main(): i32 {
         st2.pts.insert(holder, BTreeSet::from([7]));
         st2.f.insert(holder, Own::Dyn(Local(A)));
         st2.rooted.insert(Local(A), Own::Lex(RegionId(0)));
-        st2.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
+        st2.pv.insert(holder, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
         st2.fo.insert((7, 0), Own::Dyn(Local(A)));
         st2.fo_old.insert((7, 0));
         st2.fo_poison.insert((7, 0));
@@ -8130,7 +8263,7 @@ fun main(): i32 {
         assert!(st2.fo.is_empty() && st2.fo_old.is_empty());
         assert!(st2.fo_poison.contains(&(7, 0)), "RegionReset must preserve fo_poison");
         run_stmt(&cx, &mut st2, &load);
-        assert_eq!(st2.pv.get(&x), Some(&BTreeSet::from([poisoned()])), "poisoned field must stay poisoned after RegionReset");
+        assert_eq!(st2.pv.get(&x), Some(&Pv::from([poisoned()])), "poisoned field must stay poisoned after RegionReset");
         let mut msgs2 = Vec::new();
         cx.sp_check(&st2, &BTreeSet::from([x]), "call", &mut |_, m| msgs2.push(m), None);
         assert!(msgs2.iter().any(|m| m.starts_with("SP:")), "expected SP rejection for poisoned post-reset read, got {msgs2:?}");
@@ -8140,10 +8273,10 @@ fun main(): i32 {
         st3.pts.insert(holder, BTreeSet::from([7]));
         st3.f.insert(holder, Own::Dyn(Local(A)));
         st3.rooted.insert(Local(A), Own::Lex(RegionId(0)));
-        st3.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
+        st3.pv.insert(holder, Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])]));
         run_stmt(&cx, &mut st3, &reset_r1);
         run_stmt(&cx, &mut st3, &load);
-        assert_eq!(st3.pv.get(&x), Some(&BTreeSet::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])])), "surviving outer root remains valid");
+        assert_eq!(st3.pv.get(&x), Some(&Pv::from([alt(&[(A, Root::By(BTreeSet::from([Own::Lex(RegionId(0))])))], &[])])), "surviving outer root remains valid");
         let mut msgs3 = Vec::new();
         cx.sp_check(&st3, &BTreeSet::from([x]), "call", &mut |_, m| msgs3.push(m), None);
         assert!(msgs3.is_empty(), "surviving outer root must pass SP, got {msgs3:?}");
@@ -8153,10 +8286,10 @@ fun main(): i32 {
         let mut st4 = s();
         st4.pts.insert(holder, BTreeSet::from([7]));
         st4.f.insert(holder, Own::Dyn(Local(A)));
-        st4.pv.insert(holder, BTreeSet::from([alt(&[(A, Root::Old(Some(BTreeSet::from([Own::Lex(RegionId(1))]))))], &[])]));
+        st4.pv.insert(holder, Pv::from([alt(&[(A, Root::Old(Some(BTreeSet::from([Own::Lex(RegionId(1))]))))], &[])]));
         run_stmt(&cx, &mut st4, &reset_r1);
         run_stmt(&cx, &mut st4, &load);
-        assert_eq!(st4.pv.get(&x), Some(&BTreeSet::from([alt(&[(A, Root::Old(None))], &[])])), "earlier instance must never upgrade on post-reset read");
+        assert_eq!(st4.pv.get(&x), Some(&Pv::from([alt(&[(A, Root::Old(None))], &[])])), "earlier instance must never upgrade on post-reset read");
         let mut msgs4 = Vec::new();
         cx.sp_check(&st4, &BTreeSet::from([x]), "call", &mut |_, m| msgs4.push(m), None);
         assert!(msgs4.iter().any(|m| m.starts_with("SP:")), "expected SP rejection for earlier-instance post-reset read, got {msgs4:?}");
@@ -8215,7 +8348,7 @@ fun main(): i32 {
         let cx = Ctx { body: &body, tcx: &tcx, pushed: BTreeSet::from([RegionId(0)]), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(&body), site_class: BTreeMap::new(), sums: &Summaries::default(), ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
         let mut st = s();
         run_stmt(&cx, &mut st, &bare_copy);
-        assert!(st.pv[&dst].iter().any(|a| a.poison), "Vec<Class> copy (shallow object handles) from unproven source must stay poisoned: {:?}", st.pv[&dst]);
+        assert!(st.pv[&dst].ways().unwrap().iter().any(|a| a.poison), "Vec<Class> copy (shallow object handles) from unproven source must stay poisoned: {:?}", st.pv[&dst]);
     }
 
     #[test]

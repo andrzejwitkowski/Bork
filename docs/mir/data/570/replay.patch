@@ -1,0 +1,208 @@
+diff --git a/src/mir/lease.rs b/src/mir/lease.rs
+index 2170fbd..cdbeb83 100644
+--- a/src/mir/lease.rs
++++ b/src/mir/lease.rs
+@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+ 
+ use super::body::*;
+ 
++pub mod replay;
+ mod storage;
+ mod calls;
+ #[cfg(test)]
+@@ -2290,7 +2291,7 @@ fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePo
+             entry.caps_param_opaque.insert(local);
+         }
+     }
+-    let found = fixpoint(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join);
++    let found = replay::solve(&cx, entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join);
+     let rets = cx.ret_buf.borrow().clone();
+     let refs = cx.ret_refs.borrow().clone();
+     let caps = cx.ret_caps.borrow().clone();
+diff --git a/src/mir/lease/replay.rs b/src/mir/lease/replay.rs
+new file mode 100644
+index 0000000..4fd48cc
+--- /dev/null
++++ b/src/mir/lease/replay.rs
+@@ -0,0 +1,168 @@
++//! Instruments of #570, cut down from `e0.rs` of #569: the order in which the solver takes blocks, and the replay of the frozen result. Not for `main`:
++//! `docs/mir/data/570/run.sh` applies this as a patch.
++//!
++//! The replay runs the transfer functions of the solver once more, so it does not say that they are right. It says that the solver was done.
++
++use std::cell::RefCell;
++use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
++
++use super::{Ctx, Edges, Found, Own, Report, Tg, S};
++
++#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
++pub enum Order {
++    /// The production `fixpoint` itself.
++    #[default]
++    Fifo,
++    Lifo,
++    Random(u64),
++}
++
++thread_local! {
++    static ORDER: std::cell::Cell<Order> = std::cell::Cell::default();
++    static LOG: RefCell<[Vec<String>; 3]> = RefCell::default();
++}
++
++/// How the bodies this thread analyses from now on are solved.
++pub fn set(order: Order) {
++    ORDER.set(order);
++}
++
++/// Since the last call: the edges that bring in what the state behind them does not hold, the obligations in the settled states, and the bodies in which a
++/// value has lost its ways.
++pub fn take() -> [Vec<String>; 3] {
++    LOG.take()
++}
++
++type States = HashMap<usize, S>;
++
++pub(super) fn solve(cx: &Ctx, entry: S, step: &dyn Fn(usize, &mut S, &mut Report), edges: &dyn Fn(usize, &S) -> Edges<S>, join: &dyn Fn(&S, &S) -> S) -> Found {
++    let (order, kept, at) = (ORDER.get(), entry.clone(), RefCell::new(States::from([(0, entry.clone())])));
++    let found = if order == Order::Fifo {
++        // Its last pass hands every settled state to the step once more.
++        super::fixpoint(entry, &|bi, st, rep| { at.borrow_mut().insert(bi, st.clone()); step(bi, st, rep) }, edges, join)
++    } else {
++        let mut rng = if let Order::Random(s) = order { s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1 } else { 1 };
++        let (mut at, mut work) = (at.borrow_mut(), VecDeque::from([0usize]));
++        while !work.is_empty() {
++            let bi = if order == Order::Lifo { work.pop_back() } else {
++                rng ^= rng << 13;
++                rng ^= rng >> 7;
++                rng ^= rng << 17;
++                work.remove((rng % work.len() as u64) as usize)
++            }.unwrap();
++            let mut st = at[&bi].clone();
++            step(bi, &mut st, &mut |_, _| {});
++            for (next, edge) in edges(bi, &st) {
++                let n = next.0 as usize;
++                let merged = at.get(&n).map_or_else(|| edge.clone(), |old| join(old, &edge));
++                if at.get(&n) != Some(&merged) {
++                    at.insert(n, merged);
++                    work.push_back(n);
++                }
++            }
++        }
++        let mut found = Found::new();
++        for bi in blocks(&at) {
++            let mut st = at[&bi].clone();
++            step(bi, &mut st, &mut |si, m| found.push((super::BlockId(bi as u32), si, m)));
++        }
++        found
++    };
++    cx.replay(&kept, &at.into_inner(), &found, step, edges, join);
++    found
++}
++
++fn blocks(at: &States) -> Vec<usize> {
++    let mut all: Vec<usize> = at.keys().copied().collect();
++    all.sort_unstable();
++    all
++}
++
++macro_rules! differing {
++    ($a:expr, $b:expr, $($f:ident)*) => {{
++        // Every field is named: one more in the state does not compile until it is here.
++        let S { $($f),* } = $a;
++        let mut out = Vec::new();
++        $(if *$f != $b.$f { out.push(stringify!($f)); })*
++        out
++    }};
++}
++
++/// The parts of the state in which `more` holds something `st` does not: what a join with it would change.
++fn not_held(st: &S, more: &S, join: &dyn Fn(&S, &S) -> S) -> Vec<&'static str> {
++    let j = join(st, more);
++    if j == *st {
++        return Vec::new();
++    }
++    differing!(&j, st, f refs carrier caps caps_opaque caps_param_opaque fcaps fcaps_opaque fcaps_param_opaque fobjs fcaps_poison_fields fcaps_poison_all fcaps_poison_closure fcaps_closure_extra fcaps_opaque_fields fcaps_opaque_all fcaps_opaque_closure fcaps_param_opaque_fields fcaps_param_opaque_all fcaps_poison_sites fcaps_opaque_sites frefs_poison_sites fobjs_poison_sites fobjs_poison_fields fobjs_poison_all fobjs_poison_closure closure_targets closure_targets_incomplete closure_may_write local_env flocal_env flocal_env_sites flocal_env_all flocal_env_closure escaped_sites frefs frefs_poison frefs_poison_fields frefs_poison_all frefs_poison_closure frefs_untracked_fields frefs_untracked_all bufs live obs flag registered registered_all cleanup pending fresh inited building ref_old stale_reg pts esc stale rooted pv created older maybe oid fv fv_old fo fo_old fo_poison fo_poison_all fo_poison_closure alloc_seen repeated adap_open placed)
++}
++
++impl Ctx<'_> {
++    fn replay(&self, entry: &S, at: &States, found: &Found, step: &dyn Fn(usize, &mut S, &mut Report), edges: &dyn Fn(usize, &S) -> Edges<S>, join: &dyn Fn(&S, &S) -> S) {
++        // Nothing of the analysis may see that it ran: what it collects is put back.
++        let keep = (self.fx.by_block.take(), self.fx.cur.take(), self.ret_buf.take(), self.ret_refs.take(), self.ret_caps.take(), self.audit.as_ref().map(|a| a.take()));
++        let (mut log, name) = (Vec::new(), &self.body.name);
++        let parts = not_held(&at[&0], entry, join);
++        if !parts.is_empty() {
++            log.push(format!("entry\tbb0\t{}", parts.join(" ")));
++        }
++        // Over the blocks the graph reaches and not those the solver says it saw.
++        let (mut reached, mut work, mut last) = (BTreeSet::from([0usize]), vec![0usize], BTreeMap::new());
++        while let Some(bi) = work.pop() {
++            let Some(mut st) = at.get(&bi).cloned() else {
++                log.push(format!("reach\tbb{bi}\tno state"));
++                continue;
++            };
++            step(bi, &mut st, &mut |si, m| *last.entry((bi as u32, si, m)).or_insert(0) += 1);
++            for (next, edge) in edges(bi, &st) {
++                let n = next.0 as usize;
++                if let Some(x) = at.get(&n) {
++                    let parts = not_held(x, &edge, join);
++                    if !parts.is_empty() {
++                        log.push(format!("edge\tbb{bi} -> bb{n}\t{}", parts.join(" ")));
++                    }
++                }
++                if reached.insert(n) {
++                    work.push(n);
++                }
++            }
++        }
++        log.extend(blocks(at).iter().filter(|b| !reached.contains(b)).map(|b| format!("reach\tbb{b}\ta state for a block the graph does not reach")));
++        let mut said = BTreeMap::new();
++        found.iter().for_each(|(b, si, m)| *said.entry((b.0, *si, m.clone())).or_insert(0) += 1);
++        if said != last {
++            log.push("findings\t-\tnot those of the settled states".into());
++        }
++        self.fx.by_block.replace(keep.0);
++        self.fx.cur.replace(keep.1);
++        self.ret_buf.replace(keep.2);
++        self.ret_refs.replace(keep.3);
++        self.ret_caps.replace(keep.4);
++        if let (Some(a), Some(old)) = (&self.audit, keep.5) {
++            a.replace(old);
++        }
++        let mut duties: Vec<String> = Vec::new();
++        for bi in blocks(at) {
++            let st = &at[&bi];
++            duties.extend(st.refs.iter().map(|(l, tg)| format!("{name} bb{bi} _{} {}", l.0, self.duty(tg, st.carrier.get(l)))));
++            duties.extend(st.caps.iter().map(|(l, tg)| format!("{name} bb{bi} _{} caps {} {}", l.0, self.duty(tg, None), st.caps_opaque.contains(l))));
++        }
++        // By its name, so that this file fits the compiler before and after `Pv::Many`.
++        let lost = ORDER.get() == Order::Fifo && at.values().any(|st| st.pv.values().any(|v| format!("{v:?}").starts_with("Many")));
++        LOG.with_borrow_mut(|[l, d, m]| {
++            l.extend(log.into_iter().map(|l| format!("{name}\t{l}")));
++            d.extend(duties);
++            m.extend(lost.then(|| name.clone()));
++        });
++    }
++
++    /// Which witnesses are kept beyond a limit may depend on the order; that there are some, and every lexical arena, may not.
++    fn duty(&self, tg: &Tg, carrier: Option<&Tg>) -> String {
++        let of = |tg: &Tg| {
++            let lexical: Vec<String> = tg.iter().filter(|o| matches!(o, Own::Lex(_))).map(|o| format!("{o:?}")).collect();
++            let scoped = tg.iter().any(|o| matches!(o, Own::Dyn(n) if self.scoped.contains_key(n)));
++            format!("[{} scoped={scoped} unknown={}]", lexical.join(" "), tg.contains(&Own::AnyScoped))
++        };
++        format!("{} carrier {}", of(tg), carrier.map_or("-".into(), of))
++    }
++}
+diff --git a/src/mir/mod.rs b/src/mir/mod.rs
+index c7699fc..fe037ea 100644
+--- a/src/mir/mod.rs
++++ b/src/mir/mod.rs
+@@ -96,7 +96,7 @@ pub mod verify;
+ 
+ pub use body::*;
+ pub use capability::Capability;
+-pub use lease::Summaries;
++pub use lease::{replay, Summaries};
+ 
+ #[cfg(test)]
+ mod tests;

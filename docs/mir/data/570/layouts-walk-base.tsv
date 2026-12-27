@@ -1,0 +1,66 @@
+HEAD	layouts	walk	2114f333c0ca96e403a63e272fbc8ed70ae854fb	212612d45572275a694cffc2811f55a2561acddaead8694cc4103fec20961680	15
+CASE	000000	ACCEPTED_CORRECT	0	1.1	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	000001	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	000010	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	000011	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	000100	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	000101	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	000110	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	000111	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	001000	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	001001	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	001010	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	001011	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	001100	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	001101	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	001110	ACCEPTED_CORRECT	0	0.5	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	001111	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	010000	ACCEPTED_CORRECT	0	0.9	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	010001	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	010010	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	010011	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	010100	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	010101	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	010110	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	010111	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	011000	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	011001	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	011010	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	011011	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	011100	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	011101	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	011110	ACCEPTED_CORRECT	0	0.7	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	011111	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	100000	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	100001	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	100010	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	100011	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	100100	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	100101	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	100110	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	100111	ACCEPTED_CORRECT	0	0.8	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	101000	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	101001	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	101010	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	101011	ACCEPTED_CORRECT	0	0.5	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	101100	ACCEPTED_CORRECT	0	0.5	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	101101	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	101110	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	101111	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	110000	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	110001	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	110010	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	110011	ACCEPTED_CORRECT	0	0.7	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	110100	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	110101	ACCEPTED_CORRECT	0	0.7	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	110110	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	110111	ACCEPTED_CORRECT	0	0.8	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	111000	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	111001	ACCEPTED_CORRECT	0	0.6	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	111010	ACCEPTED_CORRECT	0	0.7	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	111011	ACCEPTED_CORRECT	0	0.7	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	111100	ACCEPTED_CORRECT	0	0.7	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	111101	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+CASE	111110	ACCEPTED_CORRECT	0	0.7	0 / 0 / 0 / 0	exit 0, f45efe23241f	-
+CASE	111111	TIMEOUT	-9	15.0	-	exit 0, f45efe23241f	still working
+END	64
