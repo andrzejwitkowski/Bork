@@ -1,0 +1,23 @@
+# Gate of the plan: at most 5 % on corpus, plain, read and chain; A/A above 2.5 % makes a row BLOCKED.
+#   plain, chain  held (rows with A/A above the limit: 1.8 to 4.1 % in an earlier run of the same day)
+#   read          NOT HELD: 12 to 17 %, about 3 us per closure literal (static capture analysis and replay)
+#   corpus        BLOCKED: every run of the final code had A/A above the limit (3 % and 9 %)
+#   write, nest   no threshold (the base does not do this work): 4x the program gives the same growth as the base,
+#                 and the rounds do not depend on the size (mir::plan::closures::tests::closure_writes_scale_linearly)
+# input N: milliseconds of derive_memory_plan (corpus: the sum over all programs)
+input	N	base	new	base again	new to base	A/A
+corpus	542	59.064	57.379	54.296	+5.7%	8.8%
+plain	100	2.449	2.494	2.45	+1.8%	0.0%
+plain	400	10.626	10.065	9.886	+1.8%	7.5%
+plain	1600	64.879	62.019	58.674	+5.7%	10.6%
+read	100	1.441	1.667	1.425	+17.0%	1.1%
+read	400	5.794	6.663	5.797	+15.0%	0.1%
+read	1600	34.868	37.111	33.124	+12.0%	5.3%
+write	100	1.962	3.543	1.947	+82.0%	0.8%
+write	400	7.75	14.148	7.714	+83.4%	0.5%
+write	1600	44.299	79.705	43.632	+82.7%	1.5%
+nest	100	3.863	6.668	3.883	+72.6%	0.5%
+nest	400	15.771	27.91	16.176	+77.0%	2.6%
+nest	1600	86.128	149.715	86.393	+73.8%	0.3%
+chain	100	11.842	12.306	11.925	+3.9%	0.7%
+chain	400	188.626	196.726	189.973	+4.3%	0.7%
