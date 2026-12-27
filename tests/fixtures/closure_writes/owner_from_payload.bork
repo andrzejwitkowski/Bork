@@ -1,0 +1,24 @@
+// exit: 7
+class N { id: i32 }
+class Tk { go: () -> i32 }
+enum E {
+    A(t: Tk),
+    Z,
+}
+fun main(): i32 {
+    val e = E.A(Tk({ -> 1 }))
+    val r: i32 = when e {
+        A(t) => {
+            var a = 0
+            if (true) {
+                val n: ArenaRef<N> = N(7)
+                val g = { -> t.go = move (n) { -> if val x = n { x.id } else { 0 } } }
+                g()
+            }
+            a = t.go()
+            a
+        }
+        Z => { 0 }
+    }
+    return r
+}

@@ -1,0 +1,16 @@
+// exit: 7
+class N { id: i32 }
+class H { link: ArenaRef<N> }
+fun fillr(h: ArenaRef<H>, n: ArenaRef<N>): i32 {
+    if val k = h { k.link = n }
+    return 0
+}
+fun main(): i32 {
+    val h: ArenaRef<H> = H(None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { -> fillr(h, n) }
+        val z = g()
+    }
+    return if val k = h { if val x = k.link { x.id } else { 0 } } else { 9 }
+}

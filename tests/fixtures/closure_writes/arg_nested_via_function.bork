@@ -1,0 +1,17 @@
+// exit: 7
+class N { id: i32 }
+class H { link: ArenaRef<N> }
+class Bh { h: H }
+fun run(b: &Bh, f: FnMut(&Bh) -> i32): i32 { return f(&b) }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val b = Bh(H(n))
+        val z = run(&b, { bb ->
+            w = bb.h.link
+            1
+        })
+    }
+    return if val x = w { x.id } else { 0 }
+}

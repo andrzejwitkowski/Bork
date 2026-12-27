@@ -1,0 +1,12 @@
+// exit: 7
+class N { id: i32 }
+fun run(f: () -> ArenaRef<N>): ArenaRef<N> { return f() }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { -> w = run({ -> n }) }
+        g()
+    }
+    return if val x = w { x.id } else { 0 }
+}

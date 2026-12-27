@@ -1,0 +1,14 @@
+// exit: 7
+class N { id: i32 }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        var f = move (w, n) { ->
+            w = n
+            1
+        }
+        val a = f()
+    }
+    return 7
+}

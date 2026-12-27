@@ -1,0 +1,19 @@
+# Gate: at most 5 % over the base; A/A above 2.5 % is BLOCKED. corpus, plain, chain held. The costs of read, write and
+# nest over it were accepted by the maintainer on 2026-12-27 and are followed in #586 (README.md, "Cost").
+# input N: milliseconds of derive_memory_plan (corpus: the sum over all programs), the fastest of 7 rounds
+input	N	base	new	base again	new to base	A/A	at most 5 %
+corpus	542	51.809	53.682	51.571	+4.1%	0.5%	held
+plain	100	2.461	2.565	2.457	+4.4%	0.2%	held
+plain	400	9.952	10.377	9.913	+4.7%	0.4%	held
+plain	1600	58.739	60.318	58.877	+2.7%	0.2%	held
+read	100	1.443	1.71	1.446	+18.5%	0.2%	over
+read	400	5.783	6.853	5.763	+18.9%	0.3%	over
+read	1600	32.579	38.715	31.719	+22.1%	2.7%	BLOCKED
+write	100	1.955	3.541	1.95	+81.6%	0.3%	over
+write	400	7.843	14.488	7.792	+85.9%	0.7%	over
+write	1600	43.465	81.399	43.127	+88.7%	0.8%	over
+nest	100	3.868	6.779	3.874	+75.3%	0.2%	over
+nest	400	15.77	28.379	15.797	+80.0%	0.2%	over
+nest	1600	85.005	152.909	85.549	+79.9%	0.6%	over
+chain	100	11.864	12.171	11.914	+2.6%	0.4%	held
+chain	400	187.618	194.87	188.081	+3.9%	0.2%	held

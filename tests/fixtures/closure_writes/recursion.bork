@@ -1,0 +1,15 @@
+// exit: 6
+class N { id: i32 }
+fun go(d: i32): i32 {
+    var w: ArenaRef<N> = None
+    var r = 0
+    if (d > 0) {
+        val n: ArenaRef<N> = N(d)
+        val g = { -> w = n }
+        g()
+        r = go(d - 1)
+    }
+    val e = if val x = w { x.id } else { 0 }
+    return r + e
+}
+fun main(): i32 { return go(3) }

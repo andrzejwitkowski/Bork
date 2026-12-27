@@ -1,0 +1,17 @@
+// exit: 7
+class N { id: i32 }
+class H { link: ArenaRef<N> }
+fun mk(k: i32): H {
+    var h = H(None)
+    val g: FnMut(i32) -> unit = { i -> h = H(None) }
+    g(k)
+    return h
+}
+fun main(): i32 {
+    var o = mk(1)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        o.link = n
+    }
+    return if val x = o.link { x.id } else { 0 }
+}

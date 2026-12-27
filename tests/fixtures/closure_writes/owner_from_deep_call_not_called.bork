@@ -1,0 +1,12 @@
+// exit: 7
+class N { id: i32 }
+class Tk { go: () -> i32 }
+fun mk0(): Tk { return Tk({ -> 1 }) }
+fun mk1(): Tk { return mk0() }
+fun mk2(): Tk { return mk1() }
+fun main(): i32 {
+    var t = mk2()
+    val n: ArenaRef<N> = N(7)
+    val g = { -> t.go = move (n) { -> if val x = n { x.id } else { 0 } } }
+    return 7
+}

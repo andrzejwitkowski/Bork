@@ -1,0 +1,15 @@
+// exit: 7
+class N { id: i32 }
+class K { peer: Ref<N> }
+fun main(): i32 {
+    val k: Ref<K> = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { ->
+            if val kk = k { kk.peer = n }
+            val z = 0
+        }
+        g()
+    }
+    return if val kk = k { if val x = kk.peer { x.id } else { 0 } } else { 9 }
+}

@@ -51,6 +51,10 @@ pub(crate) struct Work {
     pub verify_closure_captures: usize,
     /// Block iterations inside `lease::fixpoint` (#558 control gate).
     pub lease_iters: usize,
+    /// The planner (#565): rounds of its fixed point, facts exported in them, and nodes the walks over captures visited.
+    pub plan_rounds: usize,
+    pub plan_facts: usize,
+    pub plan_walked: usize,
 }
 
 #[cfg(test)]
@@ -65,6 +69,7 @@ thread_local! {
             summaries_bodies: 0, summaries_env_modes: 0,
             verify_closures: 0, verify_closure_captures: 0,
             lease_iters: 0,
+            plan_rounds: 0, plan_facts: 0, plan_walked: 0,
         })
     };
 }

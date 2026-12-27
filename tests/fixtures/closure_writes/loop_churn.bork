@@ -1,0 +1,13 @@
+// exit: 100
+class N { id: i32 }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    var s = 0
+    for (i in 0..1000) {
+        val n: ArenaRef<N> = N(1)
+        val g = { -> w = n }
+        g()
+        s = s + (if val x = w { x.id } else { 0 })
+    }
+    return s / 10
+}

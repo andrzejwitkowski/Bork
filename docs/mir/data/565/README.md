@@ -1,0 +1,73 @@
+# #565: what a closure writes through a capture reaches the planner
+
+Plan: [revision 2](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125085747) and its
+[supplement](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125428199). Base `main` @ `0aa4edf`.
+This is PR A (the planner). The environment of a written closure still lives in the closure's own region until PR B
+(`s7_callable`, `x565_env_i32_churn`).
+
+| file | |
+|---|---|
+| `base.tsv` | what the compiler of `0aa4edf` did with every program of `tests/fixtures/closure_writes`: release, and `-g` with the lease audit |
+| `cases.tsv` | the programs of #565 as they are and with the arena of `n` made scoped again, for `../569/e0.rs` and for #533 |
+| `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red |
+| `cost.rs`, `cost.sh`, `cost.txt` | the planner's time on the corpus and on generated programs, base against this PR; follow-up: #586 |
+
+The programs, their exit codes and the placement matrix (why each object is program-lived or not) are in
+`tests/closure_writes.rs` and `tests/fixtures/closure_writes`.
+
+## What works that did not
+
+Of the 98 programs of `base.tsv` (the first set; more were added with the mutations) the base gave the wanted exit for 44 (one fixture was corrected after the measurement:
+`never_called` returns 0). Two of them are refused with and without a closure and stay refused
+(`tests/fixtures/closure_writes_refused`: a `Ref` read back out of a counted object, a shape of #577).
+
+## Where the implementation differs from the approved plan
+
+- No `Passed` fact. `State` keeps which program-lived nodes really escape; a rule the body's own verification needs (a
+  `Ref` handed to a named call or returned) marks a node program-lived without marking it escaping, and a closure literal
+  replays only escapes. Named calls are followed exactly as before.
+- What a body stores into an argument of its call is not replayed at the literal (the object lives with that argument, and
+  the argument is judged where the call is made); only what comes from a capture leaves through it.
+- A lease of the written variable is taken only when the variable is a handle (a reference or a callable): an object is
+  built where its variable lives.
+- `analyse_caps` no longer carries provenance into a local of plain data (as `Pass::add` already did not): an `i32` read
+  out of an object and returned made the object program-lived.
+- A captured value the analysis knows nothing at all about is replayed as holding something from outside; a written
+  variable is judged more strictly (any call result is unknown).
+
+## A write through a closure makes no edge
+
+A bare store into a variable adds a counted edge from what the variable held to what it gets, so `w = n` after `var w = k`
+promotes `n` when `k` is program-lived. The same write inside a closure makes no edge (the lease is the variable's, not its
+old target's), so `n` stays in its arena (`same_region_program_init`). Handing `w` to a call promotes `n` either way.
+
+## Three older rules that promote from a set that is still empty (not changed here)
+
+`add_ref_edges` (no source yet), `confine_as` (no owner object yet) and `ct_inc` in `analyse_caps` read an empty set as
+"unknown" in an early round and promote for good. Direct code meets them; the new rules skip an empty set and are
+judged again on the settled state. To look at after RFC 0009: #585.
+
+`owner_known_called` keeps `n` in its arena, `owner_from_call_called` does not, and the difference is only where `t`
+comes from. The same write without a closure promotes `n` even for `mk0()`; the closure of
+`owner_from_call_not_called` does not. Two calls deeper (`owner_from_deep_call_not_called`) the instance is shared with
+the callee's own (the depth cap of `clone_node`), whose return carries what the field captures.
+
+## Cost
+
+`cost.txt` (planner only, release, 7 rounds, one core). Gate: at most 5 % over the base.
+The maintainer accepted the costs over it on 2026-12-27 (`read`, `write`, `nest`, as the numbers below say them); they are
+not to be optimised before the refactoring, and are followed in #586. The whole `bork build` moves by at most 1.9 % on
+the same programs (`compile.txt`).
+
+- `corpus`, `plain`, `chain`: held, +0.9 to +4.9 %.
+- `read` (closures that only read): **over**, +19.5 to +22 %. On 1600 functions (+7.9 ms): the static capture analysis
+  2.9 ms, the pass that marks what is unknown 2.1 ms, the rest of the analysis of the settled state 0.9 ms, replaying the
+  closure literals 0.6 ms, other per-body work about 1.4 ms. The rounds are the base's (2).
+- `write`, `nest` (closures that write): +75 to +89 %, growing with the program as the base does. One round more than the
+  base (3 against 2): what a closure body says reaches its maker in the second round and the third confirms it.
+
+## Precision
+
+Kept in their arena: a write between variables of one region, a captured value nothing writes, a closure that only reads,
+a variable of an environment (`move` `FnMut`), an argument of a call. Program-lived: what a closure that may be called
+later stores outward, also when it never is.
