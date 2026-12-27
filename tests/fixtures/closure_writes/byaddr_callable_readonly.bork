@@ -1,0 +1,12 @@
+// exit: 10
+fun main(): i32 {
+    val k = 5
+    var i = 0
+    val a = { -> k }
+    val b = { ->
+        i = i + a()
+    }
+    b()
+    b()
+    return i
+}

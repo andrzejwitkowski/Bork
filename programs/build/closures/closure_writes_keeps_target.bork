@@ -1,0 +1,20 @@
+// exit: 21
+// #565: the target of a written variable is read in every iteration
+class N { id: i32 }
+fun use(a: ArenaRef<N>): i32 { return if val x = a { x.id } else { 0 } }
+fun main(): i32 {
+    var i = 0
+    var s = 0
+    val n: ArenaRef<N> = N(7)
+    while (i < 3) {
+        var q: ArenaRef<N> = None
+        val z = use(q)
+        val f = { ->
+            q = n
+            i = i + 1
+        }
+        f()
+        s = s + use(q)
+    }
+    return s
+}

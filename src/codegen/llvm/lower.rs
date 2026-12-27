@@ -186,9 +186,9 @@ fn place_ty(cx: &Codegen<'_>, body: &Body, p: &Place) -> Option<TyId> {
     Some(ty)
 }
 
-/// A `Ref`, text or array value: it carries no arena of its own.
+/// A `Ref`, text, array or callable value: its arena cannot be read from the value (a closure without captures is a constant).
 fn is_homed(cx: &Codegen<'_>, ty: TyId) -> bool {
-    cx.tcx.is_managed_ref(ty) || cx.tcx.is_text(ty) || plain_array(cx, ty).is_some()
+    cx.tcx.is_managed_ref(ty) || cx.tcx.is_text(ty) || cx.tcx.is_callable(ty) || plain_array(cx, ty).is_some()
 }
 
 /// Region each `Ref`, text or array local was declared in; its home arena is that region's (as `declare_local`).
@@ -206,6 +206,12 @@ fn ref_homes(cx: &Codegen<'_>, body: &Body) -> HashMap<Local, RegionId> {
             if dst.is_bare() && body.local(dst.local).is_some_and(|l| homed(l.ty)) {
                 homes.entry(dst.local).or_insert(s.region);
             }
+        }
+    }
+    // A callable bound some other way (a `when` arm) is at home where it is declared; the value alone does not say.
+    for (i, l) in body.locals.iter().enumerate() {
+        if cx.tcx.is_callable(l.ty) {
+            homes.entry(Local(i as u32)).or_insert(l.region);
         }
     }
     homes

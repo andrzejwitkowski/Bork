@@ -2,8 +2,9 @@
 
 Plan: [revision 2](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125085747) and its
 [supplement](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125428199). Base `main` @ `0aa4edf`.
-This is PR A (the planner). The environment of a written closure still lives in the closure's own region until PR B
-(`s7_callable`, `x565_env_i32_churn`).
+PR A is the planner (#587). PR B puts the environment of a written closure in the arena of the variable it is put into
+(`build/expr.rs`, `codegen/llvm/lower.rs`), with a check of its own in `mir/verify.rs`; the mutations from number 31 on
+are PR B's.
 
 | file | |
 |---|---|
@@ -34,6 +35,16 @@ Of the 98 programs of `base.tsv` (the first set; more were added with the mutati
   out of an object and returned made the object program-lived.
 - A captured value the analysis knows nothing at all about is replayed as holding something from outside; a written
   variable is judged more strictly (any call result is unknown).
+
+In PR B:
+
+- LLVM lowering changes (RFC 0009 had none): the environment of a closure carries the arena of a callable captured by
+  address. The call ABI and the runtime are the same.
+- `cb = mk(k)` was refused ("MIR lowering does not cover") and now runs; the plan allowed either.
+- The fallback of `ref_homes` for a callable no assignment binds cannot be reached from source (mutation 34).
+- PR A did not add the programs of the issue to `programs/build/closures` (plan, A5); PR B does.
+- The verifier judges where a literal is built and what is put into a captured variable, not how long an environment
+  lives once it is copied, returned or passed on (#573).
 
 ## A write through a closure makes no edge
 

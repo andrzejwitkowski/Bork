@@ -1,0 +1,25 @@
+// exit: 5
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    var a: () -> i32 = { -> 1 }
+    val k = 5
+    val m = 5
+    if (true) {
+        var b: () -> i32 = { -> 2 }
+        var s = "x"
+        val g = { ->
+            a = move (k) { -> k }
+            b = move (m) { -> m + 1 }
+            s = concat("ab", "c")
+        }
+        g()
+        val y = b() + s.length
+        if (y > 100) { return 99 }
+    }
+    val z = other(1)
+    return a()
+}

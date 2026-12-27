@@ -1,0 +1,17 @@
+// exit: 7
+// #565: two writes, called twice
+class N { id: i32 }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    var u: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { ->
+            w = u
+            u = n
+        }
+        g()
+        g()
+    }
+    return if val x = w { x.id } else { 0 }
+}

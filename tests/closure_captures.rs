@@ -815,3 +815,95 @@ fun main(): i32 {
         assert_eq!(report["outstanding"], 0, "policy={policy:?}: {report:?}");
     }
 }
+
+// --- #565: the arena of the environment, judged by the verifier without the planner ---
+
+fn closure_writes(name: &str) -> String {
+    fs::read_to_string(format!("{}/tests/fixtures/closure_writes/{name}.bork", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// Changes the arena of the `nth` closure literal with captures of the body that satisfies `body`, and returns what is refused.
+fn with_env_arena(name: &str, body: &str, nth: usize, arena: impl Fn(&bork::mir::Body) -> bork::mir::ArenaTarget) -> Vec<String> {
+    verify_mutated(&closure_writes(name), |bodies| {
+        let b = bodies.iter_mut().find(|b| b.name == body).unwrap_or_else(|| panic!("no body {body}"));
+        let to = arena(b);
+        let literal = b
+            .blocks
+            .iter_mut()
+            .flat_map(|k| &mut k.stmts)
+            .filter_map(|s| match &mut s.kind {
+                bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => Some(arena),
+                _ => None,
+            })
+            .nth(nth)
+            .expect("a closure literal with captures");
+        assert_ne!(*literal, to, "the edit changes nothing");
+        *literal = to;
+    })
+}
+
+fn refused_for_the_home(errors: &[String]) {
+    assert!(errors.iter().any(|e| e.contains("env home:")), "{errors:?}");
+}
+
+#[test]
+fn an_unchanged_environment_home_is_accepted() {
+    for name in ["callable", "two_homes", "go_object_ref", "ok_callable", "cb_nested", "mixed_homes"] {
+        assert_eq!(verify_mutated(&closure_writes(name), |_| {}), Vec::<String>::new(), "{name}");
+    }
+}
+
+#[test]
+fn an_environment_left_in_the_closures_own_region_is_refused() {
+    use bork::mir::ArenaTarget;
+    refused_for_the_home(&with_env_arena("two_homes", "main$closure4", 0, |_| ArenaTarget::Current));
+    refused_for_the_home(&with_env_arena("go_object_ref", "main$closure2", 0, |_| ArenaTarget::Current));
+}
+
+#[test]
+fn a_literal_assigned_straight_to_a_captured_variable_is_refused_outside_its_arena() {
+    use bork::mir::{ArenaTarget, Rvalue, StmtKind};
+    // The builder goes through a temporary; the verifier does not rely on that.
+    let errors = verify_mutated(&closure_writes("two_homes"), |bodies| {
+        let b = bodies.iter_mut().find(|b| b.name == "main$closure4").unwrap();
+        let (dst, arena) = b
+            .blocks
+            .iter_mut()
+            .flat_map(|k| &mut k.stmts)
+            .find_map(|s| match &mut s.kind {
+                StmtKind::Assign(dst, Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => Some((dst, arena)),
+                _ => None,
+            })
+            .expect("a closure literal with captures");
+        let ArenaTarget::Home(x) = *arena else { panic!("the literal is not homed: {arena:?}") };
+        dst.local = x;
+        *arena = ArenaTarget::Current;
+    });
+    refused_for_the_home(&errors);
+}
+
+#[test]
+fn the_home_of_another_captured_variable_is_refused() {
+    // `two_homes` writes `a` and `b`: the environment put into the first must not be in the second's arena.
+    let errors = with_env_arena("two_homes", "main$closure4", 0, |body| {
+        let homes: Vec<_> = body
+            .blocks
+            .iter()
+            .flat_map(|k| &k.stmts)
+            .filter_map(|s| match &s.kind {
+                bork::mir::StmtKind::Assign(_, bork::mir::Rvalue::Closure { arena, .. }) => Some(arena.clone()),
+                _ => None,
+            })
+            .collect();
+        homes[1].clone()
+    });
+    refused_for_the_home(&errors);
+}
+
+#[test]
+fn the_home_of_a_variable_that_is_not_captured_is_refused() {
+    refused_for_the_home(&with_env_arena("callable", "main", 0, |body| {
+        let own = body.locals.iter().position(|d| d.name.as_deref() == Some("cb")).unwrap();
+        bork::mir::ArenaTarget::Home(bork::mir::Local(own as u32))
+    }));
+}

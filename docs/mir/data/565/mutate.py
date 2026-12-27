@@ -19,6 +19,7 @@ import sys
 LIMIT = 420
 
 PLAN, CLOSURES = "src/mir/plan.rs", "src/mir/plan/closures.rs"
+BUILD, LOWER, VERIFY = "src/mir/build/expr.rs", "src/codegen/llvm/lower.rs", "src/mir/verify.rs"
 CARGO = ["cargo", "test", "--features", "codegen"]
 
 
@@ -32,6 +33,10 @@ def runs(*names):
 
 def unit(name):
     return CARGO + ["--lib", name], {}, name
+
+
+def environment(name):
+    return CARGO + ["--test", "closure_captures", name], {}, name
 
 
 MUTATIONS = [
@@ -97,6 +102,29 @@ MUTATIONS = [
     ("a result holding something from OUTSIDE is Fresh", PLAN,
      "        if !outside && !(seeds", "        if !(seeds", unit("not_fresh")),
     ("nothing is open", PLAN, "        st.open.insert((id, l));", "        let _ = l;", runs("owner_from_payload", "mixed_known_unknown", "id_call")),
+    # PR B: where the environment of a written closure lives (builder, lowering, verifier).
+    ("a written environment stays in the closure's own region", BUILD,
+     "                ArenaTarget::Home(h) if self.holds_captured(*h) => ArenaTarget::Home(*h),\n", "", runs("x565_env_i32_churn", "callable")),
+    ("a written environment takes another variable's home", BUILD,
+     "if self.holds_captured(*h) => ArenaTarget::Home(*h),", "if self.holds_captured(*h) => ArenaTarget::Home(Local(1)),", runs("two_homes")),
+    ("a captured callable has no home of its own", LOWER,
+     "|| cx.tcx.is_text(ty) || cx.tcx.is_callable(ty) ||", "|| cx.tcx.is_text(ty) ||", runs("callable", "two_homes")),
+    ("a callable bound some other way has no home", LOWER,
+     "            homes.entry(Local(i as u32)).or_insert(l.region);\n", "", runs("callable", "cb_nested"),
+     "every captured variable is bound by an assignment or is a parameter: the front end refuses to call a callable a `when` arm binds"),
+    ("any local may be named as a home", VERIFY,
+     "                            if !captured.contains(l) {", "                            if false {", environment("the_home_of_a_variable_that_is_not_captured")),
+    ("the environment put into a captured variable may be anywhere", VERIFY,
+     "if captured.contains(&dst.local) && *arena != ArenaTarget::Home(dst.local) {", "if false {", environment("a_literal_assigned_straight_to_a_captured_variable")),
+    ("a copy of a literal is not followed", VERIFY,
+     "            if made.get(&src).is_some_and(", "            if false && made.get(&src).is_some_and(", environment("the_home_of_another_captured_variable")),
+    ("a field of an object in the home takes any environment", VERIFY,
+     "let owner = if dst.is_bare() { captured.contains(&dst.local).then_some(dst.local) } else { homed_objects.get(&dst.local).copied() };",
+     "let owner = if dst.is_bare() { captured.contains(&dst.local).then_some(dst.local) } else { None };", environment("an_environment_left_in_the_closures_own_region")),
+    ("a closure without captures needs a home too", VERIFY,
+     "if !captures.is_empty() && dst.is_bare() {", "if dst.is_bare() {", environment("an_unchanged_environment_home")),
+    ("the literal and the body disagree on which captures carry a home", LOWER,
+     "                        if is_homed(cx, ty) {", "                        if is_homed(cx, ty) && !cx.tcx.is_callable(ty) {", runs("callable", "mixed_homes")),
 ]
 
 

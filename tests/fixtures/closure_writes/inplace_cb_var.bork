@@ -1,0 +1,18 @@
+// exit: 5
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val k = 5
+    var f = move (cb, k) { ->
+        val r = cb()
+        cb = move (k) { -> k }
+        r
+    }
+    val a = f()
+    val z = other(1)
+    return f()
+}

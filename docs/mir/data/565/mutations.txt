@@ -32,3 +32,17 @@
 29	caught	a result holding something from OUTSIDE is Fresh	--lib not_fresh
 30	caught	nothing is open	--test closure_writes every_fixture owner_from_payload,mixed_known_unknown,id_call
 31 mutations: {'caught': 29, 'equivalent': 2}
+# PR B (31-39); 36 re-run after adding the direct-assignment test
+31	caught	a written environment stays in the closure's own region	--test closure_writes every_fixture x565_env_i32_churn,callable
+32	caught	a written environment takes another variable's home	--test closure_writes every_fixture two_homes
+33	caught	a captured callable has no home of its own	--test closure_writes every_fixture callable,two_homes
+34	equivalent	a callable bound some other way has no home	--test closure_writes every_fixture callable,cb_nested
+	every captured variable is bound by an assignment or is a parameter: the front end refuses to call a callable a `when` arm binds
+35	caught	any local may be named as a home	--test closure_captures the_home_of_a_variable_that_is_not_captured
+37	caught	a copy of a literal is not followed	--test closure_captures the_home_of_another_captured_variable
+38	caught	a field of an object in the home takes any environment	--test closure_captures an_environment_left_in_the_closures_own_region
+39	caught	a closure without captures needs a home too	--test closure_captures an_unchanged_environment_home
+36	caught	the environment put into a captured variable may be anywhere	--test closure_captures a_literal_assigned_straight_to_a_captured_variable
+9 mutations: {'caught': 8, 'equivalent': 1}
+40	caught	the literal and the body disagree on which captures carry a home	--test closure_writes every_fixture callable,mixed_homes
+1 mutations: {'caught': 1}

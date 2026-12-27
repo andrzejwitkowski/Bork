@@ -1,0 +1,12 @@
+// exit: 7
+// #565: a closure writes a closure: its environment lives with the variable
+class N { id: i32 }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { -> cb = move (n) { -> if val x = n { x.id } else { 0 } } }
+        g()
+    }
+    return cb()
+}

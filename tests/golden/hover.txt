@@ -152,6 +152,15 @@ programs/build/closures/closure_ref_loop_and_late_caps.bork: hits=86 hash=6022b6
 programs/build/closures/closure_ref_passed_to_call.bork: hits=133 hash=da1a95514d2d3b41
 programs/build/closures/closure_ref_with_object.bork: hits=64 hash=33b4ca19a14a3841
 programs/build/closures/closure_type_argument.bork: hits=56 hash=34abe030055fbb6b
+programs/build/closures/closure_writes_block.bork: hits=10 hash=b19a32547725e695
+programs/build/closures/closure_writes_byvalue.bork: hits=15 hash=4b03fed13ac7fcdb
+programs/build/closures/closure_writes_callable.bork: hits=13 hash=e35a7f13507c9fb9
+programs/build/closures/closure_writes_env_churn.bork: hits=17 hash=f7341e4b38c531de
+programs/build/closures/closure_writes_keeps_target.bork: hits=20 hash=47dd0e8851c32ff0
+programs/build/closures/closure_writes_loop.bork: hits=14 hash=87299a457f3eea5e
+programs/build/closures/closure_writes_pair_outer.bork: hits=12 hash=31028f038c73c0d9
+programs/build/closures/closure_writes_returns.bork: hits=12 hash=16d64586d805817d
+programs/build/closures/closure_writes_swap.bork: hits=13 hash=6dfb7f446b536c8e
 programs/build/closures/doc_example.bork: hits=26 hash=a5ff3ad279ff8204
 programs/build/closures/fnmut_assigns_fresh_string.bork: hits=41 hash=d0b9ba70aa0cae5e
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork: hits=45 hash=984b3bd2e316f9ce

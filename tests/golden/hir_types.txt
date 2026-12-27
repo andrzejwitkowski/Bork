@@ -895,6 +895,19 @@ programs/build/closures/closure_type_argument.bork::call(c: &Cell<()->i32>) -> i
 programs/build/closures/closure_type_argument.bork::inner(c: &Cell<Cell<()->i32>>) -> i32
 programs/build/closures/closure_type_argument.bork::add(c: &Cell<(i32)->i32>, n: i32) -> i32
 programs/build/closures/closure_type_argument.bork::main() -> i32
+programs/build/closures/closure_writes_block.bork::main() -> i32
+programs/build/closures/closure_writes_byvalue.bork::eat(t: Ob) -> i32
+programs/build/closures/closure_writes_byvalue.bork::main() -> i32
+programs/build/closures/closure_writes_callable.bork::main() -> i32
+programs/build/closures/closure_writes_env_churn.bork::other(a: i32) -> i32
+programs/build/closures/closure_writes_env_churn.bork::main() -> i32
+programs/build/closures/closure_writes_keeps_target.bork::use(a: ArenaRef<N>) -> i32
+programs/build/closures/closure_writes_keeps_target.bork::main() -> i32
+programs/build/closures/closure_writes_loop.bork::main() -> i32
+programs/build/closures/closure_writes_pair_outer.bork::main() -> i32
+programs/build/closures/closure_writes_returns.bork::make() -> ArenaRef<N>
+programs/build/closures/closure_writes_returns.bork::main() -> i32
+programs/build/closures/closure_writes_swap.bork::main() -> i32
 programs/build/closures/doc_example.bork::apply(v: i32, f: T0) -> i32
 programs/build/closures/doc_example.bork::main() -> i32
 programs/build/closures/fnmut_assigns_fresh_string.bork::run(f: T0) -> i32

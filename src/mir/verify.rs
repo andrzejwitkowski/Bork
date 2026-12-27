@@ -288,6 +288,9 @@ impl Verifier<'_> {
             }
         }
         if self.errors.is_empty() {
+            self.check_env_homes();
+        }
+        if self.errors.is_empty() {
             self.walk_paths();
         }
         if self.errors.is_empty() {
@@ -304,6 +307,72 @@ impl Verifier<'_> {
     /// Locals whose value the init/move check follows: variables and temporaries, not the hidden ABI locals.
     fn is_value_local(&self, l: Local) -> bool {
         self.body.local(l).is_some_and(|d| !matches!(d.kind, LocalKind::Hidden(_)))
+    }
+
+    /// #565: the arena of a closure's environment, decided from `env_modes` and the statements alone.
+    /// `home(l)` is only for a variable this body captured by address or holds in its environment (`l`'s arena is not a region
+    /// of this body). A literal with captures that is put into such a variable `x`, directly or through temporaries, or into a
+    /// field of an object made in `home(x)`, has to have its environment in `home(x)`. A literal without captures is a
+    /// constant and needs none. How long environments live once they are copied, returned or passed on is not judged here.
+    fn check_env_homes(&mut self) {
+        let body = self.body;
+        // The captures are the first arguments.
+        let args = body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).map(|(i, _)| Local(i as u32));
+        let captured: BTreeSet<Local> = args.zip(&body.env_modes).filter(|(_, m)| **m != crate::hir::CaptureMode::ByValue).map(|(l, _)| l).collect();
+        // For each local, the arenas of the literals with captures whose value it may hold.
+        let mut made: std::collections::BTreeMap<Local, Vec<&ArenaTarget>> = Default::default();
+        // `(destination, source)` of every copy or move of a whole value.
+        let mut copies: Vec<(&Place, Local, BlockId, usize)> = Vec::new();
+        // The objects each local names that were made in the arena of a captured variable.
+        let mut homed_objects: std::collections::BTreeMap<Local, Local> = Default::default();
+        for (bi, block) in body.blocks.iter().enumerate() {
+            let b = BlockId(bi as u32);
+            for (si, s) in block.stmts.iter().enumerate() {
+                match &s.kind {
+                    StmtKind::Assign(dst, Rvalue::Closure { captures, arena, .. }) => {
+                        if let ArenaTarget::Home(l) = arena {
+                            if !captured.contains(l) {
+                                self.err(Some(b), Some(si), format!("env home: `home(_{})` is not a variable captured by address or in the environment", l.0));
+                            }
+                        }
+                        if !captures.is_empty() && dst.is_bare() {
+                            made.entry(dst.local).or_default().push(arena);
+                            if captured.contains(&dst.local) && *arena != ArenaTarget::Home(dst.local) {
+                                self.err(Some(b), Some(si), format!("env home: the environment put into captured `_{}` is not in its arena", dst.local.0));
+                            }
+                        }
+                    }
+                    StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } if src.is_bare() => copies.push((dst, src.local, b, si)),
+                    StmtKind::Alloc { dst, arena: ArenaTarget::Home(x), .. } if captured.contains(x) => {
+                        homed_objects.insert(dst.local, *x);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        loop {
+            let mut grew = false;
+            for (dst, src, ..) in copies.iter().filter(|c| c.0.is_bare()) {
+                let from = made.get(src).cloned().unwrap_or_default();
+                let into = made.entry(dst.local).or_default();
+                for a in from {
+                    if !into.contains(&a) {
+                        into.push(a);
+                        grew = true;
+                    }
+                }
+            }
+            if !grew {
+                break;
+            }
+        }
+        for (dst, src, b, si) in copies {
+            let owner = if dst.is_bare() { captured.contains(&dst.local).then_some(dst.local) } else { homed_objects.get(&dst.local).copied() };
+            let Some(x) = owner else { continue };
+            if made.get(&src).is_some_and(|arenas| arenas.iter().any(|a| **a != ArenaTarget::Home(x))) {
+                self.err(Some(b), Some(si), format!("env home: a closure environment outside the arena of captured `_{}` is stored into it", x.0));
+            }
+        }
     }
 
     /// Value facts as a forward fixpoint from the entry block only (unreachable blocks are never analysed): `moved`

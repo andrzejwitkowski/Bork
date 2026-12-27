@@ -563,6 +563,15 @@ programs/build/closures/closure_type_argument.bork: 570..574 Cell<closure#0()->i
 programs/build/closures/closure_type_argument.bork: 602..606 Cell<Cell<closure#1()->i32>> Lexical LexicalScope(3)
 programs/build/closures/closure_type_argument.bork: 607..611 Cell<closure#1()->i32> Lexical LexicalScope(3)
 programs/build/closures/closure_type_argument.bork: 638..642 Cell<closure#2(i32)->i32> Lexical LexicalScope(3)
+programs/build/closures/closure_writes_block.bork: 203..204 N Dynamic Program
+programs/build/closures/closure_writes_byvalue.bork: 237..238 N Dynamic Program
+programs/build/closures/closure_writes_byvalue.bork: 258..260 Ob Lexical LexicalScope(2)
+programs/build/closures/closure_writes_callable.bork: 204..205 N Dynamic Program
+programs/build/closures/closure_writes_keeps_target.bork: 245..246 N Dynamic Program
+programs/build/closures/closure_writes_loop.bork: 170..171 N Dynamic Program
+programs/build/closures/closure_writes_pair_outer.bork: 178..179 N Dynamic Program
+programs/build/closures/closure_writes_returns.bork: 154..155 N Dynamic Program
+programs/build/closures/closure_writes_swap.bork: 188..189 N Dynamic Program
 programs/build/closures/fnonce_moves_object.bork: 295..299 Node Lexical LexicalScope(2)
 programs/build/closures/fnonce_ref_released_once.bork: 580..584 Node Dynamic Program
 programs/build/closures/inferred_arena_ref_parameter.bork: 572..576 Cell<ArenaRef<Node>> Lexical LexicalScope(4)

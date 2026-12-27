@@ -369,6 +369,13 @@ impl<'a> FnBuilder<'a> {
         if self.is_unit(e.ty) { Operand::Const(Const::Unit) } else { Operand::Copy(Place::local(dest)) }
     }
 
+    /// Whether `l` is a captured variable this closure body holds by address or in its environment. The captures are the
+    /// first parameters, right after the return local.
+    fn holds_captured(&self, l: Local) -> bool {
+        let k = (l.0 as usize).checked_sub(1);
+        k.is_some_and(|k| self.function.env_modes.get(k).is_some_and(|m| *m != crate::hir::CaptureMode::ByValue))
+    }
+
     /// A closure value (RFC 0007): each capture enters the environment according to its own [`CaptureMode`] (D1).
     fn make_closure(&mut self, e: &HirExpr, function: &str, captures: &[HirExpr], modes: &[crate::hir::CaptureMode], is_move: bool) -> Res<Operand> {
         use crate::hir::CaptureMode;
@@ -382,6 +389,8 @@ impl<'a> FnBuilder<'a> {
                 // A `&rw Vec` parameter's arena is the caller's: read it from the object at run time.
                 ArenaTarget::Home(h) if matches!(self.decl_sinks.get(h), Some(super::SinkKey::Other(ArenaTarget::ResultSink))) => ArenaTarget::ResultSink,
                 ArenaTarget::Home(h) if self.is_vec_class_ty(self.locals[h.0 as usize].ty) && (self.locals[h.0 as usize].kind == LocalKind::Arg || self.tcx.is_ref(self.locals[h.0 as usize].ty)) => ArenaTarget::ObjectArena(*h),
+                // A captured variable's arena is its owner's, not a region of this body (#565): lowering reads it from the environment.
+                ArenaTarget::Home(h) if self.holds_captured(*h) => ArenaTarget::Home(*h),
                 ArenaTarget::Home(h) => ArenaTarget::Region(self.locals[h.0 as usize].region),
                 other => other.clone(),
             }
