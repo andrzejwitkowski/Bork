@@ -1,0 +1,49 @@
+# What the runs said: 2114f33 against 1a8cf29 (src/), in this order: compare.sh, layouts.py, lockstep.py, lockstep.py against planted mistakes, cost.sh gate.
+same       corpus
+same       search
+same       flip
+same       flip_run
+same       p
+same       m
+same       b
+same       replay, verdicts and findings
+same       replay, inputs left out
+same       replay, carriers and other orders (for #572)
+same       many ways, verdicts and findings
+many ways: 864 inputs, 612 lose their ways, open edges in 612 before, 0 now, orders that differ 0 before, 0 now
+replay, open edges: 16 before, 0 now
+inputs in which a value lost its ways: 1
+case:p6_source	f
+
+layouts, before:
+{'not built after 15 seconds': 24, 'built, exit 7': 40}
+not built: 000000 000001 000011 000100 000101 000110 001000 001010 001100 001110 010000 010001 010011 010100 010101 010110 011000 011010 011100 011110 100110 101101 110110 111101
+
+layouts, now:
+{'built, exit 7': 64}
+not built: -
+
+20000 sequences, 1200000 steps, 19337 sequences reach Many
+answers about an object: 5995566 the same, 724 NEW proves less, 3710 T17, 0 NOT EXPLAINED
+  T17 at join sp 1521
+  T17 at set sp 492
+  T17 at clone sp 267
+  T17 at field sp 265
+  T17 at alias sp 196
+  T17 at load sp 191
+  T17 at vec sp 145
+  T17 at root sp 142
+
+
+caught	sp_check: Many is silent	answers about an object: 5536314 the same, 598 NEW proves less, 13970 T17, 449118 NOT EXPLAINED
+caught	pv_consistent: Many agrees with every owner	answers about an object: 5989180 the same, 724 NEW proves less, 3754 T17, 6342 NOT EXPLAINED
+MISSED	override: a known owner is a way out	answers about an object: 5995690 the same, 600 NEW proves less, 3710 T17, 0 NOT EXPLAINED
+caught	operand: a Many object does not count	answers about an object: 5994304 the same, 724 NEW proves less, 3743 T17, 1229 NOT EXPLAINED
+caught	bind: an earlier instance is forgotten	answers about an object: 5995825 the same, 156 NEW proves less, 3734 T17, 285 NOT EXPLAINED
+caught	copy: static storage	answers about an object: 5992845 the same, 709 NEW proves less, 3715 T17, 2731 NOT EXPLAINED
+caught	join: Many gets ways back	answers about an object: 5860375 the same, 549 NEW proves less, 3699 T17, 135377 NOT EXPLAINED
+
+input          base ms    new ms     new     A/A   peak MB base, new
+corpus0        104.688   105.042   +0.3%   -0.8%   16, 16  held
+chain4000      262.162   255.440   -2.6%   -1.3%   42, 42  held
+self1000       118.898   116.383   -2.1%   +0.0%   20, 20  held

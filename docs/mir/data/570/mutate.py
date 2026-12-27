@@ -1,5 +1,5 @@
 """mutate.py [WORD] : every rule of `Pv::Many` (#570) taken out, one at a time, on four copies of the compiler without LLVM below target/mutants. A mutation counts as caught only if the mutant
-compiled, tests started, and the test that is there for it failed. In the root of the worktree, as one job of scripts/guarded.sh. Exit 1 if one is not caught."""
+compiled, tests started, and the test that is there for it failed. In the root of the worktree, on its last commit, as one job of scripts/guarded.sh. Exit 1 if one is not caught."""
 import concurrent.futures as cf, os, pathlib, queue, re, shutil, subprocess, sys
 MANY = '(a, b) => Pv::Many { claims: a.claims() || b.claims() },'
 JOIN, PRODUCT = '                cap(a)\n            }\n            ' + MANY, 'both(x, y))).collect()),\n            ' + MANY
@@ -68,9 +68,8 @@ for n, _, a, _ in M: assert src[:at].count(a) == 1, f'{n}: {src[:at].count(a)} p
 free = queue.Queue()
 for i in range(4):
     d = work / str(i); (d / 'target').mkdir(parents=True, exist_ok=True); free.put(d)
-    for x in ('src', 'crates', 'tests', 'build'): shutil.rmtree(d / x, ignore_errors=True); shutil.copytree(root / x, d / x, ignore=shutil.ignore_patterns('target'))
-    for x in root.glob('*'):
-        if x.is_file() and (x.name.startswith('Cargo') or x.suffix == '.rs'): shutil.copy(x, d)
+    for x in ('src', 'crates', 'tests'): shutil.rmtree(d / x, ignore_errors=True)
+    subprocess.run(['bash', '-c', 'git archive HEAD | tar -x -C "$1"', '-', str(d)], check=True, cwd=root)
 def tests(d):
     p = subprocess.run(['cargo', 'test', '--no-default-features', '--lib', '--', '--test-threads=6', 'pv_tests', 'p6_tests', 'poison_marker_survives'], cwd=d, capture_output=True, text=True, timeout=600, env={**os.environ, 'CARGO_BUILD_JOBS': '4', 'CARGO_TARGET_DIR': str(d / 'target')})
     return p.returncode, p.stdout + p.stderr
