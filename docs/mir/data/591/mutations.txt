@@ -23,26 +23,29 @@
 22	caught	a slot is there without its object	block_values an_operation_that_needs_the_target_is_refused_after_the_observation
 23	caught	a callee does not go on to the target	block_values an_operation_that_needs_the_target_is_refused_after_the_observation
 24	caught	a closure depends on nothing it captured	block_values an_operation_that_needs_the_target_is_refused_after_the_observation
-25	caught	a copy of a closure is a new one	block_values an_operation_that_needs_the_target_is_refused_after_the_observation
-26	caught	a borrow of a handle is a new one	block_values an_operation_that_needs_the_target_is_refused_after_the_observation
-27	caught	an element depends on nothing its buffer does	an_element_depends_on_the_observation_its_buffer_was_reached_under
-28	caught	a view is no way to an element	an_element_depends_on_the_observation_its_buffer_was_reached_under
-29	caught	a copy of a buffer is a new one	an_element_depends_on_the_observation_its_buffer_was_reached_under
-30	caught	the lease of a call result depends on nothing	block_values a_call_result_does_not_outlive_the_region_of_the_call
-31	caught	a temporary after a join depends on what one path knows	block_values a_call_result_does_not_outlive_the_region_of_the_call
-32	caught	a returned handle may depend on a region	block_values a_returned_handle_does_not_depend_on_the_function
-33	caught	a returned handle may depend on an observation	block_values a_returned_handle_does_not_depend_on_the_function
-34	caught	nothing out of an `if`	--test block_values every_fixture
-35	caught	nothing out of a `when`	--test block_values every_fixture
-36	caught	nothing out of `?:`	--test block_values every_fixture
-37	caught	an inner block has the last word	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-38	caught	the handle is made for the place the value goes to	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-39	caught	every object ends with the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-40	caught	no object ends with the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-41	caught	a name of the block counts as one from before it	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-42	caught	a payload has no origin	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-43	caught	what a literal holds is where the literal is	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-44	caught	a payload is where its enum is	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-45	caught	wherever the value goes is around the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
-46	caught	the handle is made before the side is picked	block_values a_side_of_elvis_is_picked_before_its_handle_is_made
-47 mutations: {'caught': 47}
+25	caught	a handle the closure owns depends on the variable	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+26	caught	a slice is a new array	block_values an_element_of_an_array_of_the_object_needs_the_object
+27	caught	only objects lead to one	block_values an_operation_that_needs_the_target_is_refused_after_the_observation
+28	caught	an array of handles is a new one	block_values an_element_of_an_array_of_the_object_needs_the_object
+29	caught	what a closure hands back does not depend on it	an_object_from_a_closure_depends_on_what_the_closure_does
+30	caught	an element depends on nothing its buffer does	an_element_depends_on_the_observation_its_buffer_was_reached_under
+31	caught	a view is no way to an element	an_element_depends_on_the_observation_its_buffer_was_reached_under
+32	caught	a copy of a buffer is a new one	an_element_depends_on_the_observation_its_buffer_was_reached_under
+33	caught	the lease of a call result depends on nothing	block_values a_call_result_does_not_outlive_the_region_of_the_call
+34	caught	a temporary after a join depends on what one path knows	block_values a_call_result_does_not_outlive_the_region_of_the_call
+35	caught	a returned handle may depend on a region	block_values a_returned_handle_does_not_depend_on_the_function
+36	caught	a returned handle may depend on an observation	block_values a_returned_handle_does_not_depend_on_the_function
+37	caught	nothing out of an `if`	--test block_values every_fixture
+38	caught	nothing out of a `when`	--test block_values every_fixture
+39	caught	nothing out of `?:`	--test block_values every_fixture
+40	caught	an inner block has the last word	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+41	caught	the handle is made for the place the value goes to	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+42	caught	every object ends with the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+43	caught	no object ends with the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+44	caught	a name of the block counts as one from before it	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+45	caught	a payload has no origin	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+46	caught	what a literal holds is where the literal is	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+47	caught	a payload is where its enum is	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+48	caught	wherever the value goes is around the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+49	caught	the handle is made before the side is picked	block_values a_side_of_elvis_is_picked_before_its_handle_is_made
+50 mutations: {'caught': 50}
