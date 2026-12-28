@@ -70,6 +70,10 @@ impl<'a> FnBuilder<'a> {
             self.note_returned(lhs);
             return self.note_returned(rhs);
         }
+        // The converted handle is made for the result, and so is the one it is made from: a call would make it for the iteration of a loop.
+        if let HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) = &e.kind {
+            return self.note_returned(inner);
+        }
         for v in blocks_of(e).into_iter().filter_map(value_of) {
             self.note_returned(v);
         }

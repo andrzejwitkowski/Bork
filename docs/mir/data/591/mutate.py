@@ -148,6 +148,7 @@ runner.MUTATIONS = [
     ("only the outermost expression is returned", LEAVE, "            self.note_returned(v);\n", "            let _ = v;\n", runs("returned_last_handle")),
     ("a returned call is made for the loop", "src/mir/build/expr.rs", "        if self.returned.contains(&id) {\n            return ArenaTarget::ResultSink;\n        }\n", "", runs("returned_last_handle")),
     ("a returned conversion is made for the loop", "src/mir/build/expr.rs", "if self.returned.contains(&e.id) { ArenaTarget::ResultSink } else { self.sink.clone() }", "self.sink.clone()", runs("returned_in_a_loop_as_the_other_kind")),
+    ("a conversion is where the returned value begins", LEAVE, "            return self.note_returned(inner);\n", "            let _ = inner;\n", runs("returned_in_a_loop_and_converted")),
     ("a call is handed on for where the value goes", LEAVE, "                Some(given) => given.clone(),", "                Some(_) => at.into,", mir(FROZEN)),
     ("a name from before the block is made anew", LEAVE, "if self.is_before(l, &at) || !self.in_if_val(", "if !self.in_if_val(", mir("a_name_from_before_an_if_val_is_handed_on_as_it_is")),
     ("the left side of `?:` is always for the target", LEAVE, "Some(here) if self.younger(sink, here) =>", "Some(here) if false && self.younger(sink, here) =>", runs("left_of_elvis_for_a_younger_target")),

@@ -1,0 +1,39 @@
+// exit: 7
+// A call in a `return` in a loop gives an `ArenaRef`, and the function returns a `Ref`. The call makes its handle for the result as well: one for the
+// iteration would be `Weak`, and gone before the conversion.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+fun take(k: &rw K): ArenaRef<N> {
+    val r: ArenaRef<N> = k.peer
+    k.peer = None
+    return r
+}
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun idOf(r: Ref<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun plain(k: &rw K): Ref<N> {
+    while (true) { return take(&rw k) }
+    return None
+}
+fun later(k: &rw K): Ref<N> {
+    for (i in 0..3) {
+        if (i == 1) { return take(&rw k) }
+    }
+    return None
+}
+fun block(k: &rw K, a: Ref<N>): Ref<N> {
+    while (true) { return if val z = a { take(&rw k) } else { None } }
+    return None
+}
+fun main(): i32 {
+    val a: Ref<N> = N(1)
+    var k = K(None)
+    fill(&rw k)
+    if (idOf(plain(&rw k)) != 7) { return 101 }
+    fill(&rw k)
+    if (idOf(later(&rw k)) != 7) { return 102 }
+    fill(&rw k)
+    return idOf(block(&rw k, a))
+}

@@ -219,9 +219,6 @@ def expected(name):
 
 # Not known to be younger: the left side is made for it, is `Weak` there, and the object ends before the question. So the right side runs. The same on `main` and before PR A.
 LIMITS = {f'elvis|{t}|{l}|ArenaRef|?:': 'rhs 7' for t in ('one from a call', 'one from a closure', 'one in a field', 'one observed') for l in ('the last handle', 'out of an if val')}
-# A call in a `return` in a loop whose result is converted from `ArenaRef` to `Ref`: the call is given the arena of the iteration and not that of the result. The same on `main`,
-# and without a block. Without the loop it is 7.
-LIMITS |= {f'handed|{leaf}|{sink}|ArenaRef-Ref|{b}': '0' for leaf in ('call', 'left of ?:', 'right of ?:') for sink in ('return in while', 'return in for') for b in BLOCK if (leaf, sink) != ('right of ?:', 'return in for')}
 
 
 def known_refusal(name):

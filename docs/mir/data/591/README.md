@@ -109,8 +109,8 @@ as on `main`, and with a literal in place of the call all 48 are right (`outer_s
 
 `base` is `main` @ `6b1f5b9`.
 
-- **The route.** The value of an `if val` takes the one of PR A. The value of a `return` is made for the result of the function, whatever blocks and loops it
-  goes through. A call is handed on for the arena it was given; if that is the arena of an object that a variable names, the object is copied to a
+- **The route.** The value of an `if val` takes the one of PR A. The value of a `return` is made for the result of the function, whatever blocks, loops and
+  conversions it goes through. A call is handed on for the arena it was given; if that is the arena of an object that a variable names, the object is copied to a
   temporary after the arguments and before the call. A name from before the block goes on as it is.
 - **`keep`** (RFC 0008 §5.5). PR A gave every value that is read from an object of the block a new handle, for the region around the block. If that is younger
   than the target, a `Strong` `ArenaRef` became `Weak`. Now it goes on unchanged, with its lease. The verifier does not take the builder's word for it:
@@ -127,6 +127,5 @@ program is compiled.
 
 **What stays** (`LIMITS` in `blocks.py`): the target of `?:` comes from a call, a closure or a field, or is observed. The right side runs although the left one is there, as on `main` and
 before PR A. `docs/memory-model.md` says how to write it. Listed for the review after the
-refactoring in #568. And a call in a `return` in a loop that is converted from `ArenaRef` to `Ref`
-(`while (true) { return take(k) }`) is still given the arena of the iteration: `None` for the last handle, as on `main`, with or without a block. A call or a `val` as the value of a plain `if` or `when` stays
+refactoring in #568. A call or a `val` as the value of a plain `if` or `when` stays
 refused (#534). `m?.f` makes a handle of its own, as before; `if val x = m { x.f }` keeps the one that is there.

@@ -1,4 +1,4 @@
-program	bork-main	bork-b
+program	bork-main	bork-c
 kept||direct|val|ArenaRef|twin	7	7
 kept||direct|val|Ref|twin	7	7
 kept||direct|val|ArenaRef|if	7	7
@@ -2108,15 +2108,15 @@ handed|call|return in while|ArenaRef-ArenaRef|if in if val	verifier	7
 handed|call|return in while|ArenaRef-ArenaRef|if val in if	0	7
 handed|call|return in while|ArenaRef-ArenaRef|if val in if val	0	7
 handed|call|return in while|ArenaRef-ArenaRef|when in if val	verifier	7
-handed|call|return in while|ArenaRef-Ref|twin	0	0
-handed|call|return in while|ArenaRef-Ref|if val	0	0
-handed|call|return in while|ArenaRef-Ref|else of if val	0	0
-handed|call|return in while|ArenaRef-Ref|two bindings	0	0
-handed|call|return in while|ArenaRef-Ref|if	0	0
-handed|call|return in while|ArenaRef-Ref|if in if val	0	0
-handed|call|return in while|ArenaRef-Ref|if val in if	0	0
-handed|call|return in while|ArenaRef-Ref|if val in if val	0	0
-handed|call|return in while|ArenaRef-Ref|when in if val	0	0
+handed|call|return in while|ArenaRef-Ref|twin	0	7
+handed|call|return in while|ArenaRef-Ref|if val	0	7
+handed|call|return in while|ArenaRef-Ref|else of if val	0	7
+handed|call|return in while|ArenaRef-Ref|two bindings	0	7
+handed|call|return in while|ArenaRef-Ref|if	0	7
+handed|call|return in while|ArenaRef-Ref|if in if val	0	7
+handed|call|return in while|ArenaRef-Ref|if val in if	0	7
+handed|call|return in while|ArenaRef-Ref|if val in if val	0	7
+handed|call|return in while|ArenaRef-Ref|when in if val	0	7
 handed|call|return in while|Ref-ArenaRef|twin	0	7
 handed|call|return in while|Ref-ArenaRef|if val	0	7
 handed|call|return in while|Ref-ArenaRef|else of if val	0	7
@@ -2144,15 +2144,15 @@ handed|call|return in for|ArenaRef-ArenaRef|if in if val	verifier	7
 handed|call|return in for|ArenaRef-ArenaRef|if val in if	0	7
 handed|call|return in for|ArenaRef-ArenaRef|if val in if val	0	7
 handed|call|return in for|ArenaRef-ArenaRef|when in if val	verifier	7
-handed|call|return in for|ArenaRef-Ref|twin	0	0
-handed|call|return in for|ArenaRef-Ref|if val	0	0
-handed|call|return in for|ArenaRef-Ref|else of if val	0	0
-handed|call|return in for|ArenaRef-Ref|two bindings	0	0
-handed|call|return in for|ArenaRef-Ref|if	0	0
-handed|call|return in for|ArenaRef-Ref|if in if val	0	0
-handed|call|return in for|ArenaRef-Ref|if val in if	0	0
-handed|call|return in for|ArenaRef-Ref|if val in if val	0	0
-handed|call|return in for|ArenaRef-Ref|when in if val	0	0
+handed|call|return in for|ArenaRef-Ref|twin	0	7
+handed|call|return in for|ArenaRef-Ref|if val	0	7
+handed|call|return in for|ArenaRef-Ref|else of if val	0	7
+handed|call|return in for|ArenaRef-Ref|two bindings	0	7
+handed|call|return in for|ArenaRef-Ref|if	0	7
+handed|call|return in for|ArenaRef-Ref|if in if val	0	7
+handed|call|return in for|ArenaRef-Ref|if val in if	0	7
+handed|call|return in for|ArenaRef-Ref|if val in if val	0	7
+handed|call|return in for|ArenaRef-Ref|when in if val	0	7
 handed|call|return in for|Ref-ArenaRef|twin	0	7
 handed|call|return in for|Ref-ArenaRef|if val	0	7
 handed|call|return in for|Ref-ArenaRef|else of if val	0	7
@@ -3224,15 +3224,15 @@ handed|left of ?:|return in while|ArenaRef-ArenaRef|if in if val	verifier	7
 handed|left of ?:|return in while|ArenaRef-ArenaRef|if val in if	0	7
 handed|left of ?:|return in while|ArenaRef-ArenaRef|if val in if val	0	7
 handed|left of ?:|return in while|ArenaRef-ArenaRef|when in if val	verifier	7
-handed|left of ?:|return in while|ArenaRef-Ref|twin	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|if val	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|else of if val	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|two bindings	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|if	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|if in if val	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|if val in if	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|if val in if val	0	0
-handed|left of ?:|return in while|ArenaRef-Ref|when in if val	0	0
+handed|left of ?:|return in while|ArenaRef-Ref|twin	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|if val	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|else of if val	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|two bindings	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|if	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|if in if val	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|if val in if	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|if val in if val	0	7
+handed|left of ?:|return in while|ArenaRef-Ref|when in if val	0	7
 handed|left of ?:|return in while|Ref-ArenaRef|twin	0	7
 handed|left of ?:|return in while|Ref-ArenaRef|if val	0	7
 handed|left of ?:|return in while|Ref-ArenaRef|else of if val	0	7
@@ -3260,15 +3260,15 @@ handed|left of ?:|return in for|ArenaRef-ArenaRef|if in if val	verifier	7
 handed|left of ?:|return in for|ArenaRef-ArenaRef|if val in if	0	7
 handed|left of ?:|return in for|ArenaRef-ArenaRef|if val in if val	0	7
 handed|left of ?:|return in for|ArenaRef-ArenaRef|when in if val	verifier	7
-handed|left of ?:|return in for|ArenaRef-Ref|twin	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|if val	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|else of if val	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|two bindings	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|if	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|if in if val	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|if val in if	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|if val in if val	0	0
-handed|left of ?:|return in for|ArenaRef-Ref|when in if val	0	0
+handed|left of ?:|return in for|ArenaRef-Ref|twin	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|if val	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|else of if val	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|two bindings	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|if	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|if in if val	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|if val in if	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|if val in if val	0	7
+handed|left of ?:|return in for|ArenaRef-Ref|when in if val	0	7
 handed|left of ?:|return in for|Ref-ArenaRef|twin	0	7
 handed|left of ?:|return in for|Ref-ArenaRef|if val	0	7
 handed|left of ?:|return in for|Ref-ArenaRef|else of if val	0	7
@@ -3476,15 +3476,15 @@ handed|right of ?:|return in while|ArenaRef-ArenaRef|if in if val	verifier	7
 handed|right of ?:|return in while|ArenaRef-ArenaRef|if val in if	0	7
 handed|right of ?:|return in while|ArenaRef-ArenaRef|if val in if val	0	7
 handed|right of ?:|return in while|ArenaRef-ArenaRef|when in if val	verifier	7
-handed|right of ?:|return in while|ArenaRef-Ref|twin	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|if val	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|else of if val	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|two bindings	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|if	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|if in if val	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|if val in if	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|if val in if val	0	0
-handed|right of ?:|return in while|ArenaRef-Ref|when in if val	0	0
+handed|right of ?:|return in while|ArenaRef-Ref|twin	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|if val	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|else of if val	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|two bindings	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|if	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|if in if val	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|if val in if	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|if val in if val	0	7
+handed|right of ?:|return in while|ArenaRef-Ref|when in if val	0	7
 handed|right of ?:|return in while|Ref-ArenaRef|twin	0	7
 handed|right of ?:|return in while|Ref-ArenaRef|if val	0	7
 handed|right of ?:|return in while|Ref-ArenaRef|else of if val	0	7
@@ -3626,12 +3626,10 @@ elvis|a variable|nothing|Ref|?:	rhs 7	rhs 7
 #	8	elvis	known limit
 #	52	elvis	right
 #	60	elvis twin	right
-#	40	handed	known limit
 #	126	handed	known refusal
-#	1242	handed	right
-#	5	handed twin	known limit
-#	171	handed twin	right
+#	1282	handed	right
+#	176	handed twin	right
 #	1440	kept	right
 #	480	kept twin	right
-#	636	differ from the base
+#	681	differ from the base
 # 3624 programs, 0 bad
