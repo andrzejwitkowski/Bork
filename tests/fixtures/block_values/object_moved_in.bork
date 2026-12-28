@@ -1,0 +1,22 @@
+// exit: 7
+// An object that a call gave back: the block cannot tell where it lives.
+class N { id: i32 }
+class K { id: i32
+ peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(k: K): K { return k }
+fun g(q: K): i32 {
+    val r: ArenaRef<N> = if (true) {
+        val o = same(move q)
+        o.peer
+    } else { None }
+    return idOf(r)
+}
+fun main(): i32 {
+    var k = K(1, None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        k.peer = n
+    }
+    return g(move k)
+}

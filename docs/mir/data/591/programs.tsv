@@ -1,0 +1,1543 @@
+program	BASE	NEW
+field-if-val-AA	use after free	right
+field-if-val-RR	use after free	right
+field-if-val-AR	right	right
+field-if-val-RA	right	right
+field-if-var-AA	use after free	right
+field-if-var-RR	use after free	right
+field-if-ret-AA	right	right
+field-if-ret-RR	right	right
+field-if-arg-AA	use after free	right
+field-if-arg-RR	use after free	right
+field-if-arg-AR	right	right
+field-if-arg-RA	right	right
+field-if-store-AA	use after free	right
+field-if-store-RR	use after free	right
+field-if-store-AR	right	right
+field-if-store-RA	right	right
+field-if-ctor-AA	use after free	right
+field-if-ctor-RR	use after free	right
+field-if-clos-AA	use after free	right
+field-if-clos-RR	use after free	right
+field-if-loop-AA	use after free	right
+field-if-loop-RR	use after free	right
+field-if-loop-AR	right	right
+field-if-loop-RA	right	right
+field-when-val-AA	use after free	right
+field-when-val-RR	use after free	right
+field-when-val-AR	right	right
+field-when-val-RA	right	right
+field-when-var-AA	use after free	right
+field-when-var-RR	use after free	right
+field-when-ret-AA	right	right
+field-when-ret-RR	right	right
+field-when-arg-AA	use after free	right
+field-when-arg-RR	use after free	right
+field-when-arg-AR	right	right
+field-when-arg-RA	right	right
+field-when-store-AA	use after free	right
+field-when-store-RR	use after free	right
+field-when-store-AR	right	right
+field-when-store-RA	right	right
+field-when-ctor-AA	use after free	right
+field-when-ctor-RR	use after free	right
+field-when-clos-AA	use after free	right
+field-when-clos-RR	use after free	right
+field-when-loop-AA	use after free	right
+field-when-loop-RR	use after free	right
+field-when-loop-AR	right	right
+field-when-loop-RA	right	right
+safe-if-val-AA	right	right
+safe-if-val-RR	right	right
+safe-if-val-AR	right	right
+safe-if-val-RA	right	right
+safe-if-var-AA	right	right
+safe-if-var-RR	right	right
+safe-if-ret-AA	right	right
+safe-if-ret-RR	right	right
+safe-if-arg-AA	right	right
+safe-if-arg-RR	right	right
+safe-if-arg-AR	right	right
+safe-if-arg-RA	right	right
+safe-if-store-AA	right	right
+safe-if-store-RR	right	right
+safe-if-store-AR	right	right
+safe-if-store-RA	right	right
+safe-if-ctor-AA	right	right
+safe-if-ctor-RR	right	right
+safe-if-clos-AA	right	right
+safe-if-clos-RR	right	right
+safe-if-loop-AA	right	right
+safe-if-loop-RR	right	right
+safe-if-loop-AR	right	right
+safe-if-loop-RA	right	right
+safe-when-val-AA	right	right
+safe-when-val-RR	right	right
+safe-when-val-AR	right	right
+safe-when-val-RA	right	right
+safe-when-var-AA	right	right
+safe-when-var-RR	right	right
+safe-when-ret-AA	right	right
+safe-when-ret-RR	right	right
+safe-when-arg-AA	right	right
+safe-when-arg-RR	right	right
+safe-when-arg-AR	right	right
+safe-when-arg-RA	right	right
+safe-when-store-AA	right	right
+safe-when-store-RR	right	right
+safe-when-store-AR	right	right
+safe-when-store-RA	right	right
+safe-when-ctor-AA	right	right
+safe-when-ctor-RR	right	right
+safe-when-clos-AA	right	right
+safe-when-clos-RR	right	right
+safe-when-loop-AA	right	right
+safe-when-loop-RR	right	right
+safe-when-loop-AR	right	right
+safe-when-loop-RA	right	right
+safe2-if-val-AA	right	right
+safe2-if-val-RR	right	right
+safe2-if-val-AR	right	right
+safe2-if-val-RA	right	right
+safe2-if-var-AA	right	right
+safe2-if-var-RR	right	right
+safe2-if-ret-AA	right	right
+safe2-if-ret-RR	right	right
+safe2-if-arg-AA	right	right
+safe2-if-arg-RR	right	right
+safe2-if-arg-AR	right	right
+safe2-if-arg-RA	right	right
+safe2-if-store-AA	right	right
+safe2-if-store-RR	right	right
+safe2-if-store-AR	right	right
+safe2-if-store-RA	right	right
+safe2-if-ctor-AA	right	right
+safe2-if-ctor-RR	right	right
+safe2-if-clos-AA	right	right
+safe2-if-clos-RR	right	right
+safe2-if-loop-AA	right	right
+safe2-if-loop-RR	right	right
+safe2-if-loop-AR	right	right
+safe2-if-loop-RA	right	right
+safe2-when-val-AA	right	right
+safe2-when-val-RR	right	right
+safe2-when-val-AR	right	right
+safe2-when-val-RA	right	right
+safe2-when-var-AA	right	right
+safe2-when-var-RR	right	right
+safe2-when-ret-AA	right	right
+safe2-when-ret-RR	right	right
+safe2-when-arg-AA	right	right
+safe2-when-arg-RR	right	right
+safe2-when-arg-AR	right	right
+safe2-when-arg-RA	right	right
+safe2-when-store-AA	right	right
+safe2-when-store-RR	right	right
+safe2-when-store-AR	right	right
+safe2-when-store-RA	right	right
+safe2-when-ctor-AA	right	right
+safe2-when-ctor-RR	right	right
+safe2-when-clos-AA	right	right
+safe2-when-clos-RR	right	right
+safe2-when-loop-AA	right	right
+safe2-when-loop-RR	right	right
+safe2-when-loop-AR	right	right
+safe2-when-loop-RA	right	right
+safe_field-if-val-AA	right	right
+safe_field-if-val-RR	right	right
+safe_field-if-val-AR	right	right
+safe_field-if-val-RA	right	right
+safe_field-if-var-AA	right	right
+safe_field-if-var-RR	right	right
+safe_field-if-ret-AA	right	right
+safe_field-if-ret-RR	right	right
+safe_field-if-arg-AA	right	right
+safe_field-if-arg-RR	right	right
+safe_field-if-arg-AR	right	right
+safe_field-if-arg-RA	right	right
+safe_field-if-store-AA	right	right
+safe_field-if-store-RR	right	right
+safe_field-if-store-AR	right	right
+safe_field-if-store-RA	right	right
+safe_field-if-ctor-AA	right	right
+safe_field-if-ctor-RR	right	right
+safe_field-if-clos-AA	right	right
+safe_field-if-clos-RR	right	right
+safe_field-if-loop-AA	right	right
+safe_field-if-loop-RR	right	right
+safe_field-if-loop-AR	right	right
+safe_field-if-loop-RA	right	right
+safe_field-when-val-AA	right	right
+safe_field-when-val-RR	right	right
+safe_field-when-val-AR	right	right
+safe_field-when-val-RA	right	right
+safe_field-when-var-AA	right	right
+safe_field-when-var-RR	right	right
+safe_field-when-ret-AA	right	right
+safe_field-when-ret-RR	right	right
+safe_field-when-arg-AA	right	right
+safe_field-when-arg-RR	right	right
+safe_field-when-arg-AR	right	right
+safe_field-when-arg-RA	right	right
+safe_field-when-store-AA	right	right
+safe_field-when-store-RR	right	right
+safe_field-when-store-AR	right	right
+safe_field-when-store-RA	right	right
+safe_field-when-ctor-AA	right	right
+safe_field-when-ctor-RR	right	right
+safe_field-when-clos-AA	right	right
+safe_field-when-clos-RR	right	right
+safe_field-when-loop-AA	right	right
+safe_field-when-loop-RR	right	right
+safe_field-when-loop-AR	right	right
+safe_field-when-loop-RA	right	right
+named-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-val-AR	right	right
+named-if-val-RA	right	right
+named-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-arg-AR	right	right
+named-if-arg-RA	right	right
+named-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-store-AR	right	right
+named-if-store-RA	right	right
+named-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-if-loop-AR	right	right
+named-if-loop-RA	right	right
+named-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-val-AR	right	right
+named-when-val-RA	right	right
+named-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-arg-AR	right	right
+named-when-arg-RA	right	right
+named-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-store-AR	right	right
+named-when-store-RA	right	right
+named-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named-when-loop-AR	right	right
+named-when-loop-RA	right	right
+named_ty-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-val-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-val-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-arg-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-arg-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-store-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-store-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-loop-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-if-loop-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-val-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-val-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-arg-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-arg-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-store-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-store-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-loop-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_ty-when-loop-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-val-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-val-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-arg-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-arg-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-store-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-store-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-loop-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-if-loop-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-val-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-val-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-arg-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-arg-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-store-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-store-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-loop-AR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+named_var-when-loop-RA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-val-AR	right	right
+handle-if-val-RA	right	right
+handle-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-arg-AR	right	right
+handle-if-arg-RA	right	right
+handle-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-store-AR	right	right
+handle-if-store-RA	right	right
+handle-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-if-loop-AR	right	right
+handle-if-loop-RA	right	right
+handle-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-val-AR	right	right
+handle-when-val-RA	right	right
+handle-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-arg-AR	right	right
+handle-when-arg-RA	right	right
+handle-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-store-AR	right	right
+handle-when-store-RA	right	right
+handle-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+handle-when-loop-AR	right	right
+handle-when-loop-RA	right	right
+elvis-if-val-AA	use after free	right
+elvis-if-val-RR	use after free	right
+elvis-if-val-AR	right	right
+elvis-if-val-RA	right	right
+elvis-if-var-AA	use after free	right
+elvis-if-var-RR	use after free	right
+elvis-if-ret-AA	right	right
+elvis-if-ret-RR	right	right
+elvis-if-arg-AA	use after free	right
+elvis-if-arg-RR	use after free	right
+elvis-if-arg-AR	right	right
+elvis-if-arg-RA	right	right
+elvis-if-store-AA	use after free	right
+elvis-if-store-RR	use after free	right
+elvis-if-store-AR	right	right
+elvis-if-store-RA	right	right
+elvis-if-ctor-AA	use after free	right
+elvis-if-ctor-RR	use after free	right
+elvis-if-clos-AA	use after free	right
+elvis-if-clos-RR	use after free	right
+elvis-if-loop-AA	use after free	right
+elvis-if-loop-RR	use after free	right
+elvis-if-loop-AR	right	right
+elvis-if-loop-RA	right	right
+elvis-when-val-AA	use after free	right
+elvis-when-val-RR	use after free	right
+elvis-when-val-AR	right	right
+elvis-when-val-RA	right	right
+elvis-when-var-AA	use after free	right
+elvis-when-var-RR	use after free	right
+elvis-when-ret-AA	right	right
+elvis-when-ret-RR	right	right
+elvis-when-arg-AA	use after free	right
+elvis-when-arg-RR	use after free	right
+elvis-when-arg-AR	right	right
+elvis-when-arg-RA	right	right
+elvis-when-store-AA	use after free	right
+elvis-when-store-RR	use after free	right
+elvis-when-store-AR	right	right
+elvis-when-store-RA	right	right
+elvis-when-ctor-AA	use after free	right
+elvis-when-ctor-RR	use after free	right
+elvis-when-clos-AA	use after free	right
+elvis-when-clos-RR	use after free	right
+elvis-when-loop-AA	use after free	right
+elvis-when-loop-RR	use after free	right
+elvis-when-loop-AR	right	right
+elvis-when-loop-RA	right	right
+elvis_named-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-val-AR	right	right
+elvis_named-if-val-RA	right	right
+elvis_named-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-arg-AR	right	right
+elvis_named-if-arg-RA	right	right
+elvis_named-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-store-AR	right	right
+elvis_named-if-store-RA	right	right
+elvis_named-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-if-loop-AR	right	right
+elvis_named-if-loop-RA	right	right
+elvis_named-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-val-AR	right	right
+elvis_named-when-val-RA	right	right
+elvis_named-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-arg-AR	right	right
+elvis_named-when-arg-RA	right	right
+elvis_named-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-store-AR	right	right
+elvis_named-when-store-RA	right	right
+elvis_named-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+elvis_named-when-loop-AR	right	right
+elvis_named-when-loop-RA	right	right
+elvis_safe-if-val-AA	right	right
+elvis_safe-if-val-RR	right	right
+elvis_safe-if-val-AR	right	right
+elvis_safe-if-val-RA	right	right
+elvis_safe-if-var-AA	right	right
+elvis_safe-if-var-RR	right	right
+elvis_safe-if-ret-AA	right	right
+elvis_safe-if-ret-RR	right	right
+elvis_safe-if-arg-AA	right	right
+elvis_safe-if-arg-RR	right	right
+elvis_safe-if-arg-AR	right	right
+elvis_safe-if-arg-RA	right	right
+elvis_safe-if-store-AA	right	right
+elvis_safe-if-store-RR	right	right
+elvis_safe-if-store-AR	right	right
+elvis_safe-if-store-RA	right	right
+elvis_safe-if-ctor-AA	right	right
+elvis_safe-if-ctor-RR	right	right
+elvis_safe-if-clos-AA	right	right
+elvis_safe-if-clos-RR	right	right
+elvis_safe-if-loop-AA	right	right
+elvis_safe-if-loop-RR	right	right
+elvis_safe-if-loop-AR	right	right
+elvis_safe-if-loop-RA	right	right
+elvis_safe-when-val-AA	right	right
+elvis_safe-when-val-RR	right	right
+elvis_safe-when-val-AR	right	right
+elvis_safe-when-val-RA	right	right
+elvis_safe-when-var-AA	right	right
+elvis_safe-when-var-RR	right	right
+elvis_safe-when-ret-AA	right	right
+elvis_safe-when-ret-RR	right	right
+elvis_safe-when-arg-AA	right	right
+elvis_safe-when-arg-RR	right	right
+elvis_safe-when-arg-AR	right	right
+elvis_safe-when-arg-RA	right	right
+elvis_safe-when-store-AA	right	right
+elvis_safe-when-store-RR	right	right
+elvis_safe-when-store-AR	right	right
+elvis_safe-when-store-RA	right	right
+elvis_safe-when-ctor-AA	right	right
+elvis_safe-when-ctor-RR	right	right
+elvis_safe-when-clos-AA	right	right
+elvis_safe-when-clos-RR	right	right
+elvis_safe-when-loop-AA	right	right
+elvis_safe-when-loop-RR	right	right
+elvis_safe-when-loop-AR	right	right
+elvis_safe-when-loop-RA	right	right
+array-if-val-AA	right	right
+array-if-val-RR	right	right
+array-if-val-AR	right	right
+array-if-val-RA	right	right
+array-if-var-AA	right	right
+array-if-var-RR	right	right
+array-if-ret-AA	right	right
+array-if-ret-RR	right	right
+array-if-arg-AA	right	right
+array-if-arg-RR	right	right
+array-if-arg-AR	right	right
+array-if-arg-RA	right	right
+array-if-store-AA	right	right
+array-if-store-RR	right	right
+array-if-store-AR	right	right
+array-if-store-RA	right	right
+array-if-ctor-AA	right	right
+array-if-ctor-RR	right	right
+array-if-clos-AA	right	right
+array-if-clos-RR	right	right
+array-if-loop-AA	right	right
+array-if-loop-RR	right	right
+array-if-loop-AR	right	right
+array-if-loop-RA	right	right
+array-when-val-AA	right	right
+array-when-val-RR	right	right
+array-when-val-AR	right	right
+array-when-val-RA	right	right
+array-when-var-AA	right	right
+array-when-var-RR	right	right
+array-when-ret-AA	right	right
+array-when-ret-RR	right	right
+array-when-arg-AA	right	right
+array-when-arg-RR	right	right
+array-when-arg-AR	right	right
+array-when-arg-RA	right	right
+array-when-store-AA	right	right
+array-when-store-RR	right	right
+array-when-store-AR	right	right
+array-when-store-RA	right	right
+array-when-ctor-AA	right	right
+array-when-ctor-RR	right	right
+array-when-clos-AA	right	right
+array-when-clos-RR	right	right
+array-when-loop-AA	right	right
+array-when-loop-RR	right	right
+array-when-loop-AR	right	right
+array-when-loop-RA	right	right
+array_lit-if-val-AA	right	right
+array_lit-if-val-RR	right	right
+array_lit-if-val-AR	right	right
+array_lit-if-val-RA	right	right
+array_lit-if-var-AA	right	right
+array_lit-if-var-RR	right	right
+array_lit-if-ret-AA	right	right
+array_lit-if-ret-RR	right	right
+array_lit-if-arg-AA	right	right
+array_lit-if-arg-RR	right	right
+array_lit-if-arg-AR	right	right
+array_lit-if-arg-RA	right	right
+array_lit-if-store-AA	right	right
+array_lit-if-store-RR	right	right
+array_lit-if-store-AR	right	right
+array_lit-if-store-RA	right	right
+array_lit-if-ctor-AA	right	right
+array_lit-if-ctor-RR	right	right
+array_lit-if-clos-AA	right	right
+array_lit-if-clos-RR	right	right
+array_lit-if-loop-AA	right	right
+array_lit-if-loop-RR	right	right
+array_lit-if-loop-AR	right	right
+array_lit-if-loop-RA	right	right
+array_lit-when-val-AA	right	right
+array_lit-when-val-RR	right	right
+array_lit-when-val-AR	right	right
+array_lit-when-val-RA	right	right
+array_lit-when-var-AA	right	right
+array_lit-when-var-RR	right	right
+array_lit-when-ret-AA	right	right
+array_lit-when-ret-RR	right	right
+array_lit-when-arg-AA	right	right
+array_lit-when-arg-RR	right	right
+array_lit-when-arg-AR	right	right
+array_lit-when-arg-RA	right	right
+array_lit-when-store-AA	right	right
+array_lit-when-store-RR	right	right
+array_lit-when-store-AR	right	right
+array_lit-when-store-RA	right	right
+array_lit-when-ctor-AA	right	right
+array_lit-when-ctor-RR	right	right
+array_lit-when-clos-AA	right	right
+array_lit-when-clos-RR	right	right
+array_lit-when-loop-AA	right	right
+array_lit-when-loop-RR	right	right
+array_lit-when-loop-AR	right	right
+array_lit-when-loop-RA	right	right
+inner-if-val-AA	use after free	right
+inner-if-val-RR	use after free	right
+inner-if-val-AR	right	right
+inner-if-val-RA	right	right
+inner-if-var-AA	use after free	right
+inner-if-var-RR	use after free	right
+inner-if-ret-AA	right	right
+inner-if-ret-RR	right	right
+inner-if-arg-AA	use after free	right
+inner-if-arg-RR	use after free	right
+inner-if-arg-AR	right	right
+inner-if-arg-RA	right	right
+inner-if-store-AA	use after free	right
+inner-if-store-RR	use after free	right
+inner-if-store-AR	right	right
+inner-if-store-RA	right	right
+inner-if-ctor-AA	use after free	right
+inner-if-ctor-RR	use after free	right
+inner-if-clos-AA	use after free	right
+inner-if-clos-RR	use after free	right
+inner-if-loop-AA	use after free	right
+inner-if-loop-RR	use after free	right
+inner-if-loop-AR	right	right
+inner-if-loop-RA	right	right
+inner-when-val-AA	use after free	right
+inner-when-val-RR	use after free	right
+inner-when-val-AR	right	right
+inner-when-val-RA	right	right
+inner-when-var-AA	use after free	right
+inner-when-var-RR	use after free	right
+inner-when-ret-AA	right	right
+inner-when-ret-RR	right	right
+inner-when-arg-AA	use after free	right
+inner-when-arg-RR	use after free	right
+inner-when-arg-AR	right	right
+inner-when-arg-RA	right	right
+inner-when-store-AA	use after free	right
+inner-when-store-RR	use after free	right
+inner-when-store-AR	right	right
+inner-when-store-RA	right	right
+inner-when-ctor-AA	use after free	right
+inner-when-ctor-RR	use after free	right
+inner-when-clos-AA	use after free	right
+inner-when-clos-RR	use after free	right
+inner-when-loop-AA	use after free	right
+inner-when-loop-RR	use after free	right
+inner-when-loop-AR	right	right
+inner-when-loop-RA	right	right
+inner_same-if-val-AA	right	right
+inner_same-if-val-RR	right	right
+inner_same-if-val-AR	right	right
+inner_same-if-val-RA	right	right
+inner_same-if-var-AA	right	right
+inner_same-if-var-RR	right	right
+inner_same-if-ret-AA	right	right
+inner_same-if-ret-RR	right	right
+inner_same-if-arg-AA	right	right
+inner_same-if-arg-RR	right	right
+inner_same-if-arg-AR	right	right
+inner_same-if-arg-RA	right	right
+inner_same-if-store-AA	right	right
+inner_same-if-store-RR	right	right
+inner_same-if-store-AR	right	right
+inner_same-if-store-RA	right	right
+inner_same-if-ctor-AA	right	right
+inner_same-if-ctor-RR	right	right
+inner_same-if-clos-AA	right	right
+inner_same-if-clos-RR	right	right
+inner_same-if-loop-AA	right	right
+inner_same-if-loop-RR	right	right
+inner_same-if-loop-AR	right	right
+inner_same-if-loop-RA	right	right
+inner_same-when-val-AA	right	right
+inner_same-when-val-RR	right	right
+inner_same-when-val-AR	right	right
+inner_same-when-val-RA	right	right
+inner_same-when-var-AA	right	right
+inner_same-when-var-RR	right	right
+inner_same-when-ret-AA	right	right
+inner_same-when-ret-RR	right	right
+inner_same-when-arg-AA	right	right
+inner_same-when-arg-RR	right	right
+inner_same-when-arg-AR	right	right
+inner_same-when-arg-RA	right	right
+inner_same-when-store-AA	right	right
+inner_same-when-store-RR	right	right
+inner_same-when-store-AR	right	right
+inner_same-when-store-RA	right	right
+inner_same-when-ctor-AA	right	right
+inner_same-when-ctor-RR	right	right
+inner_same-when-clos-AA	right	right
+inner_same-when-clos-RR	right	right
+inner_same-when-loop-AA	right	right
+inner_same-when-loop-RR	right	right
+inner_same-when-loop-AR	right	right
+inner_same-when-loop-RA	right	right
+borrow-if-val-AA	use after free	right
+borrow-if-val-RR	use after free	right
+borrow-if-val-AR	right	right
+borrow-if-val-RA	right	right
+borrow-if-var-AA	use after free	right
+borrow-if-var-RR	use after free	right
+borrow-if-ret-AA	right	right
+borrow-if-ret-RR	right	right
+borrow-if-arg-AA	use after free	right
+borrow-if-arg-RR	use after free	right
+borrow-if-arg-AR	right	right
+borrow-if-arg-RA	right	right
+borrow-if-store-AA	use after free	right
+borrow-if-store-RR	use after free	right
+borrow-if-store-AR	right	right
+borrow-if-store-RA	right	right
+borrow-if-ctor-AA	use after free	right
+borrow-if-ctor-RR	use after free	right
+borrow-if-clos-AA	use after free	right
+borrow-if-clos-RR	use after free	right
+borrow-if-loop-AA	use after free	right
+borrow-if-loop-RR	use after free	right
+borrow-if-loop-AR	right	right
+borrow-if-loop-RA	right	right
+borrow-when-val-AA	use after free	right
+borrow-when-val-RR	use after free	right
+borrow-when-val-AR	right	right
+borrow-when-val-RA	right	right
+borrow-when-var-AA	use after free	right
+borrow-when-var-RR	use after free	right
+borrow-when-ret-AA	right	right
+borrow-when-ret-RR	right	right
+borrow-when-arg-AA	use after free	right
+borrow-when-arg-RR	use after free	right
+borrow-when-arg-AR	right	right
+borrow-when-arg-RA	right	right
+borrow-when-store-AA	use after free	right
+borrow-when-store-RR	use after free	right
+borrow-when-store-AR	right	right
+borrow-when-store-RA	right	right
+borrow-when-ctor-AA	use after free	right
+borrow-when-ctor-RR	use after free	right
+borrow-when-clos-AA	use after free	right
+borrow-when-clos-RR	use after free	right
+borrow-when-loop-AA	use after free	right
+borrow-when-loop-RR	use after free	right
+borrow-when-loop-AR	right	right
+borrow-when-loop-RA	right	right
+payload-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-val-AR	right	right
+payload-if-val-RA	right	right
+payload-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-arg-AR	right	right
+payload-if-arg-RA	right	right
+payload-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-store-AR	right	right
+payload-if-store-RA	right	right
+payload-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-if-loop-AR	right	right
+payload-if-loop-RA	right	right
+payload-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-val-AR	right	right
+payload-when-val-RA	right	right
+payload-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-arg-AR	right	right
+payload-when-arg-RA	right	right
+payload-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-store-AR	right	right
+payload-when-store-RA	right	right
+payload-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload-when-loop-AR	right	right
+payload-when-loop-RA	right	right
+taken-if-val-AA	right	right
+taken-if-val-RR	right	right
+taken-if-val-AR	right	right
+taken-if-val-RA	right	right
+taken-if-var-AA	right	right
+taken-if-var-RR	right	right
+taken-if-ret-AA	right	right
+taken-if-ret-RR	right	right
+taken-if-arg-AA	right	right
+taken-if-arg-RR	right	right
+taken-if-arg-AR	right	right
+taken-if-arg-RA	right	right
+taken-if-store-AA	right	right
+taken-if-store-RR	right	right
+taken-if-store-AR	right	right
+taken-if-store-RA	right	right
+taken-if-ctor-AA	right	right
+taken-if-ctor-RR	right	right
+taken-if-clos-AA	right	right
+taken-if-clos-RR	right	right
+taken-if-loop-AA	right	right
+taken-if-loop-RR	right	right
+taken-if-loop-AR	right	right
+taken-if-loop-RA	right	right
+taken-when-val-AA	right	right
+taken-when-val-RR	right	right
+taken-when-val-AR	right	right
+taken-when-val-RA	right	right
+taken-when-var-AA	right	right
+taken-when-var-RR	right	right
+taken-when-ret-AA	right	right
+taken-when-ret-RR	right	right
+taken-when-arg-AA	right	right
+taken-when-arg-RR	right	right
+taken-when-arg-AR	right	right
+taken-when-arg-RA	right	right
+taken-when-store-AA	right	right
+taken-when-store-RR	right	right
+taken-when-store-AR	right	right
+taken-when-store-RA	right	right
+taken-when-ctor-AA	right	right
+taken-when-ctor-RR	right	right
+taken-when-clos-AA	right	right
+taken-when-clos-RR	right	right
+taken-when-loop-AA	right	right
+taken-when-loop-RR	right	right
+taken-when-loop-AR	right	right
+taken-when-loop-RA	right	right
+lit-if-val-AA	right	right
+lit-if-val-RR	right	right
+lit-if-val-AR	right	right
+lit-if-val-RA	right	right
+lit-if-var-AA	right	right
+lit-if-var-RR	right	right
+lit-if-ret-AA	right	right
+lit-if-ret-RR	right	right
+lit-if-arg-AA	right	right
+lit-if-arg-RR	right	right
+lit-if-arg-AR	right	right
+lit-if-arg-RA	right	right
+lit-if-store-AA	right	right
+lit-if-store-RR	right	right
+lit-if-store-AR	right	right
+lit-if-store-RA	right	right
+lit-if-ctor-AA	right	right
+lit-if-ctor-RR	right	right
+lit-if-clos-AA	right	right
+lit-if-clos-RR	right	right
+lit-if-loop-AA	right	right
+lit-if-loop-RR	right	right
+lit-if-loop-AR	right	right
+lit-if-loop-RA	right	right
+lit-when-val-AA	right	right
+lit-when-val-RR	right	right
+lit-when-val-AR	right	right
+lit-when-val-RA	right	right
+lit-when-var-AA	right	right
+lit-when-var-RR	right	right
+lit-when-ret-AA	right	right
+lit-when-ret-RR	right	right
+lit-when-arg-AA	right	right
+lit-when-arg-RR	right	right
+lit-when-arg-AR	right	right
+lit-when-arg-RA	right	right
+lit-when-store-AA	right	right
+lit-when-store-RR	right	right
+lit-when-store-AR	right	right
+lit-when-store-RA	right	right
+lit-when-ctor-AA	right	right
+lit-when-ctor-RR	right	right
+lit-when-clos-AA	right	right
+lit-when-clos-RR	right	right
+lit-when-loop-AA	right	right
+lit-when-loop-RR	right	right
+lit-when-loop-AR	right	right
+lit-when-loop-RA	right	right
+lit_temp-if-val-AA	right	right
+lit_temp-if-val-RR	right	right
+lit_temp-if-val-AR	right	right
+lit_temp-if-val-RA	right	right
+lit_temp-if-var-AA	right	right
+lit_temp-if-var-RR	right	right
+lit_temp-if-ret-AA	right	right
+lit_temp-if-ret-RR	right	right
+lit_temp-if-arg-AA	right	right
+lit_temp-if-arg-RR	right	right
+lit_temp-if-arg-AR	right	right
+lit_temp-if-arg-RA	right	right
+lit_temp-if-store-AA	right	right
+lit_temp-if-store-RR	right	right
+lit_temp-if-store-AR	right	right
+lit_temp-if-store-RA	right	right
+lit_temp-if-ctor-AA	right	right
+lit_temp-if-ctor-RR	right	right
+lit_temp-if-clos-AA	right	right
+lit_temp-if-clos-RR	right	right
+lit_temp-if-loop-AA	right	right
+lit_temp-if-loop-RR	right	right
+lit_temp-if-loop-AR	right	right
+lit_temp-if-loop-RA	right	right
+lit_temp-when-val-AA	right	right
+lit_temp-when-val-RR	right	right
+lit_temp-when-val-AR	right	right
+lit_temp-when-val-RA	right	right
+lit_temp-when-var-AA	right	right
+lit_temp-when-var-RR	right	right
+lit_temp-when-ret-AA	right	right
+lit_temp-when-ret-RR	right	right
+lit_temp-when-arg-AA	right	right
+lit_temp-when-arg-RR	right	right
+lit_temp-when-arg-AR	right	right
+lit_temp-when-arg-RA	right	right
+lit_temp-when-store-AA	right	right
+lit_temp-when-store-RR	right	right
+lit_temp-when-store-AR	right	right
+lit_temp-when-store-RA	right	right
+lit_temp-when-ctor-AA	right	right
+lit_temp-when-ctor-RR	right	right
+lit_temp-when-clos-AA	right	right
+lit_temp-when-clos-RR	right	right
+lit_temp-when-loop-AA	right	right
+lit_temp-when-loop-RR	right	right
+lit_temp-when-loop-AR	right	right
+lit_temp-when-loop-RA	right	right
+call_inner-if-val-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-val-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-val-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-val-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-var-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-var-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-ret-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-ret-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-arg-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-arg-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-arg-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-arg-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-store-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-store-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-store-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-store-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-ctor-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-ctor-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-clos-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-clos-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-loop-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-loop-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-loop-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-if-loop-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-val-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-val-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-val-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-val-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-var-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-var-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-ret-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-ret-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-arg-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-arg-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-arg-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-arg-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-store-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-store-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-store-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-store-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-ctor-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-ctor-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-clos-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-clos-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-loop-AA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-loop-RR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-loop-AR	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+call_inner-when-loop-RA	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)	verifier: SP: _N has no proven protection path at the safepoint (its provenance is unknown)
+inner_named-if-val-AA	use after free	right
+inner_named-if-val-RR	use after free	right
+inner_named-if-val-AR	right	right
+inner_named-if-val-RA	right	right
+inner_named-if-var-AA	use after free	right
+inner_named-if-var-RR	use after free	right
+inner_named-if-ret-AA	right	right
+inner_named-if-ret-RR	right	right
+inner_named-if-arg-AA	use after free	right
+inner_named-if-arg-RR	use after free	right
+inner_named-if-arg-AR	right	right
+inner_named-if-arg-RA	right	right
+inner_named-if-store-AA	use after free	right
+inner_named-if-store-RR	use after free	right
+inner_named-if-store-AR	right	right
+inner_named-if-store-RA	right	right
+inner_named-if-ctor-AA	use after free	right
+inner_named-if-ctor-RR	use after free	right
+inner_named-if-clos-AA	use after free	right
+inner_named-if-clos-RR	use after free	right
+inner_named-if-loop-AA	use after free	right
+inner_named-if-loop-RR	use after free	right
+inner_named-if-loop-AR	right	right
+inner_named-if-loop-RA	right	right
+inner_named-when-val-AA	use after free	right
+inner_named-when-val-RR	use after free	right
+inner_named-when-val-AR	right	right
+inner_named-when-val-RA	right	right
+inner_named-when-var-AA	use after free	right
+inner_named-when-var-RR	use after free	right
+inner_named-when-ret-AA	right	right
+inner_named-when-ret-RR	right	right
+inner_named-when-arg-AA	use after free	right
+inner_named-when-arg-RR	use after free	right
+inner_named-when-arg-AR	right	right
+inner_named-when-arg-RA	right	right
+inner_named-when-store-AA	use after free	right
+inner_named-when-store-RR	use after free	right
+inner_named-when-store-AR	right	right
+inner_named-when-store-RA	right	right
+inner_named-when-ctor-AA	use after free	right
+inner_named-when-ctor-RR	use after free	right
+inner_named-when-clos-AA	use after free	right
+inner_named-when-clos-RR	use after free	right
+inner_named-when-loop-AA	use after free	right
+inner_named-when-loop-RR	use after free	right
+inner_named-when-loop-AR	right	right
+inner_named-when-loop-RA	right	right
+inner_ref-if-val-AA	use after free	right
+inner_ref-if-val-RR	use after free	right
+inner_ref-if-val-AR	right	right
+inner_ref-if-val-RA	right	right
+inner_ref-if-var-AA	use after free	right
+inner_ref-if-var-RR	use after free	right
+inner_ref-if-ret-AA	right	right
+inner_ref-if-ret-RR	right	right
+inner_ref-if-arg-AA	use after free	right
+inner_ref-if-arg-RR	use after free	right
+inner_ref-if-arg-AR	right	right
+inner_ref-if-arg-RA	right	right
+inner_ref-if-store-AA	use after free	right
+inner_ref-if-store-RR	use after free	right
+inner_ref-if-store-AR	right	right
+inner_ref-if-store-RA	right	right
+inner_ref-if-ctor-AA	use after free	right
+inner_ref-if-ctor-RR	use after free	right
+inner_ref-if-clos-AA	use after free	right
+inner_ref-if-clos-RR	use after free	right
+inner_ref-if-loop-AA	use after free	right
+inner_ref-if-loop-RR	use after free	right
+inner_ref-if-loop-AR	right	right
+inner_ref-if-loop-RA	right	right
+inner_ref-when-val-AA	use after free	right
+inner_ref-when-val-RR	use after free	right
+inner_ref-when-val-AR	right	right
+inner_ref-when-val-RA	right	right
+inner_ref-when-var-AA	use after free	right
+inner_ref-when-var-RR	use after free	right
+inner_ref-when-ret-AA	right	right
+inner_ref-when-ret-RR	right	right
+inner_ref-when-arg-AA	use after free	right
+inner_ref-when-arg-RR	use after free	right
+inner_ref-when-arg-AR	right	right
+inner_ref-when-arg-RA	right	right
+inner_ref-when-store-AA	use after free	right
+inner_ref-when-store-RR	use after free	right
+inner_ref-when-store-AR	right	right
+inner_ref-when-store-RA	right	right
+inner_ref-when-ctor-AA	use after free	right
+inner_ref-when-ctor-RR	use after free	right
+inner_ref-when-clos-AA	use after free	right
+inner_ref-when-clos-RR	use after free	right
+inner_ref-when-loop-AA	use after free	right
+inner_ref-when-loop-RR	use after free	right
+inner_ref-when-loop-AR	right	right
+inner_ref-when-loop-RA	right	right
+payload_call-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-val-AR	right	right
+payload_call-if-val-RA	right	right
+payload_call-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-arg-AR	right	right
+payload_call-if-arg-RA	right	right
+payload_call-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-store-AR	right	right
+payload_call-if-store-RA	right	right
+payload_call-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-if-loop-AR	right	right
+payload_call-if-loop-RA	right	right
+payload_call-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-val-AR	right	right
+payload_call-when-val-RA	right	right
+payload_call-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-arg-AR	right	right
+payload_call-when-arg-RA	right	right
+payload_call-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-store-AR	right	right
+payload_call-when-store-RA	right	right
+payload_call-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_call-when-loop-AR	right	right
+payload_call-when-loop-RA	right	right
+payload_lit-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-val-AR	right	right
+payload_lit-if-val-RA	right	right
+payload_lit-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-arg-AR	right	right
+payload_lit-if-arg-RA	right	right
+payload_lit-if-store-AA	right	right
+payload_lit-if-store-RR	right	right
+payload_lit-if-store-AR	right	right
+payload_lit-if-store-RA	right	right
+payload_lit-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-if-loop-AR	right	right
+payload_lit-if-loop-RA	right	right
+payload_lit-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-val-AR	right	right
+payload_lit-when-val-RA	right	right
+payload_lit-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-arg-AR	right	right
+payload_lit-when-arg-RA	right	right
+payload_lit-when-store-AA	right	right
+payload_lit-when-store-RR	right	right
+payload_lit-when-store-AR	right	right
+payload_lit-when-store-RA	right	right
+payload_lit-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+payload_lit-when-loop-AR	right	right
+payload_lit-when-loop-RA	right	right
+nullable-if-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-val-AR	right	right
+nullable-if-val-RA	right	right
+nullable-if-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-arg-AR	right	right
+nullable-if-arg-RA	right	right
+nullable-if-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-store-AR	right	right
+nullable-if-store-RA	right	right
+nullable-if-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-if-loop-AR	right	right
+nullable-if-loop-RA	right	right
+nullable-when-val-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-val-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-val-AR	right	right
+nullable-when-val-RA	right	right
+nullable-when-var-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-var-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-ret-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-ret-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-arg-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-arg-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-arg-AR	right	right
+nullable-when-arg-RA	right	right
+nullable-when-store-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-store-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-store-AR	right	right
+nullable-when-store-RA	right	right
+nullable-when-ctor-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-ctor-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-clos-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-clos-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-loop-AA	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-loop-RR	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	right
+nullable-when-loop-AR	right	right
+nullable-when-loop-RA	right	right
+deep-if-val-AA	use after free	right
+deep-if-val-RR	use after free	right
+deep-if-val-AR	right	right
+deep-if-val-RA	right	right
+deep-if-var-AA	use after free	right
+deep-if-var-RR	use after free	right
+deep-if-ret-AA	right	right
+deep-if-ret-RR	right	right
+deep-if-arg-AA	use after free	right
+deep-if-arg-RR	use after free	right
+deep-if-arg-AR	right	right
+deep-if-arg-RA	right	right
+deep-if-store-AA	use after free	right
+deep-if-store-RR	use after free	right
+deep-if-store-AR	right	right
+deep-if-store-RA	right	right
+deep-if-ctor-AA	use after free	right
+deep-if-ctor-RR	use after free	right
+deep-if-clos-AA	use after free	right
+deep-if-clos-RR	use after free	right
+deep-if-loop-AA	use after free	right
+deep-if-loop-RR	use after free	right
+deep-if-loop-AR	right	right
+deep-if-loop-RA	right	right
+deep-when-val-AA	use after free	right
+deep-when-val-RR	use after free	right
+deep-when-val-AR	right	right
+deep-when-val-RA	right	right
+deep-when-var-AA	use after free	right
+deep-when-var-RR	use after free	right
+deep-when-ret-AA	right	right
+deep-when-ret-RR	right	right
+deep-when-arg-AA	use after free	right
+deep-when-arg-RR	use after free	right
+deep-when-arg-AR	right	right
+deep-when-arg-RA	right	right
+deep-when-store-AA	use after free	right
+deep-when-store-RR	use after free	right
+deep-when-store-AR	right	right
+deep-when-store-RA	right	right
+deep-when-ctor-AA	use after free	right
+deep-when-ctor-RR	use after free	right
+deep-when-clos-AA	use after free	right
+deep-when-clos-RR	use after free	right
+deep-when-loop-AA	use after free	right
+deep-when-loop-RR	use after free	right
+deep-when-loop-AR	right	right
+deep-when-loop-RA	right	right
+outer-if-val-AA	right	right
+outer-if-val-RR	right	right
+outer-if-val-AR	right	right
+outer-if-val-RA	right	right
+outer-if-var-AA	right	right
+outer-if-var-RR	right	right
+outer-if-ret-AA	right	right
+outer-if-ret-RR	right	right
+outer-if-arg-AA	right	right
+outer-if-arg-RR	right	right
+outer-if-arg-AR	right	right
+outer-if-arg-RA	right	right
+outer-if-store-AA	right	right
+outer-if-store-RR	right	right
+outer-if-store-AR	right	right
+outer-if-store-RA	right	right
+outer-if-ctor-AA	right	right
+outer-if-ctor-RR	right	right
+outer-if-clos-AA	right	right
+outer-if-clos-RR	right	right
+outer-if-loop-AA	right	right
+outer-if-loop-RR	right	right
+outer-if-loop-AR	right	right
+outer-if-loop-RA	right	right
+outer-when-val-AA	right	right
+outer-when-val-RR	right	right
+outer-when-val-AR	right	right
+outer-when-val-RA	right	right
+outer-when-var-AA	right	right
+outer-when-var-RR	right	right
+outer-when-ret-AA	right	right
+outer-when-ret-RR	right	right
+outer-when-arg-AA	right	right
+outer-when-arg-RR	right	right
+outer-when-arg-AR	right	right
+outer-when-arg-RA	right	right
+outer-when-store-AA	right	right
+outer-when-store-RR	right	right
+outer-when-store-AR	right	right
+outer-when-store-RA	right	right
+outer-when-ctor-AA	right	right
+outer-when-ctor-RR	right	right
+outer-when-clos-AA	right	right
+outer-when-clos-RR	right	right
+outer-when-loop-AA	right	right
+outer-when-loop-RR	right	right
+outer-when-loop-AR	right	right
+outer-when-loop-RA	right	right
+outer_set-if-val-AA	use after free	use after free
+outer_set-if-val-RR	use after free	use after free
+outer_set-if-val-AR	right	right
+outer_set-if-val-RA	right	right
+outer_set-if-var-AA	use after free	use after free
+outer_set-if-var-RR	use after free	use after free
+outer_set-if-ret-AA	right	right
+outer_set-if-ret-RR	right	right
+outer_set-if-arg-AA	use after free	use after free
+outer_set-if-arg-RR	use after free	use after free
+outer_set-if-arg-AR	right	right
+outer_set-if-arg-RA	right	right
+outer_set-if-store-AA	use after free	use after free
+outer_set-if-store-RR	use after free	use after free
+outer_set-if-store-AR	right	right
+outer_set-if-store-RA	right	right
+outer_set-if-ctor-AA	use after free	use after free
+outer_set-if-ctor-RR	use after free	use after free
+outer_set-if-clos-AA	use after free	use after free
+outer_set-if-clos-RR	use after free	use after free
+outer_set-if-loop-AA	use after free	use after free
+outer_set-if-loop-RR	use after free	use after free
+outer_set-if-loop-AR	right	right
+outer_set-if-loop-RA	right	right
+outer_set-when-val-AA	use after free	use after free
+outer_set-when-val-RR	use after free	use after free
+outer_set-when-val-AR	right	right
+outer_set-when-val-RA	right	right
+outer_set-when-var-AA	use after free	use after free
+outer_set-when-var-RR	use after free	use after free
+outer_set-when-ret-AA	right	right
+outer_set-when-ret-RR	right	right
+outer_set-when-arg-AA	use after free	use after free
+outer_set-when-arg-RR	use after free	use after free
+outer_set-when-arg-AR	right	right
+outer_set-when-arg-RA	right	right
+outer_set-when-store-AA	use after free	use after free
+outer_set-when-store-RR	use after free	use after free
+outer_set-when-store-AR	right	right
+outer_set-when-store-RA	right	right
+outer_set-when-ctor-AA	use after free	use after free
+outer_set-when-ctor-RR	use after free	use after free
+outer_set-when-clos-AA	use after free	use after free
+outer_set-when-clos-RR	use after free	use after free
+outer_set-when-loop-AA	use after free	use after free
+outer_set-when-loop-RR	use after free	use after free
+outer_set-when-loop-AR	right	right
+outer_set-when-loop-RA	right	right
+outer_set_lit-if-val-AA	right	right
+outer_set_lit-if-val-RR	right	right
+outer_set_lit-if-val-AR	right	right
+outer_set_lit-if-val-RA	right	right
+outer_set_lit-if-var-AA	right	right
+outer_set_lit-if-var-RR	right	right
+outer_set_lit-if-ret-AA	right	right
+outer_set_lit-if-ret-RR	right	right
+outer_set_lit-if-arg-AA	right	right
+outer_set_lit-if-arg-RR	right	right
+outer_set_lit-if-arg-AR	right	right
+outer_set_lit-if-arg-RA	right	right
+outer_set_lit-if-store-AA	right	right
+outer_set_lit-if-store-RR	right	right
+outer_set_lit-if-store-AR	right	right
+outer_set_lit-if-store-RA	right	right
+outer_set_lit-if-ctor-AA	right	right
+outer_set_lit-if-ctor-RR	right	right
+outer_set_lit-if-clos-AA	right	right
+outer_set_lit-if-clos-RR	right	right
+outer_set_lit-if-loop-AA	right	right
+outer_set_lit-if-loop-RR	right	right
+outer_set_lit-if-loop-AR	right	right
+outer_set_lit-if-loop-RA	right	right
+outer_set_lit-when-val-AA	right	right
+outer_set_lit-when-val-RR	right	right
+outer_set_lit-when-val-AR	right	right
+outer_set_lit-when-val-RA	right	right
+outer_set_lit-when-var-AA	right	right
+outer_set_lit-when-var-RR	right	right
+outer_set_lit-when-ret-AA	right	right
+outer_set_lit-when-ret-RR	right	right
+outer_set_lit-when-arg-AA	right	right
+outer_set_lit-when-arg-RR	right	right
+outer_set_lit-when-arg-AR	right	right
+outer_set_lit-when-arg-RA	right	right
+outer_set_lit-when-store-AA	right	right
+outer_set_lit-when-store-RR	right	right
+outer_set_lit-when-store-AR	right	right
+outer_set_lit-when-store-RA	right	right
+outer_set_lit-when-ctor-AA	right	right
+outer_set_lit-when-ctor-RR	right	right
+outer_set_lit-when-clos-AA	right	right
+outer_set_lit-when-clos-RR	right	right
+outer_set_lit-when-loop-AA	right	right
+outer_set_lit-when-loop-RR	right	right
+outer_set_lit-when-loop-AR	right	right
+outer_set_lit-when-loop-RA	right	right
+object-if-val-AA	right	right
+object-if-val-RR	right	right
+object-if-val-AR	right	right
+object-if-val-RA	right	right
+object-if-var-AA	right	right
+object-if-var-RR	right	right
+object-if-ret-AA	right	right
+object-if-ret-RR	right	right
+object-if-arg-AA	right	right
+object-if-arg-RR	right	right
+object-if-arg-AR	right	right
+object-if-arg-RA	right	right
+object-if-store-AA	right	right
+object-if-store-RR	right	right
+object-if-store-AR	right	right
+object-if-store-RA	right	right
+object-if-ctor-AA	right	right
+object-if-ctor-RR	right	right
+object-if-clos-AA	right	right
+object-if-clos-RR	right	right
+object-if-loop-AA	right	right
+object-if-loop-RR	right	right
+object-if-loop-AR	right	right
+object-if-loop-RA	right	right
+object-when-val-AA	right	right
+object-when-val-RR	right	right
+object-when-val-AR	right	right
+object-when-val-RA	right	right
+object-when-var-AA	right	right
+object-when-var-RR	right	right
+object-when-ret-AA	right	right
+object-when-ret-RR	right	right
+object-when-arg-AA	right	right
+object-when-arg-RR	right	right
+object-when-arg-AR	right	right
+object-when-arg-RA	right	right
+object-when-store-AA	right	right
+object-when-store-RR	right	right
+object-when-store-AR	right	right
+object-when-store-RA	right	right
+object-when-ctor-AA	right	right
+object-when-ctor-RR	right	right
+object-when-clos-AA	right	right
+object-when-clos-RR	right	right
+object-when-loop-AA	right	right
+object-when-loop-RR	right	right
+object-when-loop-AR	right	right
+object-when-loop-RA	right	right
+object_moved-if-val-AA	right	right
+object_moved-if-val-RR	right	right
+object_moved-if-val-AR	right	right
+object_moved-if-val-RA	right	right
+object_moved-if-var-AA	right	right
+object_moved-if-var-RR	right	right
+object_moved-if-ret-AA	right	right
+object_moved-if-ret-RR	right	right
+object_moved-if-arg-AA	right	right
+object_moved-if-arg-RR	right	right
+object_moved-if-arg-AR	right	right
+object_moved-if-arg-RA	right	right
+object_moved-if-store-AA	right	right
+object_moved-if-store-RR	right	right
+object_moved-if-store-AR	right	right
+object_moved-if-store-RA	right	right
+object_moved-if-ctor-AA	right	right
+object_moved-if-ctor-RR	right	right
+object_moved-if-clos-AA	right	right
+object_moved-if-clos-RR	right	right
+object_moved-if-loop-AA	right	right
+object_moved-if-loop-RR	right	right
+object_moved-if-loop-AR	right	right
+object_moved-if-loop-RA	right	right
+object_moved-when-val-AA	right	right
+object_moved-when-val-RR	right	right
+object_moved-when-val-AR	right	right
+object_moved-when-val-RA	right	right
+object_moved-when-var-AA	right	right
+object_moved-when-var-RR	right	right
+object_moved-when-ret-AA	right	right
+object_moved-when-ret-RR	right	right
+object_moved-when-arg-AA	right	right
+object_moved-when-arg-RR	right	right
+object_moved-when-arg-AR	right	right
+object_moved-when-arg-RA	right	right
+object_moved-when-store-AA	right	right
+object_moved-when-store-RR	right	right
+object_moved-when-store-AR	right	right
+object_moved-when-store-RA	right	right
+object_moved-when-ctor-AA	right	right
+object_moved-when-ctor-RR	right	right
+object_moved-when-clos-AA	right	right
+object_moved-when-clos-RR	right	right
+object_moved-when-loop-AA	right	right
+object_moved-when-loop-RR	right	right
+object_moved-when-loop-AR	right	right
+object_moved-when-loop-RA	right	right
+# 948	right -> right
+# 240	verifier -> verifier
+# 196	use after free -> right
+# 124	verifier -> right
+# 28	use after free -> use after free
+# 1536 programs, 0 worse or wrong: []

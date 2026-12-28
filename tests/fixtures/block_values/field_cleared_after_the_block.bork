@@ -1,0 +1,25 @@
+// exit: 7
+// The value keeps what it read from an outer object, also when the field is cleared afterwards.
+class N { id: i32 }
+class K { id: i32
+ peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(k: K): K { return k }
+fun g(k: &rw K): i32 {
+    val r: ArenaRef<N> = if (true) {
+        // The block has an arena of its own.
+        val t = K(3, None)
+        t.id = 4
+        k.peer
+    } else { None }
+    k.peer = None
+    return idOf(r)
+}
+fun main(): i32 {
+    var k = K(1, None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        k.peer = n
+    }
+    return g(&rw k)
+}

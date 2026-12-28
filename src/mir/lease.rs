@@ -4,7 +4,7 @@
 //!
 //! - **Must-owner** (`f`, `buf_id`): which arena an object handle, an `arenaOf` value or a `Buf` belongs to. Used where
 //!   equality must be *proven* (buffer grow and store). A join keeps a fact only when both sides agree.
-//! - **May-target** (`refs`, `carrier`, the targets of live temporaries and observations): the set of arenas a `Ref` may
+//! - **May-target** (`refs`, the targets of live temporaries and observations): the set of arenas a `Ref` may
 //!   point into. A join is the union. A local with no entry, or an entry holding [`Own::AnyScoped`], is *unknown and may
 //!   be scoped*; every consumer treats it as every `DynamicScoped` arena of the body. Unknown is never safe. An unknown target of an
 //!   adaptive `Ref` is [`Own::NotScoped`] while no such `Ref` can have been made into one of them (`adap_open`, #530).
@@ -23,6 +23,7 @@ use super::body::*;
 
 mod storage;
 mod calls;
+mod ends;
 #[cfg(test)]
 mod buf_tests;
 #[cfg(test)]
@@ -38,6 +39,7 @@ mod storage_laws;
 #[cfg(test)]
 mod storage_model;
 use calls::{BufEffects, BufResult, Contracts, OwnerReq};
+use ends::{join_ends, unknown_end, End, Ends};
 use storage::{Bufs, Fact, Store};
 use crate::ty::{TyCtx, TyData, TyId};
 
@@ -170,7 +172,7 @@ struct Obs {
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Lease {
     target: Tg,
-    carrier: Tg,
+    carrier: Ends,
     /// #483: the targets of the lease that come from a `Clone` (directly, or moved on from a temporary that held one); `AnyScoped` when the
     /// cloned source was unknown. Empty for a call result and any other origin. Kept apart from `target`, which also holds the other
     /// paths' targets after a join: only these are judged as a clone when the lease is moved into a variable.
@@ -384,8 +386,9 @@ struct S {
     f: BTreeMap<Local, Own>,
     /// May-targets of a `Ref` local. Missing means unknown.
     refs: BTreeMap<Local, Tg>,
-    /// May-carried owners of a `Ref` local (the arenas whose kind the handle can have).
-    carrier: BTreeMap<Local, Tg>,
+    /// Whose end may end what a `Ref` local, or one that leads to an object, holds (`ends.rs`): the arenas whose kind the handle can have, what keeps the
+    /// arena of the object, the observation it was read under. Obligations, never evidence; missing means unknown (#591).
+    carrier: BTreeMap<Local, Ends>,
     /// Scoped targets a closure value captured (a missing entry captures none).
     caps: BTreeMap<Local, Tg>,
     /// #482 (A): locals carrying a closure/holder whose captured `Ref` targets may hide a scoped `Ref` from this body.
@@ -545,12 +548,6 @@ fn agree<V: Copy + PartialEq>(a: &BTreeMap<Local, V>, b: &BTreeMap<Local, V>) ->
     a.iter().filter_map(|(l, x)| (b.get(l) == Some(x)).then_some((*l, *x))).collect()
 }
 
-/// Union on the locals both sides know. A local known on one side only has no entry after the join, and no entry means
-/// unknown: a known fact joined with an unknown one is unknown.
-fn union_known(a: &BTreeMap<Local, Tg>, b: &BTreeMap<Local, Tg>) -> BTreeMap<Local, Tg> {
-    a.iter().filter_map(|(l, x)| b.get(l).map(|y| (*l, x.union(y).copied().collect()))).collect()
-}
-
 /// Union of may-sets where a missing entry means "none".
 fn union_all<K: Ord + Clone, V: Ord + Copy>(a: &BTreeMap<K, BTreeSet<V>>, b: &BTreeMap<K, BTreeSet<V>>) -> BTreeMap<K, BTreeSet<V>> {
     let mut out = a.clone();
@@ -670,7 +667,7 @@ fn join(a: &S, b: &S) -> S {
     S {
         f,
         refs,
-        carrier: union_known(&a.carrier, &b.carrier),
+        carrier: join_ends(&a.carrier, &b.carrier),
         caps: union_all(&a.caps, &b.caps),
         caps_opaque: a.caps_opaque.union(&b.caps_opaque).copied().collect(),
         caps_param_opaque: a.caps_param_opaque.union(&b.caps_param_opaque).copied().collect(),
@@ -2487,7 +2484,7 @@ struct Gen {
     /// #530: `own` is where the object is (`S::placed`).
     placed: bool,
     tg: Option<Tg>,
-    carrier: Option<Tg>,
+    carrier: Option<Ends>,
     caps: Option<Tg>,
     caps_opaque: bool,
     caps_param_opaque: bool,
@@ -2511,6 +2508,15 @@ impl Gen {
     fn new(local: Local) -> Gen {
         Gen { local, ..Gen::default() }
     }
+}
+
+/// Whether a statement goes on to what its operands lead to (#591). The ones that do not take the bits of a value: a copy keeps what the value
+/// depends on (`Ends`), and a handle can be cloned, moved, compared, asked for `None` and dropped when its target is gone, as an expired weak
+/// one is (RFC 0008 5.5, `refs.rs`: only `observe`, `rehome`, `store` and the counts read the control of a handle without a lease). What is not
+/// named here goes on.
+fn looks_at_target(s: &StmtKind) -> bool {
+    !matches!(s, StmtKind::Assign(_, Rvalue::Use(_)) | StmtKind::Borrow { .. } | StmtKind::Move { .. } | StmtKind::RegisterDrop { .. })
+        && !matches!(s, StmtKind::Ref(RefOp::Clone { .. } | RefOp::MoveOut { .. } | RefOp::Eq { .. } | RefOp::IsNone { .. } | RefOp::Drop(_)))
 }
 
 /// The type a place names: a local, then class fields, enum payloads and `Some` payloads.
@@ -2940,6 +2946,11 @@ impl Ctx<'_> {
         }
     }
 
+    /// What leads to an object without being a `Ref`: a class object, an enum, a closure and what it captured, an array, a buffer or a borrow of any.
+    fn leads_to_object(&self, l: Local) -> bool {
+        self.body.local(l).is_some_and(|d| !self.tcx.is_managed_ref(d.ty) && crate::mir::plan::carries(self.tcx, d.ty))
+    }
+
     fn is_class_value(&self, ty: TyId) -> bool {
         crate::mono::class_instance_name(self.tcx, self.tcx.deref_ty(ty)).is_some()
     }
@@ -3330,7 +3341,7 @@ impl Ctx<'_> {
     fn ref_target_of(&self, st: &S, o: Own) -> Option<RefTarget> {
         match o {
             Own::RefArg(i) => Some(RefTarget::Arg(i)),
-            Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == BTreeSet::from([Own::Sink])) => Some(RefTarget::FreshFree),
+            Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == ends::arena(Own::Sink)) => Some(RefTarget::FreshFree),
             _ => None,
         }
     }
@@ -3944,17 +3955,83 @@ impl Ctx<'_> {
         out
     }
 
+    /// What is recorded for `l`. No fact is unknown, not "no obligations".
+    fn ends_of(st: &S, l: Local) -> Ends {
+        st.carrier.get(&l).cloned().unwrap_or_else(unknown_end)
+    }
+
     /// The owners whose kind a `Ref` read from `p` may carry. A variable or value slot is in its region's arena.
-    fn carriers_of(&self, st: &S, p: &Place) -> Tg {
+    fn carriers_of(&self, st: &S, p: &Place) -> Ends {
         if !p.is_bare() {
-            return Self::contained_base(p).and_then(|b| st.f.get(&b).copied()).map_or_else(unknown, |o| BTreeSet::from([o]));
+            // The kind of a handle in a field is that of the object's arena, and a handle without a lease ends with the object.
+            let mut c = Self::contained_base(p).and_then(|b| st.f.get(&b).copied()).map_or_else(unknown_end, ends::arena);
+            c.extend(self.object_ends(st, p));
+            return c;
         }
-        // No fact is unknown, not "no obligations".
-        let mut c = st.carrier.get(&p.local).cloned().unwrap_or_else(unknown);
+        let mut c = Self::ends_of(st, p.local);
         if let Some(d) = self.body.local(p.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val) && self.tcx.is_managed_ref(d.ty)) {
-            c.insert(self.eff(d.region));
+            c.insert(End::Arena(self.eff(d.region)));
         }
         c
+    }
+
+    /// The last object on the way to `p` that is not the one in the variable `p` starts from: a class handle in a field, a payload or an
+    /// element leads to an object that may be somewhere else (`materialize` passes it through). So may an array behind a field.
+    fn inner_object(&self, p: &Place) -> Option<Place> {
+        let to = |n: usize| Place { local: p.local, proj: p.proj[..n].to_vec() };
+        let step = |n: &usize| !matches!(p.proj[n - 1], Proj::Deref) || self.place_ty(&to(n - 1)).is_none_or(|t| self.tcx.is_managed_ref(t));
+        (1..=p.proj.len()).rev().filter(step).map(to).find(|q| self.place_ty(q).is_none_or(|t| self.is_class_value(t) || self.tcx.is_array(self.tcx.deref_ty(t))))
+    }
+
+    /// Whose end may end the object that `p` names, or that has the handle in `p` (#591): what it was made or read from, and its arena, of the
+    /// instance it is in. The owner is no reason to leave the rest out: for a payload it is the region of the `when`. What is not proven
+    /// ends with the variable, as for a `Ref` variable: an object is taken to live as long as the variable it is reached from, the front
+    /// end's rule (`mir::escape`, #578).
+    fn object_ends(&self, st: &S, p: &Place) -> Ends {
+        // Arenas whose end `outlives` looks for, or that the body cannot see end. A root that keeps a dynamic arena now is no promise for
+        // later: what counts is who ends the chain of roots.
+        let named = |o: &Own| matches!(o, Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_));
+        let kept = |q: &Place| match self.proven_place_owner(st, q)? {
+            o @ Own::Dyn(n) => Self::chain(st, n, &mut BTreeSet::new()).filter(|last| last.iter().all(named)).map(|last| ends::arenas(last.into_iter().chain([o]))),
+            o => named(&o).then(|| ends::arena(o)),
+        };
+        let (own, made_from) = (kept(&Place::local(p.local)), st.carrier.get(&p.local));
+        let inner = self.inner_object(p).as_ref().map(kept);
+        let unproven = own.is_none() && made_from.is_none() || inner.as_ref().is_some_and(Option::is_none);
+        let mut c: Ends = own.into_iter().chain(made_from.cloned()).chain(inner.flatten()).flatten().collect();
+        if c.remove(&End::Arena(Own::AnyScoped)) || unproven {
+            c.extend(self.body.local(p.local).map(|d| End::Arena(self.eff(d.region))));
+        }
+        c
+    }
+
+    /// One use of a handle, or of a closure that may have captured one (#591): is the observation it was read under over? A slot in an object, or
+    /// behind a borrow, is read there, so any use needs the object. A variable or a temporary is there itself: only what goes on to the target
+    /// needs that (`looks_at_target`). Whether an object itself may still be read is SP's question, on proofs of its own.
+    fn needs_kept(&self, st: &S, u: Use<'_>, looks: bool, rep: &mut Report, si: Option<usize>) {
+        let p = match u {
+            Use::Op(op) => op.place(),
+            Use::Read(p) | Use::Consume(p) => Some(p),
+            Use::Def(p) => Some(p).filter(|p| !p.is_bare()),
+            _ => None,
+        };
+        let handle = |p: &&Place| self.place_ty(p).map(|t| self.tcx.deref_ty(t)).is_some_and(|t| self.tcx.is_managed_ref(t) || self.tcx.is_callable(t));
+        let Some(p) = p.filter(|p| looks || !p.is_bare()).filter(handle) else { return };
+        let ends = if p.is_bare() { Self::ends_of(st, p.local) } else { self.object_ends(st, p) };
+        for o in ends.iter().filter_map(|e| if let End::Gone(o) = e { Some(o) } else { None }) {
+            rep(si, format!("`{p:?}` is read after observation _{} ended, and nothing else is known to keep it", o.0));
+        }
+    }
+
+    /// The observation in slot `o` ends (`how`): no temporary may still depend on it, and what a variable got from it is no longer kept.
+    fn end_observation(st: &mut S, o: Local, how: &str, rep: &mut Report, si: usize) {
+        for (l, lease) in &mut st.live {
+            if lease.carrier.contains(&End::Pin(o)) {
+                rep(Some(si), format!("Ref temporary _{} was read under observation _{} and outlives {how}", l.0, o.0));
+            }
+            ends::end_pin(&mut lease.carrier, o);
+        }
+        st.carrier.values_mut().for_each(|c| ends::end_pin(c, o));
     }
 
     /// Whether arena `c` outlives a holder that lives in `region`: it is not destroyed before the holder is.
@@ -4028,7 +4105,7 @@ impl Ctx<'_> {
     }
 
     /// Why a lease with these targets and carriers cannot be live where region `r` ends.
-    fn outlives(&self, target: &Tg, carrier: &Tg, r: RegionId) -> Option<String> {
+    fn outlives(&self, target: &Tg, carrier: &Ends, r: RegionId) -> Option<String> {
         for t in self.expand(target) {
             if self.scoped_parent(t).is_some_and(|q| self.nested(q, r)) {
                 return Some(format!("outlives the lexical parent (r{}) of its DynamicScoped target {t:?}", r.0));
@@ -4037,7 +4114,10 @@ impl Ctx<'_> {
         if let Some(t) = target.iter().find(|o| matches!(o, Own::Lex(x) if self.nested(*x, r))) {
             return Some(format!("outlives its target arena {t:?}"));
         }
-        carrier.iter().find(|o| matches!(o, Own::Lex(x) if self.nested(*x, r))).map(|c| format!("outlives the arena {c:?} whose kind it carries"))
+        carrier.iter().find_map(|e| match e {
+            End::Arena(c @ Own::Lex(x)) if self.nested(*x, r) => Some(format!("outlives the arena {c:?} whose kind it carries")),
+            _ => None,
+        })
     }
 
     /// Region `r` ends (`reset`: its arena is cleared and reused).
@@ -4047,6 +4127,15 @@ impl Ctx<'_> {
             if let Some(m) = self.outlives(&ls.target, &ls.carrier, r) {
                 rep(Some(si), format!("Ref temporary _{} {m} at the {what} of r{}", l.0, r.0));
             }
+        }
+        // The handle in the return slot is handed out of every region.
+        let ret = self.body.ret;
+        if let Some(m) = st.carrier.get(&ret).filter(|_| self.is_ref_local(ret)).and_then(|c| self.outlives(&Tg::new(), c, r)) {
+            rep(Some(si), format!("the returned Ref {m} at the {what} of r{}", r.0));
+        }
+        let ending: Vec<Local> = st.obs.iter().filter(|(_, o)| o.born.iter().any(|b| self.nested(*b, r)) || o.st.iter().any(|s| matches!(s, ObsSt::Registered(a) if self.dies_with(*a, r)))).map(|(l, _)| *l).collect();
+        for o in ending {
+            Self::end_observation(st, o, &format!("it at the {what} of r{}", r.0), rep, si);
         }
         for (l, o) in st.obs.iter_mut() {
             if o.born.contains(&r) && o.st.contains(&ObsSt::Pinned) {
@@ -4059,7 +4148,7 @@ impl Ctx<'_> {
                 o.st.insert(ObsSt::Released);
             }
             if o.st.iter().any(|s| matches!(s, ObsSt::Pinned | ObsSt::Registered(_))) {
-                if let Some(m) = self.outlives(&o.target, &Tg::new(), r) {
+                if let Some(m) = self.outlives(&o.target, &Ends::new(), r) {
                     rep(Some(si), format!("observation _{} {m} at the {what} of r{}", l.0, r.0));
                 }
             }
@@ -4124,6 +4213,7 @@ impl Ctx<'_> {
         let mut defs = Vec::new();
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         t.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
+        t.kind.walk(&mut |u| self.needs_kept(st, u, true, rep, None));
         // A callee may initialise the fields of, or publish, an object it is handed: it is no longer provably fresh.
         let mut aliased: Vec<Local> = Vec::new();
         t.kind.walk(&mut |u| Self::note_alias(st, u, &mut aliased));
@@ -4316,6 +4406,7 @@ impl Ctx<'_> {
                 rep(None, "Conf: a closure environment from a local region is returned".to_string());
             }
             self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
+            self.needs_kept(st, Use::Read(&Place::local(self.body.ret)), true, rep, None);
             for (l, _) in &st.pending {
                 rep(None, format!("T1: returns with the clone in _{} still waiting for its release registration", l.0));
             }
@@ -4353,10 +4444,25 @@ impl Ctx<'_> {
         // What a callee returns may point anywhere an argument could reach, and it was re-homed into an arena the call was
         // given, so it carries the kind of one of those.
         let exact = hidden_own.iter().all(Option::is_some);
-        let mut c: Tg = hidden_own.iter().flatten().copied().collect();
+        let mut c: Ends = ends::arenas(hidden_own.iter().flatten().copied());
         if hidden.is_empty() {
-            c.insert(self.eff(t.region));
+            c.insert(End::Arena(self.eff(t.region)));
         }
+        if !exact {
+            // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
+            c.extend(unknown_end());
+        }
+        // An object a call hands back may be an argument or captured, reached from one, or in an arena the call was given. All of them are there while the
+        // call's region is open, and that is all that is known. A payload is where the pattern finds it.
+        let object_ends: BTreeMap<Local, Ends> = match &t.kind {
+            TermKind::Match { arms, .. } => arms.iter().flat_map(|a| &a.bindings).map(|(d, p)| (*d, self.object_ends(st, p))).collect(),
+            _ => {
+                let callee = if let TermKind::CallClosure { callee, .. } = &t.kind { Some(callee) } else { None };
+                let from = args.iter().chain(callee).filter_map(Operand::place).filter(|p| self.leads_to_object(p.local)).flat_map(|p| self.object_ends(st, p));
+                let all: Ends = from.chain([End::Arena(self.eff(t.region))]).collect();
+                defs.iter().map(|d| (*d, all.clone())).collect()
+            }
+        };
         let ref_target = self.call_ref_target(st, &t.kind);
         let cap_target = self.call_cap_target(st, &t.kind);
         let call_arg_local_env = args.iter().filter_map(Operand::place).any(|p| self.has_local_env(st, p));
@@ -4408,12 +4514,7 @@ impl Ctx<'_> {
             if self.is_ref_local(*d) {
                 let known = ref_target.as_ref().filter(|_| matches!(&t.kind, TermKind::Call { dest, .. } if dest.local == *d));
                 st.refs.insert(*d, known.cloned().unwrap_or_else(unknown));
-                // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
-                let mut carrier = c.clone();
-                if !exact {
-                    carrier.extend(unknown());
-                }
-                st.carrier.insert(*d, carrier);
+                st.carrier.insert(*d, c.clone());
             } else if self.body.local(*d).is_some_and(|l| self.tcx.is_callable(l.ty)) {
                 match &cap_target {
                     Some(tg) => {
@@ -4445,7 +4546,7 @@ impl Ctx<'_> {
                         st.local_env.insert(*d);
                     }
                 }
-                if let (true, 1, Some(only), true) = (exact, c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
+                if let (true, 1, Some(End::Arena(only)), true) = (exact, c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                     // An object or enum result lives in the one arena the call was given.
                     st.f.insert(*d, only);
                     if matches!(t.kind, TermKind::Call { ret_origin: RetOrigin::Fresh, .. }) {
@@ -4462,6 +4563,9 @@ impl Ctx<'_> {
                     }
                 }
             }
+        }
+        for d in defs.iter().filter(|d| self.leads_to_object(**d)) {
+            st.carrier.insert(*d, object_ends.get(d).cloned().unwrap_or_else(unknown_end));
         }
         // What the callee returned lives in an arena the call was given, or is one of its arguments.
         let mut inputs: Vec<Input> = hidden_ids.iter().zip(hidden_alts).map(|(i, alts)| alts.map_or(Input::Arena(*i), Input::Alts)).collect();
@@ -4491,7 +4595,7 @@ impl Ctx<'_> {
         }
         for d in tdef {
             let target = self.place_targets(st, &Place::local(d));
-            st.live.insert(d, Lease { target, carrier: Tg::new(), clone_targets: Tg::new() });
+            st.live.insert(d, Lease { target, carrier: Self::ends_of(st, d), clone_targets: Tg::new() });
         }
         // #468: a call result written straight into a variable is a lease the variable's arena must release, exactly like a
         // `Clone` into it. Whether the callee's owner is known, or the result may be `None`, does not remove the obligation.
@@ -5195,6 +5299,7 @@ impl Ctx<'_> {
             } else {
                 let mut g = Gen::new(dst.local);
                 g.own = owner;
+                g.carrier = Some(self.object_ends(st, sp));
                 // The fact follows the value: a bare source gives its whole fact (alternatives and consumption); a field gives
                 // the field's storage; any other projection names no recorded storage. No key is ever invented.
                 g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(self.field_key(sp)) }));
@@ -5290,6 +5395,8 @@ impl Ctx<'_> {
             if self.is_ref_local(dst.local) {
                 g.tg = Some(self.op_targets(st, src));
                 g.carrier = Some(src_place.map(|p| self.carriers_of(st, p)).unwrap_or_default());
+            } else if let Some(p) = src_place.filter(|_| self.leads_to_object(dst.local)) {
+                g.carrier = Some(self.object_ends(st, p));
             }
             gens.push(g);
         }
@@ -5339,8 +5446,13 @@ impl Ctx<'_> {
         match &s.kind {
             StmtKind::RegionExit(r) => self.close(st, *r, false, rep, si),
             StmtKind::RegionReset { region: r, .. } => self.close(st, *r, true, rep, si),
+            StmtKind::ObservationRelease(o) => Self::end_observation(st, *o, "its release", rep, si),
+            // A new observation in the slot keeps its own object, not that of the one before (slot reuse, a loop).
+            StmtKind::Observe { obs, .. } => Self::end_observation(st, *obs, "it: the slot is taken again", rep, si),
             _ => {}
         }
+        let looks = looks_at_target(&s.kind);
+        s.kind.walk(&mut |u| self.needs_kept(st, u, looks, rep, Some(si)));
         let mut defs = Vec::new();
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         s.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
@@ -5450,6 +5562,10 @@ impl Ctx<'_> {
                     }
                 }
             }
+            StmtKind::Assign(dst, Rvalue::Slice { base, .. }) if dst.is_bare() => {
+                // A view of the array it was cut from.
+                gens.extend(base.place().map(|p| Gen { carrier: Some(self.object_ends(st, p)), ..Gen::new(dst.local) }));
+            }
             // A captured `Ref` the environment owns is a lease from the environment's arena.
             StmtKind::Assign(dst, Rvalue::Closure { function, captures, owned_refs, arena, modes }) => {
                 let owner = self.resolve(arena, region, st);
@@ -5520,6 +5636,17 @@ impl Ctx<'_> {
                     self.mark_escaped(st, target_sites.iter().copied());
                 }
                 if dst.is_bare() {
+                    // A `Ref` the environment owns is made for the environment's arena; any other capture is still what it was.
+                    let kept = captures.iter().zip(owned_refs).filter_map(|(c, owned)| Some((c.place()?, *owned))).flat_map(|(p, owned)| {
+                        if owned {
+                            owner.map_or_else(unknown_end, ends::arena)
+                        } else if self.is_ref_local(p.local) {
+                            self.carriers_of(st, p)
+                        } else {
+                            self.object_ends(st, p)
+                        }
+                    });
+                    gens.push(Gen { carrier: Some(kept.collect()), ..Gen::new(dst.local) });
                     new_ct = Some((dst.local, target_sites, ct_incomplete));
                     if may_write {
                         new_may_write = Some(dst.local);
@@ -5562,6 +5689,7 @@ impl Ctx<'_> {
                     _ => BTreeSet::new(),
                 };
                 let mut g = Gen::new(*object);
+                g.carrier = Some(BTreeSet::from([End::Pin(*obs)]));
                 // #434: observing a reference whose object site is proven names that same object.
                 g.oid = value.place().filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
                 // The object's arena is known only when the target is exactly one arena.
@@ -6055,7 +6183,7 @@ impl Ctx<'_> {
         for d in tdef {
             let target = self.place_targets(st, &Place::local(d));
             let clone_targets = if matches!(s.kind, StmtKind::Ref(RefOp::Clone { .. })) { target.clone() } else if matches!(s.kind, StmtKind::Assign(_, Rvalue::Use(Operand::Move(_))) | StmtKind::Move { .. }) { from_clone.clone() } else { Tg::new() };
-            st.live.insert(d, Lease { target, carrier: st.carrier.get(&d).cloned().unwrap_or_default(), clone_targets });
+            st.live.insert(d, Lease { target, carrier: Self::ends_of(st, d), clone_targets });
         }
         if let Some((l, o)) = after {
             // A reused observation local: every flag that described its previous observation is stale.
@@ -6094,7 +6222,7 @@ impl Ctx<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn ref_op(&self, st: &mut S, op: &RefOp, region: RegionId, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, pend: &mut Vec<(Local, Own)>, wrote: &mut Vec<(Local, u32)>) {
-        let owners = |a: &ArenaTarget| self.resolve(a, region, st).map_or_else(unknown, |o| BTreeSet::from([o]));
+        let owners = |a: &ArenaTarget| self.resolve(a, region, st).map_or_else(unknown_end, ends::arena);
         match op {
             RefOp::Create { dst, source, target, adaptive, object } => {
                 let (o, t) = (self.resolve_owner(source, region, st), self.target_of_arena(target, region, st));
@@ -6123,7 +6251,7 @@ impl Ctx<'_> {
                         rep(Some(si), format!("T1: registered Ref slot _{} is overwritten by a Clone without releasing its lease", dst.local.0));
                     }
                     if let Some(d) = self.body.local(dst.local).filter(|d| matches!(d.kind, LocalKind::Var | LocalKind::Val)) {
-                        if let Some(c) = from.iter().find(|c| !self.outlives_holder(**c, d.region)) {
+                        if let Some(c) = from.iter().find_map(|e| if let End::Arena(c) = e { (!self.outlives_holder(*c, d.region)).then_some(c) } else { None }) {
                             rep(Some(si), format!("T1: Clone into `_{}` is not proven to be a same-owner clone: it carries the kind of {c:?}, which can end before the variable", dst.local.0));
                         }
                         // Protected local lease: the clone is a counted lease whose logical owner is `LexicalOwner(eff(region))`,
@@ -6250,8 +6378,13 @@ impl Ctx<'_> {
                     }
                 }
             }
-            IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake => (carrier, tg) = (Some(buf_owner.map_or_else(unknown, |o| BTreeSet::from([o]))), Some(unknown())),
+            IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake => (carrier, tg) = (Some(buf_owner.map_or_else(unknown_end, ends::arena)), Some(unknown())),
+            IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw => carrier = Some(Ends::new()),
             _ => {}
+        }
+        // An element is reached through what the buffer was read from.
+        if let (Some(c), Some(p)) = (&mut carrier, a0) {
+            c.extend(self.object_ends(st, p));
         }
         let Some(d) = dst else { return };
         if d.is_bare() {

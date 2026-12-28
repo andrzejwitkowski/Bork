@@ -1,0 +1,36 @@
+// exit: 70
+// `?:` inside the left side of `?:`.
+class Node { id: i32
+ me: ArenaRef<Node> }
+fun same(n: Node): Node { return n }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun churn(k: i32): i32 {
+    val a: ArenaRef<Node> = Node(k, None)
+    return idOf(a)
+}
+fun spin() {
+    var i = 0
+    while (i < 50) {
+        churn(i + 100)
+        i = i + 1
+    }
+}
+class Count { n: i32 }
+fun rhs(c: &rw Count): ArenaRef<Node> {
+    c.n = c.n + 1
+    return Node(5, None)
+}
+class Slot { at: ArenaRef<Node> }
+fun main(): i32 {
+    var c = Count(0)
+    val n: ArenaRef<Node> = None
+    var r: ArenaRef<Node> = None
+    r = ((if (true) {
+        val o = same(Node(7, None))
+        val h: ArenaRef<Node> = o
+        o.me = h
+        n ?: o.me
+    } else { n }) ?: n) ?: rhs(&rw c)
+    spin()
+    return idOf(r) * 10 + c.n
+}

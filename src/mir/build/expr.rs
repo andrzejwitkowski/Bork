@@ -434,6 +434,7 @@ impl<'a> FnBuilder<'a> {
 
     fn if_expr(&mut self, e: &HirExpr, cond: &HirExpr, then_block: &HirBlock, else_block: Option<&HirBlock>) -> Res<Operand> {
         let span = span_of(e);
+        self.note_leaves(e);
         let c = self.expr(cond)?;
         let result = (!self.is_unit(e.ty)).then(|| self.temp(e.ty));
         let then_b = self.new_block();
@@ -480,6 +481,7 @@ impl<'a> FnBuilder<'a> {
         match last {
             HirStmt::Expr(value) => {
                 let mut v = self.expr(value)?;
+                v = self.settle(value, v)?;
                 if let Some(arena) = rehome.filter(|_| self.tcx.is_managed_ref(value.ty) || self.tcx.is_array(value.ty) || self.tcx.is_string(value.ty)) {
                     v = self.materialize(v, value.ty, arena, span_of(value))?;
                 }

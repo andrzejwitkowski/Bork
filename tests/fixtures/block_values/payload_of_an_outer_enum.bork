@@ -1,0 +1,25 @@
+// exit: 7
+// The payload lives as long as its enum, which is from before the block: the value keeps what it read.
+class N { id: i32 }
+class K { id: i32
+ peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(k: K): K { return k }
+enum E {
+    P
+    Q(k: K)
+}
+fun make(): ArenaRef<N> { return N(7) }
+fun main(): i32 {
+    val e = E.Q(K(4, make()))
+    val r: ArenaRef<N> = when (e) {
+        E.Q(o) => {
+            // The arm has an arena of its own.
+            val t = N(3)
+            t.id = 4
+            o.peer
+        }
+        E.P => { None }
+    }
+    return idOf(r)
+}

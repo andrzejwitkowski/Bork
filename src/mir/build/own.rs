@@ -362,6 +362,7 @@ impl<'a> FnBuilder<'a> {
             self.cur = none_b;
             self.stmt(StmtKind::Ref(RefOp::Drop(l.clone())), span, Some(e.id));
             self.cur = some_b;
+            let l = self.settle(lhs, l)?;
             self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(l)), span, Some(e.id));
         } else {
             let place = self.place_of(lhs)?;
@@ -373,6 +374,7 @@ impl<'a> FnBuilder<'a> {
         self.goto(end, span);
         self.cur = none_b;
         let r = self.expr(rhs)?;
+        let r = self.settle(rhs, r)?;
         self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(r)), span, Some(e.id));
         self.goto(end, span);
         self.cur = end;
@@ -491,6 +493,7 @@ impl<'a> FnBuilder<'a> {
         if self.tcx.is_managed_ref(self.tcx.deref_ty(scrutinee.ty)) {
             return Err(BuildError::unsupported(Capability::MatchRef, span));
         }
+        self.note_leaves(e);
         let place = self.place_of(scrutinee)?;
         let result = (!self.is_unit(e.ty)).then(|| self.temp(e.ty));
         let merge = self.new_block();
@@ -519,6 +522,7 @@ impl<'a> FnBuilder<'a> {
                     self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(b.local), src: Operand::Copy(b.place.clone()) }), span, None);
                     self.register_ref_local(b.local, b.ty, span);
                 }
+                self.note_payload(b.local, scrutinee);
                 self.declare(&b.name, b.local);
             }
             match &sink {

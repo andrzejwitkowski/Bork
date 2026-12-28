@@ -1,0 +1,27 @@
+// exit: 7
+// The object belongs to the outer block, the value leaves through the inner one as well.
+class Node { id: i32
+ me: ArenaRef<Node> }
+fun same(n: Node): Node { return n }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun churn(k: i32): i32 {
+    val a: ArenaRef<Node> = Node(k, None)
+    return idOf(a)
+}
+fun spin() {
+    var i = 0
+    while (i < 50) {
+        churn(i + 100)
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    val r: ArenaRef<Node> = if (true) {
+        val o = same(Node(7, None))
+        val h: ArenaRef<Node> = o
+        o.me = h
+        if (true) { o.me } else { None }
+    } else { None }
+    spin()
+    return idOf(r)
+}

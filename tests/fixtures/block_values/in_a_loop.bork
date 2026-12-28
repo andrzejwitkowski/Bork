@@ -1,0 +1,33 @@
+// exit: 21
+// Every iteration has an object and a transfer of its own.
+class Node { id: i32
+ me: ArenaRef<Node> }
+fun same(n: Node): Node { return n }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun churn(k: i32): i32 {
+    val a: ArenaRef<Node> = Node(k, None)
+    return idOf(a)
+}
+fun spin() {
+    var i = 0
+    while (i < 50) {
+        churn(i + 100)
+        i = i + 1
+    }
+}
+fun main(): i32 {
+    var i = 0
+    var s = 0
+    while (i < 3) {
+        val r: ArenaRef<Node> = if (true) {
+            val o = same(Node(7, None))
+            val h: ArenaRef<Node> = o
+            o.me = h
+            o.me
+        } else { None }
+        spin()
+        s = s + idOf(r)
+        i = i + 1
+    }
+    return s
+}

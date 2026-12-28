@@ -1,0 +1,33 @@
+// exit: 12
+// Both arms run, each with an object of its own.
+class Node { id: i32
+ me: ArenaRef<Node> }
+fun same(n: Node): Node { return n }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun churn(k: i32): i32 {
+    val a: ArenaRef<Node> = Node(k, None)
+    return idOf(a)
+}
+fun spin() {
+    var i = 0
+    while (i < 50) {
+        churn(i + 100)
+        i = i + 1
+    }
+}
+fun pick(c: bool): i32 {
+    val r: ArenaRef<Node> = if (c) {
+        val o = same(Node(7, None))
+        val h: ArenaRef<Node> = o
+        o.me = h
+        o.me
+    } else {
+        val q = same(Node(5, None))
+        val g: ArenaRef<Node> = q
+        q.me = g
+        q.me
+    }
+    spin()
+    return idOf(r)
+}
+fun main(): i32 { return pick(true) + pick(false) }
