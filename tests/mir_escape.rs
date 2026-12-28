@@ -111,6 +111,9 @@ fn an_owner_without_an_allocation_of_its_own_is_still_judged() {
     let top = |decls: &str, main: &str| format!("{CLASSES}{decls}\n{main}\n");
     refused("owner from a call", &top("fun mki(): Inner { return Inner(Node(0)) }", "fun main(): i32 {\n var h = mki()\n if (true) { val n = Node(7)\n set(&rw h, move n) }\n return h.n.id }"));
     refused("two levels below", &top("class W { h: Holder }\nfun poke(w: &rw W, n: Node) { w.h.b.n = move n }", "fun main(): i32 {\n var o = Holder(Inner(Node(0)))\n val i = o.b\n if (true) { val n = Node(7)\n var w = W(Holder(i))\n poke(&rw w, move n) }\n return o.b.n.id }"));
+    // The refusal has to be of `n`, at the call: other lines of this program are reported too.
+    let found = object_lifetime_errors(&top("class W { h: Holder }\nfun poke(w: &rw W, n: Node) { w.h.b.n = move n }", "fun main(): i32 {\n var o = Holder(Inner(Node(0)))\n val i = o.b\n if (true) { val n = Node(7)\n var w = W(Holder(i))\n poke(&rw w, move n) }\n return o.b.n.id }"));
+    assert!(found.iter().any(|d| d.message.starts_with("`n` is freed")), "{found:?}");
     refused("construct assigned to a variable", &top("", "fun main(): i32 {\n var h = Holder(Inner(Node(0)))\n if (true) { val n = Node(7)\n h = Holder(mk(move n)) }\n return h.b.n.id }"));
     refused("construct assigned in a closure", &top("", "fun main(): i32 {\n var h = Holder(Inner(Node(0)))\n val g = { -> val o = Node(5)\n h = Holder(mk(move o)) }\n g()\n return h.b.n.id }"));
     refused("callback stores into a local owner", &top("fun mki(): Inner { return Inner(Node(0)) }\nfun apply(f: (&rw Inner, Node) -> i32): i32 { var h = mki()\n if (true) { val n = Node(7)\n val a = f(&rw h, move n) }\n return h.n.id }", "fun main(): i32 { return apply({ k, x -> k.n = move x\n 1 }) }"));
