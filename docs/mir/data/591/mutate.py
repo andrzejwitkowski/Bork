@@ -181,7 +181,7 @@ runner.MUTATIONS = [
     ("a plain block hands on no call", LEAVE, "|| (r != at.region && self.stays(&target, at))", "", runs("issue_534")),
     ("a call is handed on to a place of any age", LEAVE, "r != at.region && self.stays(&target, at)", "r != at.region", mir(UNKNOWN)),
     ("a plain block hands on no name", LEAVE, "} else if self.stays(&self.sink, &at) {", "} else if false {", runs("name_of_the_block")),
-    ("a name is handed to a place of any age", LEAVE, " && self.stays(&self.sink, &at) {", " {", mir(UNKNOWN)),
+    ("a name is handed to a place of any age", LEAVE, "else if self.stays(&self.sink, &at) {", "else if true {", mir(UNKNOWN)),
     ("the home of a variable is no place", LEAVE, "&& self.is_around(&ArenaTarget::Region(d.region), at)", "&& false", runs("call_out_of_a_block")),
 ]
 
