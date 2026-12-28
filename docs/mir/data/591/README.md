@@ -42,9 +42,11 @@ No change to Conf, T1, SP or I5', to the planner, the runtime, the ABI or the la
   `?:` would be made for the destination before the choice. It also makes the two-way decision about `if val` in revision 2 needless.
 - The builder adds a transfer where it cannot tell where the object lives, so some programs that ran before have one `Rehome` more:
   `object_moved_in`, `field_of_a_temporary`, `literal_for_a_variable`. It is a move: the lease count stays the same (`counts_if`).
-- Found after the first version of this PR, by comparing both compilers on generated programs (20 block values, `if` and `when`, 8 places
-  the value goes to, both kinds): an object in a field of a literal was still read after its end (`object_in_a_field`), and
+- Found after the first version of this PR, by comparing both compilers on 1536 generated programs (32 block values, `if` and `when`,
+  8 places the value goes to, `Ref`, `ArenaRef` and mixed): an object in a field of a literal was still read after its end (`object_in_a_field`), and
   a literal assigned to a variable was refused (`literal_for_a_variable`). Both came from taking every literal for one built outside the block.
+  Now 196 of the programs run that read freed memory before, 124 that were refused, none is newly refused, and the 28 that still read
+  freed memory are all of the #578 shape below.
 - `when (E.Q(..)) { E.Q(k) => { k.me } .. }` as the value of a block was refused and now runs (`object_in_a_payload`).
 
 ## Not in this PR
