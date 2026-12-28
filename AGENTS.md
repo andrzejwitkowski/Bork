@@ -11,9 +11,17 @@ worktree and session:
 ```sh
 export LD_LIBRARY_PATH=/home/enrju/llvm23-prefix/usr/lib/x86_64-linux-gnu   # libz3.so.4 for the LLVM 23 build
 mkdir -p target
-scripts/guarded.sh cargo test --features codegen --test programs -- --test-threads=2 > target/programs.log 2>&1
+scripts/guarded.sh cargo test --profile ci --features codegen --test programs -- --test-threads=2 > target/programs.log 2>&1
 scripts/guarded.sh bench tools/bench_adaptive.sh        # a measurement: same limits and lock, no `nice`
 ```
+
+- Use `--profile ci` (`opt-level = 1`, `incremental = false`) for heavy execution tests (`programs`, goldens, `closure_writes`,
+  `bork_runtime --features debug-runtime`, `--lib`): it runs 3–8× faster than `dev`. Keep default `dev` (incremental,
+  `opt-level = 0`) for mutation loops that edit `src/` and run one small unit test per mutant.
+- For no-LSP checks locally, run `cargo check --workspace --no-default-features --all-targets` (only `src/lib.rs`,
+  `tests/fnonce_fields.rs`, and `tests/hover_golden.rs` gate on `feature = "lsp"`).
+- Run fast `--lib <filter>` checks before batching heavy goldens/`programs`; avoid combining 6–7 test binaries with
+  `--test-threads=4` under `GUARD_MEM=5–6` (triggers exit 137). Remove finished worktrees you created so disks stay clear.
 
 - It gives the job 6 GiB and no swap, all its children included, and starts only if 4 GiB more are available
   (`GUARD_MEM`, `GUARD_RESERVE`, `GUARD_DISK`, `GUARD_WAIT`; see the head of the script). One guarded job runs at a time
