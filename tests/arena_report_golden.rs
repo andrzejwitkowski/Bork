@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use bork::dump::dump_arenas;
 use bork::frontend::check;
 
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -31,10 +33,9 @@ fn render() -> String {
         .collect();
     rels.sort();
 
-    let mut out = String::new();
-    for rel in rels {
-        let result = check(&fs::read_to_string(root().join(&rel)).unwrap());
-        out.push_str(&format!("== {rel}\n"));
+    common::parallel_map_sorted(&rels, 4, |rel| {
+        let result = check(&fs::read_to_string(root().join(rel)).unwrap());
+        let mut out = format!("== {rel}\n");
         // Sorted: some checks iterate a HashMap, so diagnostic order is not stable across runs.
         let mut lines: Vec<String> = result
             .diagnostics
@@ -49,8 +50,9 @@ fn render() -> String {
         if let Some(report) = &result.report {
             out.push_str(&dump_arenas(report));
         }
-    }
-    out
+        out
+    })
+    .concat()
 }
 
 #[test]

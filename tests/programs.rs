@@ -4,7 +4,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[cfg(feature = "codegen")]
 mod common;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,46 +149,31 @@ fn programs_corpus_check_and_check_fail() {
     collect_bork_files(&programs_root(), &mut files);
     files.sort_by(|a, b| a.1.cmp(&b.1));
 
-    for (suite, path) in files {
-        match suite {
-            Suite::Check => {
-                let (code, stderr) = run_check(&path);
-                assert_eq!(
-                    code,
-                    0,
-                    "{}: expected check success, stderr:\n{stderr}",
-                    path.display()
-                );
-            }
-            Suite::CheckFail => {
-                let source = fs::read_to_string(&path).unwrap();
-                let expect = parse_directives(&source);
-                let (code, stderr) = run_check(&path);
-                assert_ne!(code, 0, "{}: expected check failure", path.display());
-                for needle in &expect.diag {
-                    assert!(
-                        stderr.contains(needle),
-                        "{}: stderr missing `{needle}`:\n{stderr}",
-                        path.display()
-                    );
-                }
-                for (position, kind, wanted) in expect
-                    .at
-                    .iter()
-                    .map(|p| (p, "error", ":{}: error"))
-                    .chain(expect.note_at.iter().map(|p| (p, "note", ":{}: note")))
-                {
-                    let needle = wanted.replace("{}", position);
-                    assert!(
-                        stderr.contains(&needle),
-                        "{}: no {kind} at {position} (looked for `{needle}`):\n{stderr}",
-                        path.display()
-                    );
-                }
-            }
-            Suite::Build | Suite::BuildFail => {}
+    common::parallel_map_sorted(&files, 4, |(suite, path)| match suite {
+        Suite::Check => {
+            let (code, stderr) = run_check(path);
+            assert_eq!(code, 0, "{}: expected check success, stderr:\n{stderr}", path.display());
         }
-    }
+        Suite::CheckFail => {
+            let source = fs::read_to_string(path).unwrap();
+            let expect = parse_directives(&source);
+            let (code, stderr) = run_check(path);
+            assert_ne!(code, 0, "{}: expected check failure", path.display());
+            for needle in &expect.diag {
+                assert!(stderr.contains(needle), "{}: stderr missing `{needle}`:\n{stderr}", path.display());
+            }
+            for (position, kind, wanted) in expect
+                .at
+                .iter()
+                .map(|p| (p, "error", ":{}: error"))
+                .chain(expect.note_at.iter().map(|p| (p, "note", ":{}: note")))
+            {
+                let needle = wanted.replace("{}", position);
+                assert!(stderr.contains(&needle), "{}: no {kind} at {position} (looked for `{needle}`):\n{stderr}", path.display());
+            }
+        }
+        Suite::Build | Suite::BuildFail => {}
+    });
 }
 
 #[cfg(feature = "codegen")]
@@ -494,13 +478,9 @@ mod codegen {
     fn lease_audit_corpus(collect: bool) {
         let (files, _adaptive) = corpus_files();
         let mode = if collect { "eager" } else { "off" };
-        let mut totals = std::collections::BTreeMap::<String, u64>::new();
-        let mut audited = 0usize;
-        let mut seen = Vec::new();
-        let mut lease_checked = std::collections::BTreeSet::<String>::new();
-        // Expected-failure programs that could not be audited, with how they ended.
-        let mut unaudited = Vec::<String>::new();
-        for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
+        let build_files: Vec<&PathBuf> = files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)).map(|(_, p)| p).collect();
+        // Capped at 2 workers so parallel corpus tests inside this binary stay within ~4 vCPUs / GUARD_MEM.
+        let results = crate::common::parallel_map_sorted(&build_files, 2, |path| {
             let source = fs::read_to_string(path).unwrap();
             let expect = parse_directives(&source);
             let slot = build_cached(true, Suite::Build, path);
@@ -508,7 +488,8 @@ mod codegen {
             verify_build_ok(built, path).unwrap_or_else(|e| panic!("{e}"));
             let cwd = run_cwd(run_root(), true, &rel_from_programs(path), "audit", mode);
             let (run, stderr) = run_program(&built.bin, &cwd, true, mode, false);
-            seen.push(rel_repo_path(path));
+            let rel = rel_repo_path(path);
+            let display = path.display().to_string();
             let want_exit = expect.exit.unwrap_or(0);
             // Same mapping as `run_build_corpus` for the expectation (a signal counts as exit 1), but the way the
             // run really ended is kept apart: a clean `exit(n)` and a signal are different outcomes.
@@ -518,9 +499,9 @@ mod codegen {
                 (None, None) => "unknown".to_string(),
             };
             let code = run.code.unwrap_or(1);
-            assert_eq!(code, want_exit, "{}: exit {code}, want {want_exit}, stderr:\n{stderr}", path.display());
+            assert_eq!(code, want_exit, "{display}: exit {code}, want {want_exit}, stderr:\n{stderr}");
             if let Some(want_out) = &expect.stdout {
-                assert_eq!(run.stdout, *want_out, "{}: stdout mismatch", path.display());
+                assert_eq!(run.stdout, *want_out, "{display}: stdout mismatch");
             }
             // A program that is expected to abort never reaches teardown, so its report may be absent; every other
             // program must print a complete one. Violation and mismatch lines fail in both cases.
@@ -531,25 +512,39 @@ mod codegen {
                     assert_eq!(
                         run.signal,
                         Some(6),
-                        "{}: expected-failure program must end with SIGABRT, ended with {ended}\nstderr:\n{stderr}",
-                        path.display()
+                        "{display}: expected-failure program must end with SIGABRT, ended with {ended}\nstderr:\n{stderr}",
                     );
-                    unaudited.push(format!("{} (expected exit {want_exit}, ended with {ended})", path.display()));
-                    continue;
+                    return (rel, display.clone(), None, Some(format!("{display} (expected exit {want_exit}, ended with {ended})")), Vec::new());
                 }
-                Err(e) => panic!("{}: {e}\nstderr:\n{stderr}", path.display()),
+                Err(e) => panic!("{display}: {e}\nstderr:\n{stderr}"),
             };
-            audited += 1;
             // The programs this planner work depends on must really acquire leases: a report of zero violations over
             // zero acquisitions proves nothing.
             let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let mut checked = Vec::new();
             for (_, key, min) in LEASE_BEARING.iter().filter(|(s, ..)| *s == stem) {
-                assert!(report[*key] >= *min, "{}: {key}={} < {min}: the audit no longer sees this program's leases ({report:?})", path.display(), report[*key]);
-                lease_checked.insert(stem.clone());
+                assert!(report[*key] >= *min, "{display}: {key}={} < {min}: the audit no longer sees this program's leases ({report:?})", report[*key]);
+                checked.push(stem.clone());
             }
-            for (k, v) in report {
+            (rel, display, Some(report), None, checked)
+        });
+        let mut totals = std::collections::BTreeMap::<String, u64>::new();
+        let mut audited = 0usize;
+        let mut seen = Vec::new();
+        let mut lease_checked = std::collections::BTreeSet::<String>::new();
+        // Expected-failure programs that could not be audited, with how they ended.
+        let mut unaudited = Vec::<String>::new();
+        for (rel, display, report, un, checked) in results {
+            seen.push(rel);
+            if let Some(u) = un {
+                unaudited.push(u);
+                continue;
+            }
+            audited += 1;
+            lease_checked.extend(checked);
+            for (k, v) in report.unwrap() {
                 if k == "hidden_backward_leases" && v > 0 {
-                    println!("hidden backward: {} = {v}", path.display());
+                    println!("hidden backward: {display} = {v}");
                 }
                 *totals.entry(k).or_default() += v;
             }
@@ -612,9 +607,8 @@ mod codegen {
     /// say what is then exercised; it never accepts it silently.
     fn corpus_equivalence(debug: bool) {
         let (files, adaptive) = corpus_files();
-        let (mut compared, mut aborted, mut with_stats) = (0usize, Vec::<String>::new(), 0usize);
-        let mut seen = Vec::new();
-        for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
+        let build_files: Vec<&PathBuf> = files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)).map(|(_, p)| p).collect();
+        let results = crate::common::parallel_map_sorted(&build_files, 2, |path| {
             let rel = rel_from_programs(path);
             let slot = build_cached(debug, Suite::Build, path);
             let built = slot.get().unwrap();
@@ -624,6 +618,7 @@ mod codegen {
             assert!(off_stats.is_none(), "{}: a disabled collector printed gc stats", path.display());
             let stats_required = off.signal.is_none(); // SIGABRT runs never reach `report_stats`
             let mut audits = Vec::new();
+            let mut stats_count = 0usize;
             for mode in ["pending", "eager"] {
                 let (on, on_err) = run_outcome(&built.bin, &run_cwd(run_root(), debug, &rel, "equiv", mode), debug, mode);
                 assert_eq!(off, on, "{}: termination or stdout differ between collection off and tracing ({mode})\noff stderr:\n{off_err}\non stderr:\n{on_err}", path.display());
@@ -635,7 +630,7 @@ mod codegen {
                             "{}: the collector ran on a corpus program ({mode}): backward_seen={}, polls={}, collections={}, arenas_destroyed={}\n{on_err}",
                             path.display(), stats.backward_seen, stats.polls, stats.collections, stats.arenas_destroyed
                         );
-                        with_stats += 1;
+                        stats_count += 1;
                     }
                     None => assert!(
                         !stats_required,
@@ -645,32 +640,40 @@ mod codegen {
                 }
                 audits.push((mode, on_err));
             }
-            seen.push(rel_repo_path(path));
-            compared += 1;
+            let mut aborted_here = None;
             if !debug {
                 // Release runtime: no ledger, so no audit report. Expected aborts are still counted by signal.
                 if off.signal.is_some() {
                     assert_eq!(off.signal, Some(6), "{}: a crash that is not SIGABRT: {off:?}", path.display());
-                    aborted.push(path.display().to_string());
+                    aborted_here = Some(path.display().to_string());
                 }
-                continue;
+                return (rel_repo_path(path), stats_count, aborted_here);
             }
             for (mode, on_err) in &audits {
-            match (parse_audit_report(&off_err), parse_audit_report(on_err)) {
-                (Ok(a), Ok(b)) => {
-                    assert_eq!(a, b, "{}: audit reports differ (off vs {mode})", path.display());
-                    for key in ["adaptive_backward_leases", "hidden_backward_leases"] {
-                        assert_eq!(a[key], 0, "{}: {key} > 0: this program opens the backward gate, so the corpus no longer proves 'collection is never exercised'", path.display());
+                match (parse_audit_report(&off_err), parse_audit_report(on_err)) {
+                    (Ok(a), Ok(b)) => {
+                        assert_eq!(a, b, "{}: audit reports differ (off vs {mode})", path.display());
+                        for key in ["adaptive_backward_leases", "hidden_backward_leases"] {
+                            assert_eq!(a[key], 0, "{}: {key} > 0: this program opens the backward gate, so the corpus no longer proves 'collection is never exercised'", path.display());
+                        }
                     }
-                }
-                (Err(a), Err(b)) if a.starts_with("no audit report") && b.starts_with("no audit report") => {
-                    assert_eq!(off.signal, Some(6), "{}: a program without a report must have aborted (SIGABRT), ended {off:?}", path.display());
-                    if !aborted.contains(&path.display().to_string()) {
-                        aborted.push(path.display().to_string());
+                    (Err(a), Err(b)) if a.starts_with("no audit report") && b.starts_with("no audit report") => {
+                        assert_eq!(off.signal, Some(6), "{}: a program without a report must have aborted (SIGABRT), ended {off:?}", path.display());
+                        aborted_here = Some(path.display().to_string());
                     }
+                    (a, b) => panic!("{}: audit outcome differs between configurations: off {a:?} / {mode} {b:?}", path.display()),
                 }
-                (a, b) => panic!("{}: audit outcome differs between configurations: off {a:?} / {mode} {b:?}", path.display()),
             }
+            (rel_repo_path(path), stats_count, aborted_here)
+        });
+        let (mut compared, mut aborted, mut with_stats) = (0usize, Vec::<String>::new(), 0usize);
+        let mut seen = Vec::new();
+        for (repo_rel, stats_count, aborted_here) in results {
+            seen.push(repo_rel);
+            with_stats += stats_count;
+            compared += 1;
+            if let Some(a) = aborted_here {
+                aborted.push(a);
             }
         }
         verify_exact_set("equivalence corpus", &recorded_legacy_paths(), &seen).unwrap();
@@ -693,48 +696,52 @@ mod codegen {
     fn run_build_corpus(debug: bool, collect: bool) {
         let (files, _adaptive) = corpus_files();
         let mode = if collect { "eager" } else { "off" };
-        let mut seen_build = Vec::new();
-        let mut seen_fail = 0usize;
         let expected_fail = files.iter().filter(|(s, _)| matches!(s, Suite::BuildFail)).count();
 
-        for (suite, path) in files {
-            match suite {
-                Suite::Build => {
-                    let source = fs::read_to_string(&path).unwrap();
-                    let expect = parse_directives(&source);
-                    let slot = build_cached(debug, Suite::Build, &path);
-                    let built = slot.get().unwrap();
-                    verify_build_ok(built, &path).unwrap_or_else(|e| panic!("{e}"));
-                    let cwd = run_cwd(run_root(), debug, &rel_from_programs(&path), "build", mode);
-                    let (run, run_stderr) = run_program(&built.bin, &cwd, false, mode, false);
-                    if run.signal.is_some() {
-                        assert_eq!(run.signal, Some(6), "{}: unexpected crash signal {:?}, stderr:\n{run_stderr}", path.display(), run.signal);
-                    }
-                    let run_code = run.code.unwrap_or(1);
-                    let want_exit = expect.exit.unwrap_or(0);
-                    assert_eq!(
-                        run_code,
-                        want_exit,
-                        "{}: exit {run_code} (signal={:?}), want {want_exit}, build stderr:\n{}\nrun stderr:\n{run_stderr}",
-                        path.display(),
-                        run.signal,
-                        built.stderr
-                    );
-                    if let Some(want_out) = &expect.stdout {
-                        assert_eq!(run.stdout, *want_out, "{}: stdout mismatch", path.display());
-                    }
-                    seen_build.push(rel_repo_path(&path));
+        let results = crate::common::parallel_map_sorted(&files, 2, |(suite, path)| match suite {
+            Suite::Build => {
+                let source = fs::read_to_string(path).unwrap();
+                let expect = parse_directives(&source);
+                let slot = build_cached(debug, Suite::Build, path);
+                let built = slot.get().unwrap();
+                verify_build_ok(built, path).unwrap_or_else(|e| panic!("{e}"));
+                let cwd = run_cwd(run_root(), debug, &rel_from_programs(path), "build", mode);
+                let (run, run_stderr) = run_program(&built.bin, &cwd, false, mode, false);
+                if run.signal.is_some() {
+                    assert_eq!(run.signal, Some(6), "{}: unexpected crash signal {:?}, stderr:\n{run_stderr}", path.display(), run.signal);
                 }
-                Suite::BuildFail => {
-                    let source = fs::read_to_string(&path).unwrap();
-                    let expect = parse_directives(&source);
-                    let slot = build_cached(debug, Suite::BuildFail, &path);
-                    let built = slot.get().unwrap();
-                    verify_build_failed(built, &path, &expect.diag).unwrap_or_else(|e| panic!("{e}"));
-                    seen_fail += 1;
+                let run_code = run.code.unwrap_or(1);
+                let want_exit = expect.exit.unwrap_or(0);
+                assert_eq!(
+                    run_code,
+                    want_exit,
+                    "{}: exit {run_code} (signal={:?}), want {want_exit}, build stderr:\n{}\nrun stderr:\n{run_stderr}",
+                    path.display(),
+                    run.signal,
+                    built.stderr
+                );
+                if let Some(want_out) = &expect.stdout {
+                    assert_eq!(run.stdout, *want_out, "{}: stdout mismatch", path.display());
                 }
-                Suite::Check | Suite::CheckFail => {}
+                (Some(rel_repo_path(path)), 0usize)
             }
+            Suite::BuildFail => {
+                let source = fs::read_to_string(path).unwrap();
+                let expect = parse_directives(&source);
+                let slot = build_cached(debug, Suite::BuildFail, path);
+                let built = slot.get().unwrap();
+                verify_build_failed(built, path, &expect.diag).unwrap_or_else(|e| panic!("{e}"));
+                (None, 1usize)
+            }
+            Suite::Check | Suite::CheckFail => (None, 0usize),
+        });
+        let mut seen_build = Vec::new();
+        let mut seen_fail = 0usize;
+        for (built_rel, fail_count) in results {
+            if let Some(rel) = built_rel {
+                seen_build.push(rel);
+            }
+            seen_fail += fail_count;
         }
         verify_exact_set("build corpus", &recorded_legacy_paths(), &seen_build).unwrap();
         assert!(expected_fail > 0 && seen_fail == expected_fail, "expected {expected_fail} build_fail programs, checked {seen_fail}");

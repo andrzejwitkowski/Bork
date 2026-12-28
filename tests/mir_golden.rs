@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use bork::frontend::check;
 use bork::mir::emit::emit_mir;
 
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -29,16 +31,18 @@ fn render() -> BTreeMap<String, String> {
     let mut files = Vec::new();
     collect(&build, &mut files);
     files.sort();
-    let mut topics: BTreeMap<String, String> = BTreeMap::new();
-    for file in files {
+    let entries = common::parallel_map_sorted(&files, 4, |file| {
         let rel = file.strip_prefix(&build).unwrap();
         let topic = rel.components().next().filter(|_| rel.components().count() > 1).map_or("root".to_string(), |c| c.as_os_str().to_string_lossy().to_string());
-        let text = match emit_mir(&check(&fs::read_to_string(&file).unwrap())) {
+        let text = match emit_mir(&check(&fs::read_to_string(file).unwrap())) {
             Ok(text) => text,
             Err(diagnostics) => diagnostics.iter().map(|d| format!("error: {}\n", d.message)).collect(),
         };
-        let entry = topics.entry(topic).or_default();
-        entry.push_str(&format!("== {}\n{text}", rel.to_string_lossy().replace('\\', "/")));
+        (topic, format!("== {}\n{text}", rel.to_string_lossy().replace('\\', "/")))
+    });
+    let mut topics: BTreeMap<String, String> = BTreeMap::new();
+    for (topic, chunk) in entries {
+        topics.entry(topic).or_default().push_str(&chunk);
     }
     topics
 }

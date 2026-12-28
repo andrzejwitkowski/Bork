@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use bork::frontend::check;
 use bork::mono::monomorphize;
 
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -35,18 +37,17 @@ fn render() -> String {
         .collect();
     rels.sort();
 
-    let mut out = String::new();
-    for rel in rels {
-        let source = fs::read_to_string(root().join(&rel)).unwrap();
+    common::parallel_map_sorted(&rels, 4, |rel| {
+        let source = fs::read_to_string(root().join(rel)).unwrap();
         let mut result = check(&source);
         assert!(result.is_ok(), "{rel}: frontend rejected a passing sample: {:?}", result.diagnostics);
         let hir = result.hir.take().expect("hir present when ok");
         let generic = hir.functions.iter().any(|f| !f.generics.is_empty()) || hir.classes.iter().any(|c| !c.generics.is_empty());
         if !generic {
-            continue;
+            return String::new();
         }
         let report = result.report.take().expect("report present when ok");
-        out.push_str(&format!("== {rel}\n"));
+        let mut out = format!("== {rel}\n");
         match monomorphize(&hir, &mut result.tcx, &report) {
             Ok(mono) => {
                 for instance in &mono.instances {
@@ -62,8 +63,9 @@ fn render() -> String {
                 }
             }
         }
-    }
-    out
+        out
+    })
+    .concat()
 }
 
 #[test]

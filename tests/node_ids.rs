@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 use bork::frontend::check;
 
+mod common;
+
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -23,9 +25,8 @@ fn every_hir_expr_has_a_distinct_node_id() {
     for suite in ["check", "build"] {
         collect(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("programs").join(suite), &mut files);
     }
-    let mut total = 0;
-    for file in files {
-        let result = check(&fs::read_to_string(&file).unwrap());
+    let total: usize = common::parallel_map_sorted(&files, 4, |file| {
+        let result = check(&fs::read_to_string(file).unwrap());
         assert!(result.is_ok(), "{}: {:?}", file.display(), result.diagnostics);
         let text = format!("{:?}", result.hir.expect("hir"));
         let ids: Vec<u64> = text
@@ -41,8 +42,10 @@ fn every_hir_expr_has_a_distinct_node_id() {
         sorted.dedup();
         assert_eq!(sorted.len(), ids.len(), "{}: duplicate ids", file.display());
         assert_eq!(sorted, (0..ids.len() as u64).collect::<Vec<_>>(), "{}: ids not 0..n", file.display());
-        total += ids.len();
-    }
+        ids.len()
+    })
+    .into_iter()
+    .sum();
     assert!(total > 1000, "only {total} exprs checked");
     eprintln!("checked {total} expressions");
 }
