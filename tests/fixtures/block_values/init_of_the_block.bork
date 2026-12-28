@@ -1,0 +1,23 @@
+// exit: 7
+// #534: the initialiser of a `val` of the arm is made for where the block goes (RFC 0008 §5.5), as in an `if val`.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+fun take(k: &rw K): ArenaRef<N> {
+    val r: ArenaRef<N> = k.peer
+    k.peer = None
+    return r
+}
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun main(): i32 {
+    val c = 1
+    var k = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        k.peer = n
+    }
+    val r: ArenaRef<N> = if (c == 1) {
+        val t = take(&rw k)
+        t
+    } else { None }
+    return idOf(r)
+}

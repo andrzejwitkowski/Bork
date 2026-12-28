@@ -1,0 +1,22 @@
+// exit: 30
+// #534: the call is handed on for the arena it was given, out of every plain block.
+class N { id: i32 }
+fun mk(i: i32): ArenaRef<N> { return N(i) }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun main(): i32 {
+    val c = 1
+    val a: ArenaRef<N> = if (c == 2) { None } else { mk(1) }
+    val b: ArenaRef<N> = if (c == 2) { None } else if (c == 1) { mk(2) } else { None }
+    val d: ArenaRef<N> = when (c) {
+        1 => { mk(3) }
+        _ => { None }
+    }
+    val e: ArenaRef<N> = if (c == 1) {
+        if (c == 1) { mk(4) } else { None }
+    } else { None }
+    val f = { -> mk(5) }
+    val g: ArenaRef<N> = if (c == 1) { f() } else { None }
+    var h: ArenaRef<N> = None
+    h = if (c == 1) { mk(6) } else { None }
+    return idOf(a) + idOf(b) + idOf(d) + idOf(e) + idOf(g) + idOf(h) + idOf(if (c == 1) { mk(9) } else { None })
+}

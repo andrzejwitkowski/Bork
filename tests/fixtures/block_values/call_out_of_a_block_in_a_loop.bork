@@ -1,0 +1,16 @@
+// exit: 6
+// #534: every iteration has a call and a transfer of its own.
+class N { id: i32 }
+fun mk(i: i32): ArenaRef<N> { return N(i) }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun main(): i32 {
+    val c = 1
+    var i = 0
+    var s = 0
+    while (i < 3) {
+        val r: ArenaRef<N> = if (c == 1) { mk(2) } else { None }
+        s = s + idOf(r)
+        i = i + 1
+    }
+    return s
+}

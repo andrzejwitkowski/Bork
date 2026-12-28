@@ -1,0 +1,9 @@
+// exit: 3
+// #534: a Ref returned by a call is the value of a block.
+class N { id: i32 }
+fun mk(): ArenaRef<N> { return N(3) }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun main(): i32 {
+    val r: ArenaRef<N> = if (true) { mk() } else { None }
+    return idOf(r)
+}

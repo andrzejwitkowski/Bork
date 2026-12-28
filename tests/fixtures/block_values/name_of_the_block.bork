@@ -1,0 +1,49 @@
+// exit: 28
+// #534: a name of the arm is handed out for the region around the outermost block.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+enum E {
+    P
+    Q(v: ArenaRef<N>)
+}
+fun mk(i: i32): ArenaRef<N> { return N(i) }
+fun pass(r: ArenaRef<N>): ArenaRef<N> { return r }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun main(): i32 {
+    val c = 1
+    val a: ArenaRef<N> = if (c == 1) {
+        val t: ArenaRef<N> = N(1)
+        t
+    } else { None }
+    val b: ArenaRef<N> = if (c == 1) {
+        val t = mk(2)
+        t
+    } else { None }
+    val d: ArenaRef<N> = if (c == 1) {
+        val o = K(mk(3))
+        val t: ArenaRef<N> = o.peer
+        t
+    } else { None }
+    val e: ArenaRef<N> = if (c == 1) {
+        val en = E.Q(mk(4))
+        when (en) {
+            E.Q(v) => { v }
+            E.P => { None }
+        }
+    } else { None }
+    val t = mk(5)
+    val f: ArenaRef<N> = if (c == 1) {
+        val t = mk(6)
+        t
+    } else { None }
+    val g: ArenaRef<N> = if (c == 1) {
+        val t = pass(t)
+        t
+    } else { None }
+    val h: ArenaRef<N> = if (c == 1) {
+        val u = mk(7)
+        if (idOf(u) != 7) { return 1 }
+        u
+    } else { None }
+    return idOf(a) + idOf(b) + idOf(d) + idOf(e) + idOf(f) + idOf(g) + idOf(h)
+}

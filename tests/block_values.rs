@@ -69,6 +69,9 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("argument", 1, 0),
     ("borrow_of_block_object", 1, 0),
     ("both_arms", 2, 0),
+    // The seventh, into a variable, is made for its home.
+    ("call_out_of_a_block", 6, 0),
+    ("call_out_of_a_block_in_a_loop", 1, 1),
     ("counts_if", 1, 0),
     ("elvis_left", 1, 0),
     ("elvis_right", 1, 0),
@@ -77,6 +80,8 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("if_field", 1, 0),
     ("if_in_ifval", 1, 0),
     ("in_a_loop", 1, 1),
+    ("init_of_the_block", 1, 0),
+    ("issue_534", 1, 0),
     ("kept_counts", 4, 0),
     ("kept_from_calls", 13, 0),
     ("kept_from_holders", 8, 0),
@@ -87,6 +92,7 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("left_side_two_deep", 1, 0),
     // In the home of the variable: the verifier cannot tell who ends that.
     ("literal_for_a_variable", 1, 0),
+    ("name_of_the_block", 7, 0),
     // Not the arena of the object the value is stored into.
     ("nested_left_side", 1, 0),
     ("nested_left_side_none", 1, 0),
@@ -98,6 +104,7 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("outer_block_object", 1, 0),
     ("payload_of_an_older_enum_in_the_block", 1, 0),
     ("safe_access", 1, 0),
+    ("var_of_the_block", 1, 0),
     ("when_field", 1, 0),
 ];
 
@@ -963,4 +970,23 @@ fn in_a_loop_the_slot_of_an_observation_is_new_each_time() {
         },
         "is read after observation",
     );
+}
+
+/// #534: a name or a call of a block with an arena of its own stays refused where the place the value goes to is not known to be as old as the
+/// region around the block: a field of an object that a call gave, also on the left of `?:`. docs/mir/data/534 has the list.
+#[test]
+fn what_goes_to_a_place_of_unknown_age_is_not_handed_out() {
+    const OWN: &str = "        val w: Ref<Node> = Node(3, None)\n        val w2 = w\n";
+    let main = |value: &str| format!("    val y = same(Node(1, None))\n{value}\n    return idOf(y.me)\n}}\n");
+    let name = format!("(if (true) {{\n{OWN}        val t: ArenaRef<Node> = mk()\n        t\n    }} else {{ None }})");
+    let call = format!("(if (true) {{\n{OWN}        mk()\n    }} else {{ None }})");
+    for block in [name, call] {
+        let block = block.replace("else { None }", "else { none }");
+        let main = |value: &str| main(&format!("    val none: ArenaRef<Node> = None\n{value}"));
+        for value in [format!("    y.me = {block}"), format!("    y.me = {block} ?: mk()")] {
+            refused(&main(&value), |_| {}, "whose kind it carries");
+        }
+        // The same block is handed out to a `val`.
+        accepted(&format!("    val none: ArenaRef<Node> = None\n    val r: ArenaRef<Node> = {block}\n    return idOf(r)\n}}\n"), |_| {});
+    }
 }
