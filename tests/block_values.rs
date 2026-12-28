@@ -99,6 +99,8 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("object_in_a_field", 1, 0),
     ("object_in_a_payload", 1, 0),
     ("object_moved_in", 1, 0),
+    // Only where the `Option` is in the block: `inner`, `inner_elvis` and the two `made_*`.
+    ("option_payload_blocks", 4, 0),
     // The conversion and `?.` make one themselves.
     ("other_kind", 1, 0),
     ("outer_block_object", 1, 0),
@@ -988,5 +990,285 @@ fn what_goes_to_a_place_of_unknown_age_is_not_handed_out() {
         }
         // The same block is handed out to a `val`.
         accepted(&format!("    val none: ArenaRef<Node> = None\n    val r: ArenaRef<Node> = {block}\n    return idOf(r)\n}}\n"), |_| {});
+    }
+}
+
+// #552: `?:` and `!!` on an `Option<T>` whose `T` is a reference. The programs that end with an exit code are the `option_payload_*` fixtures.
+
+#[cfg(feature = "codegen")]
+const PAYLOAD: &str = "class Node { id: i32 }
+class Expired { node: ArenaRef<Node>\n parent: ArenaRef<Node> }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 - 1 } }
+fun fallback<T>(y: T): T {
+    println(99)
+    return y
+}
+fun mk<T>(x: T): Option<T> { return Some(x) }
+fun elvis<T>(x: T, y: T): T {
+    val s: Option<T> = Some(x)
+    return s ?: fallback(y)
+}
+fun bang<T>(x: T, y: T): T {
+    val s: Option<T> = Some(x)
+    return s!!
+}
+fun twice<T>(x: T, y: T): T {
+    val s: Option<T> = Some(x)
+    val first: T = s!!
+    val second: T = s ?: first
+    return s!!
+}
+fun called<T>(x: T, y: T): T { return mk(x) ?: fallback(y) }
+fun none<T>(x: T, y: T): T {
+    val s: Option<T> = None
+    return s ?: fallback(y)
+}
+";
+
+/// Prints what the result of `shape` names, then what it adds to the strong and weak counts of `object` while it is held and after that.
+#[cfg(feature = "codegen")]
+fn held(shape: &str, object: &str) -> String {
+    format!(
+        "fun main(): i32 {{
+    val a: ArenaRef<Node> = Node(12)
+    val b: ArenaRef<Node> = Node(30)
+    val s = strongCount({object})
+    val w = weakCount({object})
+    {{
+        val r: ArenaRef<Node> = {shape}(a, b)
+        println(idOf(r))
+        println(strongCount({object}) - s)
+        println(weakCount({object}) - w)
+    }}
+    println(strongCount({object}) - s)
+    println(weakCount({object}) - w)
+    return 0
+}}
+"
+    )
+}
+
+/// Output of an `-g` run under every collector; the lease audit must be complete, clean and with nothing outstanding.
+#[cfg(feature = "codegen")]
+fn output(name: &str, src: &str) -> String {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-552").join(name);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let (input, bin) = (dir.join("main.bork"), dir.join("bin"));
+    fs::write(&input, src).unwrap();
+    let build = std::process::Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-g", "-o"]).arg(&bin).arg(&input).output().unwrap();
+    assert!(build.status.success(), "{name}: {}", String::from_utf8_lossy(&build.stderr));
+    let runs = [None, Some("tracing"), Some("rc-hybrid")].map(|gc| {
+        let mut run = std::process::Command::new(&bin);
+        run.env_remove("BORK_ADAPTIVE_GC").env("BORK_LEASE_AUDIT", "1");
+        if let Some(gc) = gc {
+            run.env("BORK_ADAPTIVE_GC", gc);
+        }
+        let out = run.output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{name} {gc:?}: {stderr}");
+        let report = common::parse_audit_report(&stderr).unwrap_or_else(|e| panic!("{name} {gc:?}: {e}"));
+        assert_eq!(report["outstanding"], 0, "{name} {gc:?}");
+        String::from_utf8(out.stdout).unwrap()
+    });
+    assert!(runs.iter().all(|r| *r == runs[0]), "{name}: the collectors differ: {runs:?}");
+    runs[0].clone()
+}
+
+/// The result alone holds `(0, +1)` for `ArenaRef` (a `Weak` handle, no lease) and `(+1, 0)` for `Ref` (RFC 0008 5.2), as `none` shows.
+/// The second count of a `Some` is not a semantic invariant: it is the `Option` slot that still lives, for `Ref` because it gets an arena
+/// of its own rooted in the caller's (#548), for both kinds when a call made it in the caller's arena. Expect to update those after #548.
+#[cfg(feature = "codegen")]
+#[test]
+fn an_option_payload_gives_its_result_one_lease() {
+    for (shape, object, printed, arena_ref, adaptive) in [
+        ("elvis", "a", "12\n", "0\n1\n", "2\n0\n"),
+        ("bang", "a", "12\n", "0\n1\n", "2\n0\n"),
+        ("twice", "a", "12\n", "0\n1\n", "2\n0\n"),
+        ("called", "a", "12\n", "0\n2\n", "2\n0\n"),
+        ("none", "b", "99\n30\n", "0\n1\n", "1\n0\n"),
+    ] {
+        for ((kind, src), counts) in both(&format!("{PAYLOAD}{}", held(shape, object))).into_iter().zip([arena_ref, adaptive]) {
+            assert_eq!(output(&format!("{shape}_{kind}"), &src), format!("{printed}{counts}0\n0\n"), "{shape} ({kind})");
+        }
+    }
+}
+
+/// An empty or expired payload is still `Some`: no fallback runs and `!!` does not stop.
+#[cfg(feature = "codegen")]
+#[test]
+fn an_empty_or_expired_payload_is_still_some() {
+    let empty = "fun main(): i32 {
+    val none: ArenaRef<Node> = None
+    val b: ArenaRef<Node> = Node(30)
+    println(idOf(elvis(none, b)))
+    println(idOf(bang(none, b)))
+    return 0
+}
+";
+    for (kind, src) in both(&format!("{PAYLOAD}{empty}")) {
+        assert_eq!(output(&format!("empty_{kind}"), &src), "-1\n-1\n", "{kind}");
+    }
+    // Only a plain `ArenaRef` expires: `parent` dies with its block.
+    let expired = "class Child { parent: ArenaRef<Node> }
+fun main(): i32 {
+    var saved: ArenaRef<Child> = None
+    {
+        val parent: ArenaRef<Node> = Node(1)
+        val child: ArenaRef<Child> = Child(parent)
+        saved = child
+    }
+    val b: ArenaRef<Node> = Node(30)
+    if val c = saved {
+        println(idOf(c.parent))
+        println(idOf(elvis(c.parent, b)))
+        println(idOf(bang(c.parent, b)))
+    }
+    return 0
+}
+";
+    assert_eq!(output("expired", &format!("{PAYLOAD}{expired}")), "-1\n-1\n-1\n");
+}
+
+/// The regression for a scalar payload: `return s!!` and `return s ?: 0` put the `Option` in a result arena the function does not have.
+#[cfg(feature = "codegen")]
+#[test]
+fn a_scalar_read_from_an_option_needs_no_result_arena() {
+    let written = |e: &str| format!("fun main(): i32 {{\n    val s: i32? = Some(5)\n    return {e}\n}}\n");
+    let generic = |e: &str| format!("fun g<T>(x: T, y: T): T {{\n    val s: Option<T> = Some(x)\n    return {e}\n}}\nfun main(): i32 {{ return g(5, 0) }}\n");
+    for (name, src) in [("bang", written("s!!")), ("elvis", written("s ?: 0")), ("generic_bang", generic("s!!")), ("generic_elvis", generic("s ?: y"))] {
+        common::run_all_modes(&format!("scalar_{name}"), &src, 5);
+    }
+}
+
+const NONE_UNWRAP: &str = "class Node { id: i32 }
+fun g<T>(y: T): T {
+    val s: Option<T> = None
+    return s!!
+}
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    val r: ArenaRef<Node> = g(a)
+    return 0
+}
+";
+
+/// The runtime abort carries no message, so the reason is checked on the MIR.
+#[test]
+fn not_null_assert_on_none_stops_for_that_reason() {
+    for (kind, src) in both(NONE_UNWRAP) {
+        let (_, bodies) = front(&src);
+        let g = bodies.iter().find(|b| b.name.starts_with("g<")).unwrap();
+        let none = g.blocks.iter().find_map(|b| match &b.term.as_ref()?.kind {
+            TermKind::Match { arms, .. } => Some(arms[1].target),
+            _ => None,
+        });
+        assert_eq!(g.blocks[none.expect("a match").0 as usize].term.as_ref().unwrap().kind, TermKind::Abort(AbortReason::NullUnwrap), "{kind}");
+    }
+}
+
+#[cfg(all(unix, feature = "codegen"))]
+#[test]
+fn not_null_assert_on_none_aborts() {
+    use std::os::unix::process::ExitStatusExt;
+    for (kind, src) in both(NONE_UNWRAP) {
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-552").join(format!("abort_{kind}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (input, bin) = (dir.join("main.bork"), dir.join("bin"));
+        fs::write(&input, src).unwrap();
+        assert!(std::process::Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-o"]).arg(&bin).arg(&input).status().unwrap().success());
+        assert_eq!(std::process::Command::new(&bin).status().unwrap().signal(), Some(6), "{kind}: SIGABRT");
+    }
+}
+
+const RETURNED_PAYLOAD: &str = "class Node { id: i32 }
+fun mk<T>(x: T): Option<T> { return Some(x) }
+fun local<T>(x: T): T {
+    val s: Option<T> = Some(x)
+    return s!!
+}
+fun looped<T>(x: T, y: T): T {
+    var i = 0
+    while (i < 3) {
+        if (i == 2) { return mk(x) ?: y }
+        i = i + 1
+    }
+    return y
+}
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    val r: ArenaRef<Node> = local(a)
+    val q: ArenaRef<Node> = looped(a, a)
+    return 0
+}
+";
+
+/// Only the payload is returned, so the `Option` stays out of the caller's arena.
+#[test]
+fn the_option_behind_a_returned_payload_is_not_built_for_the_caller() {
+    for (kind, src) in both(RETURNED_PAYLOAD) {
+        let (_, bodies) = front(&src);
+        let function = |prefix: &str| bodies.iter().find(|b| b.name.starts_with(prefix)).unwrap();
+        let slots: Vec<&ArenaTarget> = function("local<")
+            .blocks
+            .iter()
+            .flat_map(|b| &b.stmts)
+            .filter_map(|s| match &s.kind {
+                StmtKind::Alloc { kind: AllocKind::EnumSlot { .. }, arena, .. } => Some(arena),
+                _ => None,
+            })
+            .collect();
+        assert!(!slots.is_empty() && slots.iter().all(|a| **a != ArenaTarget::ResultSink), "{kind}: {slots:?}");
+        let call = function("looped<").blocks.iter().find_map(|b| match &b.term.as_ref()?.kind {
+            TermKind::Call { callee, hidden, .. } if callee.starts_with("mk<") => Some(hidden.clone()),
+            _ => None,
+        });
+        assert!(!call.expect("the call of mk").contains(&ArenaTarget::ResultSink), "{kind}");
+    }
+}
+
+/// The clone of the payload is the only lease the result has: without it, with a second one or with an early drop the body is refused.
+#[test]
+fn the_payload_lease_is_taken_once_and_kept_until_it_is_used() {
+    let is_clone = |s: &Statement| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if p.proj.iter().any(|x| matches!(x, Proj::Variant(_))));
+    let refused = |edit: &dyn Fn(&mut Vec<Statement>, usize), needle: &str| {
+        for (kind, src) in both(RETURNED_PAYLOAD) {
+            let (res, mut bodies) = front(&src);
+            let body = bodies.iter_mut().find(|b| b.name.starts_with("local<")).unwrap();
+            let (b, i) = at(body, is_clone);
+            edit(&mut body.blocks[b].stmts, i);
+            let sums = Summaries::of(&bodies, &res.tcx);
+            let found: Vec<String> = bodies.iter().flat_map(|b| verify_executable_with(b, &res.tcx, &sums)).map(|e| e.message).collect();
+            assert!(found.iter().any(|m| m.contains(needle)), "{kind}: no `{needle}` in {found:?}");
+        }
+    };
+    refused(&|stmts, i| drop(stmts.remove(i)), "used while not live");
+    refused(&|stmts, i| stmts.insert(i, stmts[i].clone()), "overwritten before being consumed");
+    refused(
+        &|stmts, i| {
+            let mut early = stmts[i].clone();
+            let StmtKind::Ref(RefOp::Clone { dst, .. }) = &early.kind else { unreachable!() };
+            early.kind = StmtKind::Ref(RefOp::Drop(Operand::Move(dst.clone())));
+            stmts.insert(i + 1, early);
+        },
+        "used while not live",
+    );
+}
+
+/// The payload goes to the region around its block as any value of a block does: an `ArenaRef` keeps its class, a `Ref` is made anew.
+#[test]
+fn a_payload_that_leaves_a_block_is_kept_only_as_an_arena_ref() {
+    let src = fs::read_to_string(dir().join("option_payload_blocks.bork")).unwrap();
+    for (kind, src) in both(&src) {
+        let (_, bodies) = front(&src);
+        let kept: Vec<bool> = bodies
+            .iter()
+            .flat_map(|body| body.blocks.iter().flat_map(|x| &x.stmts).map(move |s| (body, s)))
+            .filter_map(|(body, s)| match &s.kind {
+                StmtKind::Ref(RefOp::Rehome { owner: ArenaTarget::Region(_), keep, .. }) if is_arm(body, s.region) => Some(*keep),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, vec![kind == "arena"; 4], "{kind}");
     }
 }

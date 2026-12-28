@@ -1,0 +1,64 @@
+// exit: 12
+// #552: the `Option` is a temporary, a call result, a parameter, a field or inside another one; the result goes on in several ways.
+class Node { id: i32 }
+class Holder<T> { o: Option<T> }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 - 1 } }
+fun mk<T>(x: T): Option<T> { return Some(x) }
+fun pass<T>(x: T): T { return x }
+fun temporary<T>(x: T, y: T): T { return Some(x) ?: y }
+fun called<T>(x: T, y: T): T { return mk(x) ?: y }
+fun called_bang<T>(x: T): T {
+    val r: T = mk(x)!!
+    return r
+}
+fun param<T>(s: Option<T>, y: T): T { return s ?: y }
+fun field<T>(x: T, y: T): T {
+    val h: Holder<T> = Holder(Some(x))
+    return h.o ?: y
+}
+fun nested<T>(x: T, y: T): T {
+    val s: Option<T> = Some(x)
+    val t: Option<T> = None
+    return t ?: (s ?: y)
+}
+fun twice_wrapped<T>(x: T, y: T): T {
+    val s: Option<Option<T>> = Some(Some(x))
+    return s!! ?: y
+}
+fun as_argument<T>(x: T): T {
+    val s: Option<T> = Some(x)
+    val first: T = s!!
+    val second: T = s ?: first
+    return pass(s!!)
+}
+fun none<T>(y: T): T {
+    val s: Option<T> = None
+    return s ?: y
+}
+fun from_loop<T>(x: T, y: T): T {
+    var i = 0
+    while (i < 3) {
+        if (i == 2) { return mk(x) ?: y }
+        i = i + 1
+    }
+    return y
+}
+fun check(r: ArenaRef<Node>, want: i32, n: i32): i32 { return if (idOf(r) == want) { 0 } else { n } }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    val b: ArenaRef<Node> = Node(30)
+    val empty: ArenaRef<Node> = None
+    var bad = 0
+    bad = bad + check(temporary(a, b), 12, 1)
+    bad = bad + check(called(a, b), 12, 2)
+    bad = bad + check(called_bang(a), 12, 4)
+    bad = bad + check(param(Option.Some(a), b), 12, 8)
+    bad = bad + check(field(a, b), 12, 16)
+    bad = bad + check(nested(a, b), 12, 32)
+    bad = bad + check(twice_wrapped(a, b), 12, 64)
+    bad = bad + check(as_argument(a), 12, 128)
+    bad = bad + check(none(b), 30, 256)
+    bad = bad + check(from_loop(a, b), 12, 512)
+    bad = bad + check(temporary(empty, b), 0 - 1, 1024)
+    return 12 + bad
+}

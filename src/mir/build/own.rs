@@ -334,6 +334,31 @@ impl<'a> FnBuilder<'a> {
         self.terminate(TermKind::Match { scrutinee: place.clone(), arms }, span, Some(e.id));
     }
 
+    /// Branches on `place: Option<ty>` and reads the payload in `some_b`, where lowering goes on. A `Match` binds bits and takes no
+    /// lease, so a reference is cloned out of its slot (#552). Such an `Option` is a plain enum, matched and laid out as `when` does.
+    #[allow(clippy::too_many_arguments)]
+    fn some_payload(&mut self, place: &Place, option: TyId, ty: TyId, some_b: BlockId, none_b: BlockId, span: Span, e: &HirExpr) -> Res<Operand> {
+        if !self.tcx.is_managed_ref(ty) {
+            let value = self.temp(ty);
+            self.nullable_match(place, value, some_b, none_b, span, e);
+            self.cur = some_b;
+            return Ok(Operand::Copy(Place::local(value)));
+        }
+        let name = self.enum_name(option, span)?;
+        let (some, none) = (self.variant_index(&name, "Some")?, self.variant_index(&name, "None")?);
+        let arms = vec![
+            MirArm { pat: MirPat::Variant { enum_name: name.clone(), index: some, fields: vec![MirPat::Wildcard] }, bindings: Vec::new(), target: some_b },
+            MirArm { pat: MirPat::Variant { enum_name: name, index: none, fields: Vec::new() }, bindings: Vec::new(), target: none_b },
+        ];
+        self.terminate(TermKind::Match { scrutinee: place.clone(), arms }, span, Some(e.id));
+        self.cur = some_b;
+        let mut slot = place.clone();
+        slot.proj.extend([Proj::Variant(some), Proj::Field(0)]);
+        let lease = self.temp(ty);
+        self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(lease), src: Operand::Copy(slot) }), span, Some(e.id));
+        Ok(Operand::Move(Place::local(lease)))
+    }
+
     /// `x!!`
     pub(super) fn not_null_assert(&mut self, e: &HirExpr, inner: &HirExpr) -> Res<Operand> {
         let span = span_of(e);
@@ -341,13 +366,12 @@ impl<'a> FnBuilder<'a> {
         if self.tcx.is_managed_ref(inner.ty) {
             return Err(BuildError::unlowered("`!!` on a `Ref`", span));
         }
-        let value = self.temp(e.ty);
         let (some_b, none_b) = (self.new_block(), self.new_block());
-        self.nullable_match(&place, value, some_b, none_b, span, e);
+        let value = self.some_payload(&place, inner.ty, e.ty, some_b, none_b, span, e)?;
         self.cur = none_b;
         self.terminate(TermKind::Abort(AbortReason::NullUnwrap), span, Some(e.id));
         self.cur = some_b;
-        Ok(Operand::Copy(Place::local(value)))
+        Ok(value)
     }
 
     /// `a ?: b`: `b` only runs when `a` is `None`.
@@ -369,10 +393,10 @@ impl<'a> FnBuilder<'a> {
             self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(l)), span, Some(e.id));
         } else {
             let place = self.place_of(lhs)?;
-            let value = self.temp(e.ty);
-            self.nullable_match(&place, value, some_b, none_b, span, e);
-            self.cur = some_b;
-            self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(Operand::Copy(Place::local(value)))), span, Some(e.id));
+            let value = self.some_payload(&place, lhs.ty, e.ty, some_b, none_b, span, e)?;
+            // The choice is made, so the leaf of the whole `?:` says where the value goes.
+            let value = self.settle_read(e, Some(lhs), value)?;
+            self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(value)), span, Some(e.id));
         }
         self.goto(end, span);
         self.cur = none_b;

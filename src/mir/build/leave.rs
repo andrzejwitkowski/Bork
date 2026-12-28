@@ -67,7 +67,10 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn note_returned(&mut self, e: &HirExpr) {
         self.returned.insert(e.id);
         if let HirExprKind::Binary { op: BinOp::Elvis, lhs, rhs } = &e.kind {
-            self.note_returned(lhs);
+            // An `Option` on the left is only read: what made it is not made for the result.
+            if self.tcx.is_managed_ref(lhs.ty) {
+                self.note_returned(lhs);
+            }
             return self.note_returned(rhs);
         }
         // The converted handle is made for the result, and so is the one it is made from: a call would make it for the iteration of a loop.
@@ -126,14 +129,26 @@ impl<'a> FnBuilder<'a> {
     /// The value `op` of `e`, right before the block or the `?:` puts it into its result: still in the region its object is protected in,
     /// and after any choice that depends on it.
     pub(super) fn settle(&mut self, e: &HirExpr, op: Operand) -> Res<Operand> {
+        let read_from = match &e.kind {
+            HirExprKind::ObjectField { receiver, safe: false, .. } | HirExprKind::Index { receiver, .. } => Some(&**receiver),
+            HirExprKind::Unary { op: UnaryOp::NotNullAssert, expr } => Some(&**expr),
+            _ => None,
+        };
+        self.settle_read(e, read_from, op)
+    }
+
+    /// [`Self::settle`] for a value that was read out of `read_from`, if it was read out of anything.
+    pub(super) fn settle_read(&mut self, e: &HirExpr, read_from: Option<&HirExpr>, op: Operand) -> Res<Operand> {
         let Some(at) = self.leaves.get(&e.id).cloned() else { return Ok(op) };
         // No arena ends between here and there: a block without one of its own has its objects in the region around it.
         if !self.tcx.is_managed_ref(e.ty) || self.innermost_pushed() == Some(at.region) {
             return Ok(op);
         }
         let owner = match &e.kind {
-            HirExprKind::ObjectField { receiver, safe: false, .. } | HirExprKind::Index { receiver, .. } => {
-                if self.outlives_block(receiver, &at) {
+            _ if read_from.is_some() => {
+                // The payload of an `Option`, as that of a `when` (`note_payload`), is held: a literal built outside does not say where it is.
+                let payload = matches!(e.kind, HirExprKind::Unary { .. } | HirExprKind::Binary { .. });
+                if read_from.is_some_and(|from| self.outlives_block(from, &at, payload)) {
                     return Ok(op);
                 }
                 if at.into == ArenaTarget::ResultSink || self.innermost_pushed().is_some_and(|r| self.in_if_val(r)) { at.into } else { ArenaTarget::Region(at.region) }
@@ -182,9 +197,10 @@ impl<'a> FnBuilder<'a> {
         self.scopes[..at.scopes].iter().any(|s| s.values().any(|x| *x == l))
     }
 
-    /// Whether the object `e` names is known to outlive the blocks since `at`. The verifier has a proof of its own (`object_ends`).
-    fn outlives_block(&self, e: &HirExpr, at: &Leaf) -> bool {
-        let (mut next, mut held) = (self.origin(e, &self.sink), false);
+    /// Whether the object `e` names is known to outlive the blocks since `at`, or, with `held`, what it holds is. The verifier has a proof of
+    /// its own (`object_ends`).
+    fn outlives_block(&self, e: &HirExpr, at: &Leaf, mut held: bool) -> bool {
+        let mut next = self.origin(e, &self.sink);
         while let Some(o) = next {
             held |= o.held;
             if o.matched_in.is_some_and(|r| r != at.region) {
