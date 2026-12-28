@@ -242,11 +242,15 @@ fn front(src: &str) -> (CheckResult, Vec<Body>) {
 
 /// Findings of the executable verifier on `HEAD + main`, for both reference types, after `edit` changed the MIR of `main`.
 fn findings(main: &str, edit: impl Fn(&mut Body)) -> Vec<Vec<String>> {
+    findings_in("main", main, edit)
+}
+
+fn findings_in(function: &str, main: &str, edit: impl Fn(&mut Body)) -> Vec<Vec<String>> {
     both(&format!("{HEAD}{main}"))
         .iter()
         .map(|(_, src)| {
             let (res, mut bodies) = front(src);
-            edit(bodies.iter_mut().find(|b| b.name == "main").unwrap());
+            edit(bodies.iter_mut().find(|b| b.name == function).unwrap());
             let sums = Summaries::of(&bodies, &res.tcx);
             bodies.iter().flat_map(|b| verify_executable_with(b, &res.tcx, &sums)).map(|e| e.message).collect()
         })
@@ -288,6 +292,7 @@ fn root(b: &mut Body, of: Local, by: ArenaTarget) {
     assert_eq!(n, 1, "one root of the arena");
 }
 
+#[track_caller]
 fn at(b: &Body, pick: impl Fn(&Statement) -> bool) -> (usize, usize) {
     b.blocks.iter().enumerate().find_map(|(i, x)| x.stmts.iter().position(&pick).map(|j| (i, j))).expect("the statement to edit")
 }
@@ -452,6 +457,177 @@ fn a_new_observation_in_the_slot_does_not_renew_what_the_old_one_kept() {
     };
     refused(HELD, |b| (release(b), take_again(b)).1, "is read after observation");
     refused(HELD, take_again, "is read after observation");
+}
+
+/// `t` is a handle read out of an observed object, `x`. `use_` stands after the place where the observation ends (`ended`).
+fn read_under(use_: &str) -> String {
+    format!(
+        "    var m: ArenaRef<Node> = mk()\n    var q: ArenaRef<Node> = None\n    val k = K(None)\n    val n: i32 = if val x = m {{\n        val t: ArenaRef<Node> = x.me\n\
+         {use_}\n        1\n    }} else {{ 0 }}\n    return n + idOf(q) + idOf(k.peer)\n}}\nclass K {{ peer: ArenaRef<Node> }}\n\
+         fun look(r: &ArenaRef<Node>): i32 {{ return 1 }}\n"
+    )
+}
+
+const HERE: &str = "        val here = 41\n";
+
+/// The observation of `x` ends at `HERE`.
+fn ended(b: &mut Body) {
+    let (obs, here) = (observation(b), named(b, "here"));
+    let at = at(b, |s| matches!(&s.kind, StmtKind::Assign(p, _) if *p == Place::local(here)));
+    insert(b, at, StmtKind::ObservationRelease(obs));
+}
+
+/// The first `Observe` or `IsNone` of a copy of `t` reads `t` itself.
+fn directly(b: &mut Body) {
+    let t = Place::local(named(b, "t"));
+    let (i, j) = at(b, |s| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if *p == t));
+    let StmtKind::Ref(RefOp::Clone { dst, .. }) = b.blocks[i].stmts[j].kind.clone() else { unreachable!() };
+    let observed = match &mut b.blocks[i].stmts[j + 1].kind {
+        StmtKind::Observe { value, .. } | StmtKind::Ref(RefOp::IsNone { value, .. }) => std::mem::replace(value, Operand::Copy(t)),
+        k => panic!("{k:?}"),
+    };
+    assert_eq!(observed, Operand::Copy(dst.clone()));
+    if matches!(b.blocks[i].stmts[j + 1].kind, StmtKind::Observe { .. }) {
+        assert_eq!(b.blocks[i].stmts.remove(j + 2).kind, StmtKind::Ref(RefOp::Drop(Operand::Move(dst))));
+        b.blocks[i].stmts.remove(j);
+    }
+}
+
+const ENDED: &str = "is read after observation";
+
+/// What looks at the target, or reads the object the handle is in.
+#[test]
+fn an_operation_that_needs_the_target_is_refused_after_the_observation() {
+    for (before, after) in [
+        // `Observe`, of a copy: directly is below.
+        ("", "        val u = if val y = t { y.id } else { 0 }"),
+        ("", "        val u: ArenaRef<Node> = t?.me"),
+        // `Store` into a variable, into a field and into a new object.
+        ("", "        q = t"),
+        ("", "        k.peer = t"),
+        ("", "        val u = K(t)"),
+        ("", "        val u = strongCount(t)"),
+        ("", "        val u = weakCount(t)"),
+        // The callee may do any of that, a closure as well: it has `t`, also if it was made before.
+        ("", "        val u = idOf(t)"),
+        ("", "        val f = { -> idOf(t) }\n        val u = f()"),
+        ("        val f = { -> idOf(t) }\n", "        val u = f()"),
+        ("        val f = { -> idOf(t) }\n        val g = f\n", "        val u = g()"),
+        ("", "        val u = look(&t)"),
+        ("        val p = &t\n", "        val u = look(&p)"),
+        // The slot is in the object: nothing can be read there, not even that it is `None`.
+        ("", "        val u: ArenaRef<Node> = x.me"),
+        ("", "        val u = x.me == None"),
+        ("        val p = &x\n", "        val u: ArenaRef<Node> = p.me"),
+    ] {
+        let src = read_under(&format!("{before}{HERE}{after}"));
+        accepted(&src, |_| {});
+        refused(&src, ended, ENDED);
+    }
+}
+
+/// What takes the bits of the handle and no more: right for a handle whose target is gone, as for an expired weak one (`refs.rs`).
+#[test]
+fn an_operation_on_the_handle_alone_is_accepted_after_the_observation() {
+    for after in [
+        "        val u = t == None",
+        "        val u: ArenaRef<Node> = t",
+        "        val u: ArenaRef<Node> = t ?: None",
+        "        val u: ArenaRef<Node> = t\n        val v = u == t",
+    ] {
+        let src = read_under(&format!("{HERE}{after}"));
+        accepted(&src, |_| {});
+        accepted(&src, ended);
+    }
+    // The copy keeps what the handle depended on.
+    refused(&read_under(&format!("{HERE}        val u: ArenaRef<Node> = t\n        q = u")), ended, ENDED);
+    refused(&read_under(&format!("{HERE}        val u: ArenaRef<Node> = t ?: None\n        q = u")), ended, ENDED);
+}
+
+/// No `Clone` in between.
+#[test]
+fn a_variable_is_observed_directly_only_while_its_observation_lasts() {
+    let observe = read_under(&format!("{HERE}        val u = if val y = t {{ y.id }} else {{ 0 }}"));
+    accepted(&observe, directly);
+    refused(&observe, |b| (directly(b), ended(b)).1, ENDED);
+    // The slot is taken again and holds a pin, of another object.
+    let again = |b: &mut Body| {
+        let mut again = stmts(b).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone();
+        if let StmtKind::Observe { value, .. } = &mut again {
+            *value = Operand::Copy(Place::local(named(b, "m")));
+        }
+        directly(b);
+        let here = named(b, "here");
+        let (i, j) = at(b, |s| matches!(&s.kind, StmtKind::Assign(p, _) if *p == Place::local(here)));
+        insert(b, (i, j + 1), again);
+    };
+    refused(&observe, again, ENDED);
+    refused(&observe, |b| (again(b), ended(b)).1, ENDED);
+    // `IsNone` asks the handle alone.
+    let none = read_under(&format!("{HERE}        val u: ArenaRef<Node> = t ?: None"));
+    accepted(&none, directly);
+    accepted(&none, |b| (directly(b), ended(b)).1);
+}
+
+/// The `Store` of the value that a call of the loop or of the block gave goes behind the end of that region.
+fn stored_late(b: &mut Body, slot: &str) {
+    let slot = named(b, slot);
+    let (i, j) = at(b, |s| s.region != RegionId(0) && matches!(&s.kind, StmtKind::Ref(RefOp::Store { slot: p, .. }) if p.local == slot));
+    let store = b.blocks[i].stmts.remove(j);
+    let (i, j) = at(b, |s| matches!(s.kind, StmtKind::RegionReset { .. } | StmtKind::RegionExit(RegionId(1))));
+    // Behind the safepoint as well.
+    b.blocks[i].stmts.insert(j + 2, store);
+}
+
+/// The result of a call is made for the arenas the call was given, and one of them is that of its region.
+#[test]
+fn a_call_result_does_not_outlive_the_region_of_the_call() {
+    // The region has an arena, so it does end.
+    const OWN: &str = "        val own = Node(3, None)\n        own.id = 4\n";
+    let run = |body: &str| format!("    val f = {{ -> mk() }}\n    val k = K(None)\n    var r: ArenaRef<Node> = None\n    var i = 0\n{body}\n    return idOf(r) + idOf(k.peer)\n}}\nclass K {{ peer: ArenaRef<Node> }}\n");
+    let in_loop = |what: &str| run(&format!("    while (i < 3) {{\n{OWN}        {what}\n        i = i + 1\n    }}"));
+    let in_block = |what: &str| run(&format!("    if (i == 0) {{\n{OWN}        {what}\n    }}"));
+    let moved_on = |b: &mut Body| {
+        let r = named(b, "r");
+        let (i, j) = at(b, |s| s.region != RegionId(0) && matches!(&s.kind, StmtKind::Ref(RefOp::Store { slot, .. }) if slot.local == r));
+        let StmtKind::Ref(RefOp::Store { value: Operand::Move(from), .. }) = b.blocks[i].stmts[j].kind.clone() else { unreachable!() };
+        b.locals.push(b.locals[from.local.0 as usize].clone());
+        let next = Place::local(Local(b.locals.len() as u32 - 1));
+        insert(b, (i, j), StmtKind::Assign(next.clone(), Rvalue::Use(Operand::Move(from))));
+        if let StmtKind::Ref(RefOp::Store { value, .. }) = &mut b.blocks[i].stmts[j + 1].kind {
+            *value = Operand::Move(next);
+        }
+    };
+    // The owner it was made for: unknown (the home of a variable), or known (the arena of `k`). By name and through a closure.
+    for (what, slot) in [("r = mk()", "r"), ("r = f()", "r"), ("k.peer = mk()", "k"), ("k.peer = f()", "k")] {
+        for (src, end) in [(in_loop(what), "reset"), (in_block(what), "end")] {
+            accepted(&src, |_| {});
+            refused(&src, |b| stored_late(b, slot), &format!("whose kind it carries at the {end} of r1"));
+        }
+    }
+    // Handed on by a temporary, and joined with a value that is good for longer.
+    accepted(&in_loop("r = mk()"), moved_on);
+    refused(&in_loop("r = mk()"), |b| (moved_on(b), stored_late(b, "r")).1, "whose kind it carries at the reset of r1");
+    for either in ["r = k.peer ?: mk()", "r = mk() ?: k.peer"] {
+        accepted(&in_loop(either), |_| {});
+        refused(&in_loop(either), |b| stored_late(b, "r"), "whose kind it carries at the reset of r1");
+    }
+}
+
+/// The other side of a call: the caller takes the result for one made in an arena it gave.
+#[test]
+fn a_returned_handle_does_not_depend_on_the_function() {
+    for (body, needle) in [
+        ("    val o = same(Node(7, None))\n    val h: ArenaRef<Node> = o\n    o.me = h\n    return o.me", "the returned Ref outlives the arena Lex(RegionId(0)) whose kind it carries"),
+        ("    var i = 0\n    while (i < 3) {\n        i = i + 1\n        if (i == 2) { return mk() }\n    }\n    return None", "the returned Ref outlives the arena Lex(RegionId("),
+        ("    val m = mk()\n    if val x = m { return x.me }\n    return None", ENDED),
+    ] {
+        let src = format!("    return idOf(f())\n}}\nfun f(): ArenaRef<Node> {{\n{body}\n}}\n");
+        accepted(&src, |_| {});
+        for f in findings_in("f", &src, without_rehome) {
+            assert!(f.iter().any(|m| m.contains(needle)), "no `{needle}` in {f:?}");
+        }
+    }
 }
 
 #[test]

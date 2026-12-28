@@ -30,6 +30,12 @@ ONCE = "only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once"
 SLOT = "a_new_observation_in_the_slot_does_not_renew_what_the_old_one_kept"
 REACHED = "what_is_reached_from_an_observed_object_depends_on_the_observation_too"
 INNER = "an_object_in_a_field_or_a_payload_is_not_the_one_that_holds_it"
+NEEDS = "an_operation_that_needs_the_target_is_refused_after_the_observation"
+ALONE = "an_operation_on_the_handle_alone_is_accepted_after_the_observation"
+DIRECT = "a_variable_is_observed_directly_only_while_its_observation_lasts"
+CALL = "a_call_result_does_not_outlive_the_region_of_the_call"
+RETURN = "a_returned_handle_does_not_depend_on_the_function"
+LIVE = "st.live.insert(d, Lease { target, carrier: Self::ends_of(st, d), clone_targets: Tg::new() });"
 IF = "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of) {"
 
 runner.MUTATIONS = [
@@ -50,9 +56,9 @@ runner.MUTATIONS = [
     ("nothing known is no obligation", LEASE,
      "        if c.remove(&End::Arena(Own::AnyScoped)) || unproven {", "        if c.remove(&End::Arena(Own::AnyScoped)) && false {", mir("the_region_of_the_variable_is_what_is_left")),
     ("a copy of an object forgets where it is from", LEASE,
-     "            } else if let Some(p) = src_place.filter(|_| self.is_object(dst.local)) {", "            } else if let Some(p) = src_place.filter(|_| false) {", mir("an_object_of_unknown_origin_ends_with_the_block_that_got_it")),
+     "            } else if let Some(p) = src_place.filter(|_| self.leads_to_object(dst.local)) {", "            } else if let Some(p) = src_place.filter(|_| false) {", mir("an_object_of_unknown_origin_ends_with_the_block_that_got_it")),
     ("a call result is no argument", LEASE,
-     "let from = args.iter().filter_map(Operand::place).filter(|p| self.is_object(p.local))", "let from = args.iter().filter_map(Operand::place).filter(|_| false)", mir(REACHED)),
+     "let from = args.iter().filter_map(Operand::place).filter(|p| self.leads_to_object(p.local))", "let from = args.iter().filter_map(Operand::place).filter(|_| false)", mir(REACHED)),
     ("a payload is as good as anything", LEASE,
      ".map(|(d, p)| (*d, self.object_ends(st, p))).collect(),", ".map(|(d, _)| (*d, ends::arena(self.eff(t.region)))).collect(),", mir(REACHED)),
     ("an object a call made is in no arena", LEASE,
@@ -70,7 +76,26 @@ runner.MUTATIONS = [
     ("nor a new one in the slot", LEASE,
      "            StmtKind::Observe { obs, .. } => Self::end_observation(st, *obs, \"it: the slot is taken again\", rep, si),\n", "", mir(SLOT)),
     ("a read does not ask whether the observation is over", LEASE,
-     "        for o in c.iter().filter_map(|e| if let End::Gone(o) = e { Some(o) } else { None }) {", "        for o in c.iter().filter_map(|e| if let End::Gone(o) = e { Some(o) } else { None }).filter(|_| false) {", mir("in_a_loop_the_slot_of_an_observation_is_new_each_time")),
+     "        for o in ends.iter().filter_map(|e| if let End::Gone(o) = e { Some(o) } else { None }) {", "        for o in ends.iter().filter_map(|e| if let End::Gone(o) = e { Some(o) } else { None }).filter(|_| false) {", mir("in_a_loop_the_slot_of_an_observation_is_new_each_time")),
+    ("nothing goes on to the target", LEASE, "let looks = looks_at_target(&s.kind);", "let looks = false;", mir(NEEDS)),
+    ("`Observe` takes the bits of the handle", LEASE,
+     "| StmtKind::RegisterDrop { .. })\n        && ", "| StmtKind::RegisterDrop { .. } | StmtKind::Observe { .. })\n        && ", mir(DIRECT)),
+    ("`IsNone` goes on to the target", LEASE, "RefOp::Eq { .. } | RefOp::IsNone { .. }", "RefOp::Eq { .. }", mir(DIRECT)),
+    ("`Clone` goes on to the target", LEASE, "RefOp::Clone { .. } | RefOp::MoveOut { .. } |", "RefOp::MoveOut { .. } |", mir(ALONE)),
+    ("a slot is there without its object", LEASE, "p.filter(|p| looks || !p.is_bare())", "p.filter(|_| looks)", mir(NEEDS)),
+    ("a callee does not go on to the target", LEASE,
+     "self.needs_kept(st, u, true, rep, None));", "self.needs_kept(st, u, false, rep, None));", mir(NEEDS)),
+    ("a closure depends on nothing it captured", LEASE, "carrier: Some(kept.collect())", "carrier: Some(kept.filter(|_| false).collect())", mir(NEEDS)),
+    ("a copy of a closure is a new one", LEASE,
+     "self.tcx.enum_args(t).is_some() || self.tcx.is_callable(t))", "self.tcx.enum_args(t).is_some())", mir(NEEDS)),
+    ("a borrow of a handle is a new one", LEASE, "(self.tcx.is_managed_ref(t) || self.tcx.record_def", "(self.tcx.record_def", mir(NEEDS)),
+    ("the lease of a call result depends on nothing", LEASE, LIVE, LIVE.replace("Self::ends_of(st, d)", "Ends::new()"), mir(CALL)),
+    ("a temporary after a join depends on what one path knows", LEASE,
+     "        e.carrier.extend(x.carrier.iter().copied());\n", "", mir(CALL)),
+    ("a returned handle may depend on a region", LEASE,
+     ".and_then(|c| self.outlives(&Tg::new(), c, r))", ".and_then(|_| None::<String>)", mir(RETURN)),
+    ("a returned handle may depend on an observation", LEASE,
+     "            self.needs_kept(st, Use::Read(&Place::local(self.body.ret)), true, rep, None);\n", "", mir(RETURN)),
     # --- the builder ---
     ("nothing out of an `if`", LEAVE, IF, "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of).filter(|_| false) {", runs("if_field")),
     ("nothing out of a `when`", LEAVE,

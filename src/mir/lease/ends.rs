@@ -1,11 +1,14 @@
 //! Whose end may end what a handle points to (#591).
 //!
-//! `S::carrier` holds a set of these for every `Ref` local and every object local. They are **obligations**: each one names something that
+//! `S::carrier` holds a set of these for every `Ref` local and everything that leads to an object (`leads_to_object`). They are **obligations**: each one names something that
 //! has to outlive the handle, and none of them is a proof of an owner, a target or a protection. That is why they have a type of their own
 //! and are no variants of `Own`: a rule that looks for evidence cannot match one by accident.
 //!
 //! A handle may hold no lease (`Arena`, `Borrow`: RFC 0008 5.2). It is then good only as long as the arena of the object it was read from,
 //! and that arena is kept by something: its region, the end owners of its strong root, or the pin of an observation.
+//!
+//! Where they are asked: a temporary, and the return slot, when a region ends (`close`) or an observation (`end_observation`); a handle whose
+//! observation is over, at every use that goes on to its target (`needs_kept`). Copies, joins and call results keep them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
