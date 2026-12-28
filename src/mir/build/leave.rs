@@ -145,7 +145,7 @@ impl<'a> FnBuilder<'a> {
                     return Ok(op);
                 } else if self.in_if_val(declared) {
                     at.into
-                } else if self.ends_before(declared, &at) && self.stays(&self.sink, &at) {
+                } else if self.stays(&self.sink, &at) {
                     ArenaTarget::Region(at.region)
                 } else {
                     return Ok(op);
@@ -176,12 +176,6 @@ impl<'a> FnBuilder<'a> {
             }
             a => self.is_around(a, at),
         }
-    }
-
-    /// Whether the arena of the open region `r` ends on the way to `at`.
-    fn ends_before(&self, r: RegionId, at: &Leaf) -> bool {
-        let place = |r: RegionId| self.open.iter().position(|o| o.id == r).map_or(0, |i| i + 1);
-        self.open.get(place(at.region)..place(r)).is_some_and(|between| between.iter().any(|o| o.pushed))
     }
 
     fn is_before(&self, l: Local, at: &Leaf) -> bool {
