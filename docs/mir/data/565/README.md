@@ -58,12 +58,12 @@ In PR B:
   the builder named before: `bork check` answers as on `ee347c5` for every `.bork` file of the repository.
 - Aliases through fields, results, parameters and containers, and how long an environment lives once it leaves the body,
   stay with #573.
-- Two more `bork build` verdicts differ from `ee347c5`. A writing closure that moves a captured object into the closure
-  it stores (`val o = N(5); val g = { -> cb = move (o) { -> o.id } }`), with `o` in a block or at the top level, built
-  there and read freed memory under `-g`; it is now refused with the message `bork check` already gave on `ee347c5`. At
-  the top level the program is valid and the refusal is imprecise (#589).
-- Cost of the check (`verify_with` over all bodies, release, minimum of 15, two rounds, against `ee347c5`): a program of
-  1601 bodies without closures within noise, the corpus (495 programs) +1.3 to +1.7 %, 400 writing closures +2.8 to +3.0 %.
+- One new refusal, of `bork check` and `bork build` both. A writing closure that moves a captured object into the
+  closure it stores (`val o = N(5); val g = { -> cb = move (o) { -> o.id } }`) was accepted by `ee347c5`. The writer's
+  body cannot tell where `o` lives, so the move is now refused, as `ee347c5` already refused `out = move o` there. With
+  `o` in an inner block and `cb` called afterwards the program read freed memory. With `o` at the top level it is valid,
+  and `ee347c5` built it into a read of the freed environment. A program that never calls the stored closure ran cleanly
+  on `ee347c5` and is refused too (#589).
 
 ## Known use after free that this work does not fix
 
