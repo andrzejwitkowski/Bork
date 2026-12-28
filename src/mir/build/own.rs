@@ -516,6 +516,7 @@ impl<'a> FnBuilder<'a> {
             .collect();
         self.terminate(TermKind::Match { scrutinee: place, arms: mir_arms }, span, Some(e.id));
         let sink = result.map(|r| self.locals[r.0 as usize].ty).filter(|&ty| self.owning(ty)).map(|_| self.outer_sink());
+        let matched_in = self.innermost_pushed();
         for (arm, (_, bound, target)) in arms.iter().zip(lowered) {
             self.cur = target;
             let force = pat_binds_owned_ref(self.tcx, &arm.pat);
@@ -525,7 +526,7 @@ impl<'a> FnBuilder<'a> {
                     self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(b.local), src: Operand::Copy(b.place.clone()) }), span, None);
                     self.register_ref_local(b.local, b.ty, span);
                 }
-                self.note_payload(b.local, scrutinee);
+                self.note_payload(b.local, scrutinee, matched_in);
                 self.declare(&b.name, b.local);
             }
             match &sink {

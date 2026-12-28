@@ -1,0 +1,39 @@
+// exit: 7
+// The `when` stands in a block with an arena, and the enum is from before both. The verifier takes a payload to be where the `when` is.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+class Box { k: K }
+enum E {
+    P
+    Q(k: K)
+}
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun g1(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val e = E.Q(move h)
+    val r: ArenaRef<N> = if (c == 1) {
+        val own = N(1)
+        own.id = 2
+        when (e) {
+            E.Q(o) => { o.peer }
+            E.P => { None }
+        }
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun main(): i32 {
+    var got = 0
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g1(move h, hr, 1)
+    }
+    if (got != 7) { return 101 }
+    return 7
+}

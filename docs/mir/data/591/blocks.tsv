@@ -1,0 +1,761 @@
+program	BASE	NEW	twin
+kept||direct|val|ArenaRef|if val	0	7	7
+kept||direct|counts|ArenaRef|if val	12	30	30
+kept||moved|val|ArenaRef|if val	0	7	7
+kept||moved|counts|ArenaRef|if val	12	30	30
+kept||borrowed|val|ArenaRef|if val	0	7	7
+kept||borrowed|counts|ArenaRef|if val	12	30	30
+kept||call|val|ArenaRef|if	0	7	7
+kept||call|val|ArenaRef|when	0	7	7
+kept||call|val|ArenaRef|if val	0	7	7
+kept||call|counts|ArenaRef|if	12	30	30
+kept||call|counts|ArenaRef|when	12	30	30
+kept||call|counts|ArenaRef|if val	12	30	30
+kept||call|argument|ArenaRef|if	0	7	7
+kept||call|argument|ArenaRef|when	0	7	7
+kept||call|argument|ArenaRef|if val	0	7	7
+kept||call|val, read, return|ArenaRef|if val	0	9	9
+kept||call|left of ?:|ArenaRef|if	0	7	7
+kept||call|left of ?:|ArenaRef|when	0	7	7
+kept||call|left of ?:|ArenaRef|if val	0	7	7
+kept||call|in a loop|ArenaRef|if	0	7	7
+kept||call|in a loop|ArenaRef|when	0	7	7
+kept||call|in a loop|ArenaRef|if val	0	7	7
+kept||call, no name|val|ArenaRef|if	0	7	7
+kept||call, no name|val|ArenaRef|when	0	7	7
+kept||call, no name|val|ArenaRef|if val	0	7	7
+kept||call, no name|counts|ArenaRef|if	12	30	30
+kept||call, no name|counts|ArenaRef|when	12	30	30
+kept||call, no name|counts|ArenaRef|if val	12	30	30
+kept||generic|val|ArenaRef|if	0	7	7
+kept||generic|val|ArenaRef|when	0	7	7
+kept||generic|val|ArenaRef|if val	0	7	7
+kept||generic|counts|ArenaRef|if	12	30	30
+kept||generic|counts|ArenaRef|when	12	30	30
+kept||generic|counts|ArenaRef|if val	12	30	30
+kept||through a val|val|ArenaRef|if	0	7	7
+kept||through a val|val|ArenaRef|when	0	7	7
+kept||through a val|val|ArenaRef|if val	0	7	7
+kept||through a val|counts|ArenaRef|if	12	30	30
+kept||through a val|counts|ArenaRef|when	12	30	30
+kept||through a val|counts|ArenaRef|if val	12	30	30
+kept||returned call|val|ArenaRef|if	0	7	7
+kept||returned call|val|ArenaRef|when	0	7	7
+kept||returned call|val|ArenaRef|if val	0	7	7
+kept||returned call|counts|ArenaRef|if	12	30	30
+kept||returned call|counts|ArenaRef|when	12	30	30
+kept||returned call|counts|ArenaRef|if val	12	30	30
+kept||nested call|val|ArenaRef|if	0	7	7
+kept||nested call|val|ArenaRef|when	0	7	7
+kept||nested call|val|ArenaRef|if val	0	7	7
+kept||nested call|counts|ArenaRef|if	12	30	30
+kept||nested call|counts|ArenaRef|when	12	30	30
+kept||nested call|counts|ArenaRef|if val	12	30	30
+kept||first of two|val|ArenaRef|if	0	7	7
+kept||first of two|val|ArenaRef|when	0	7	7
+kept||first of two|val|ArenaRef|if val	0	7	7
+kept||first of two|counts|ArenaRef|if	12	30	30
+kept||first of two|counts|ArenaRef|when	12	30	30
+kept||first of two|counts|ArenaRef|if val	12	30	30
+kept||second of two|val|ArenaRef|if	0	7	7
+kept||second of two|val|ArenaRef|when	0	7	7
+kept||second of two|val|ArenaRef|if val	0	7	7
+kept||second of two|counts|ArenaRef|if	12	30	30
+kept||second of two|counts|ArenaRef|when	12	30	30
+kept||second of two|counts|ArenaRef|if val	12	30	30
+kept||or a new one|val|ArenaRef|if	0	7	7
+kept||or a new one|val|ArenaRef|when	0	7	7
+kept||or a new one|val|ArenaRef|if val	0	7	7
+kept||or a new one|counts|ArenaRef|if	12	30	30
+kept||or a new one|counts|ArenaRef|when	12	30	30
+kept||or a new one|counts|ArenaRef|if val	12	30	30
+kept||or a val|val|ArenaRef|if	0	7	7
+kept||or a val|val|ArenaRef|when	0	7	7
+kept||or a val|val|ArenaRef|if val	0	7	7
+kept||or a val|counts|ArenaRef|if	12	30	30
+kept||or a val|counts|ArenaRef|when	12	30	30
+kept||or a val|counts|ArenaRef|if val	12	30	30
+kept||returned if|val|ArenaRef|if	0	7	7
+kept||returned if|val|ArenaRef|when	0	7	7
+kept||returned if|val|ArenaRef|if val	0	7	7
+kept||returned if|counts|ArenaRef|if	12	30	30
+kept||returned if|counts|ArenaRef|when	12	30	30
+kept||returned if|counts|ArenaRef|if val	12	30	30
+kept||returned when|val|ArenaRef|if	0	7	7
+kept||returned when|val|ArenaRef|when	0	7	7
+kept||returned when|val|ArenaRef|if val	0	7	7
+kept||returned when|counts|ArenaRef|if	12	30	30
+kept||returned when|counts|ArenaRef|when	12	30	30
+kept||returned when|counts|ArenaRef|if val	12	30	30
+kept||returned if val|val|ArenaRef|if	0	7	7
+kept||returned if val|val|ArenaRef|when	0	7	7
+kept||returned if val|val|ArenaRef|if val	0	7	7
+kept||returned if val|counts|ArenaRef|if	12	30	30
+kept||returned if val|counts|ArenaRef|when	12	30	30
+kept||returned if val|counts|ArenaRef|if val	12	30	30
+kept||returned in a loop|val|ArenaRef|if	0	7	7
+kept||returned in a loop|val|ArenaRef|when	0	7	7
+kept||returned in a loop|val|ArenaRef|if val	0	7	7
+kept||returned in a loop|counts|ArenaRef|if	12	30	30
+kept||returned in a loop|counts|ArenaRef|when	12	30	30
+kept||returned in a loop|counts|ArenaRef|if val	12	30	30
+kept||recursion|val|ArenaRef|if	0	7	7
+kept||recursion|val|ArenaRef|when	0	7	7
+kept||recursion|val|ArenaRef|if val	0	7	7
+kept||recursion|counts|ArenaRef|if	12	30	30
+kept||recursion|counts|ArenaRef|when	12	30	30
+kept||recursion|counts|ArenaRef|if val	12	30	30
+kept||var|val|ArenaRef|if	0	7	7
+kept||var|val|ArenaRef|when	0	7	7
+kept||var|val|ArenaRef|if val	0	7	7
+kept||var|counts|ArenaRef|if	12	30	30
+kept||var|counts|ArenaRef|when	12	30	30
+kept||var|counts|ArenaRef|if val	12	30	30
+kept||argument of the block|val|ArenaRef|if	0	7	7
+kept||argument of the block|val|ArenaRef|when	0	7	7
+kept||argument of the block|val|ArenaRef|if val	0	7	7
+kept||argument of the block|counts|ArenaRef|if	12	30	30
+kept||argument of the block|counts|ArenaRef|when	12	30	30
+kept||argument of the block|counts|ArenaRef|if val	12	30	30
+kept||alias|val|ArenaRef|if	0	7	7
+kept||alias|val|ArenaRef|when	0	7	7
+kept||alias|val|ArenaRef|if val	0	7	7
+kept||alias|counts|ArenaRef|if	12	30	30
+kept||alias|counts|ArenaRef|when	12	30	30
+kept||alias|counts|ArenaRef|if val	12	30	30
+kept||borrow of a call|val|ArenaRef|if	0	7	7
+kept||borrow of a call|val|ArenaRef|when	0	7	7
+kept||borrow of a call|val|ArenaRef|if val	0	7	7
+kept||borrow of a call|counts|ArenaRef|if	12	30	30
+kept||borrow of a call|counts|ArenaRef|when	12	30	30
+kept||borrow of a call|counts|ArenaRef|if val	12	30	30
+kept||closure of the block|val|ArenaRef|if	0	7	7
+kept||closure of the block|val|ArenaRef|when	0	7	7
+kept||closure of the block|val|ArenaRef|if val	0	7	7
+kept||closure of the block|counts|ArenaRef|if	12	30	30
+kept||closure of the block|counts|ArenaRef|when	12	30	30
+kept||closure of the block|counts|ArenaRef|if val	12	30	30
+kept||closure of the block|argument|ArenaRef|if	0	7	7
+kept||closure of the block|argument|ArenaRef|when	0	7	7
+kept||closure of the block|argument|ArenaRef|if val	0	7	7
+kept||closure of the block|val, read, return|ArenaRef|if	0	9	9
+kept||closure of the block|val, read, return|ArenaRef|when	0	9	9
+kept||closure of the block|val, read, return|ArenaRef|if val	0	9	9
+kept||closure of the block|left of ?:|ArenaRef|if	0	7	7
+kept||closure of the block|left of ?:|ArenaRef|when	0	7	7
+kept||closure of the block|left of ?:|ArenaRef|if val	0	7	7
+kept||closure of the block|in a loop|ArenaRef|if	0	7	7
+kept||closure of the block|in a loop|ArenaRef|when	0	7	7
+kept||closure of the block|in a loop|ArenaRef|if val	0	7	7
+kept||closure from before|val|ArenaRef|if	0	7	7
+kept||closure from before|val|ArenaRef|when	0	7	7
+kept||closure from before|val|ArenaRef|if val	0	7	7
+kept||closure from before|counts|ArenaRef|if	12	30	30
+kept||closure from before|counts|ArenaRef|when	12	30	30
+kept||closure from before|counts|ArenaRef|if val	12	30	30
+kept||callback|val|ArenaRef|if	0	7	7
+kept||callback|val|ArenaRef|when	0	7	7
+kept||callback|val|ArenaRef|if val	0	7	7
+kept||callback|counts|ArenaRef|if	12	30	30
+kept||callback|counts|ArenaRef|when	12	30	30
+kept||callback|counts|ArenaRef|if val	12	30	30
+kept||new holder|val|ArenaRef|if	0	7	7
+kept||new holder|val|ArenaRef|when	0	7	7
+kept||new holder|val|ArenaRef|if val	0	7	7
+kept||new holder|counts|ArenaRef|if	12	30	30
+kept||new holder|counts|ArenaRef|when	12	30	30
+kept||new holder|counts|ArenaRef|if val	12	30	30
+kept||new holder|argument|ArenaRef|if	0	7	7
+kept||new holder|argument|ArenaRef|when	0	7	7
+kept||new holder|argument|ArenaRef|if val	0	7	7
+kept||new holder|val, read, return|ArenaRef|if	0	9	9
+kept||new holder|val, read, return|ArenaRef|when	0	9	9
+kept||new holder|val, read, return|ArenaRef|if val	0	9	9
+kept||new holder|left of ?:|ArenaRef|if	0	7	7
+kept||new holder|left of ?:|ArenaRef|when	0	7	7
+kept||new holder|left of ?:|ArenaRef|if val	0	7	7
+kept||new holder|in a loop|ArenaRef|if	0	7	7
+kept||new holder|in a loop|ArenaRef|when	0	7	7
+kept||new holder|in a loop|ArenaRef|if val	0	7	7
+kept||new holder, call|val|ArenaRef|if	0	7	7
+kept||new holder, call|val|ArenaRef|when	0	7	7
+kept||new holder, call|val|ArenaRef|if val	0	7	7
+kept||new holder, call|counts|ArenaRef|if	12	30	30
+kept||new holder, call|counts|ArenaRef|when	12	30	30
+kept||new holder, call|counts|ArenaRef|if val	12	30	30
+kept||new holder, name|val|ArenaRef|if	0	7	7
+kept||new holder, name|val|ArenaRef|when	0	7	7
+kept||new holder, name|val|ArenaRef|if val	0	7	7
+kept||new holder, name|counts|ArenaRef|if	12	30	30
+kept||new holder, name|counts|ArenaRef|when	12	30	30
+kept||new holder, name|counts|ArenaRef|if val	12	30	30
+kept||holder from a call|val|ArenaRef|if	0	7	7
+kept||holder from a call|val|ArenaRef|when	0	7	7
+kept||holder from a call|val|ArenaRef|if val	0	7	7
+kept||holder from a call|counts|ArenaRef|if	12	30	30
+kept||holder from a call|counts|ArenaRef|when	12	30	30
+kept||holder from a call|counts|ArenaRef|if val	12	30	30
+kept||older holder|val|ArenaRef|if val	0	7	7
+kept||older holder|counts|ArenaRef|if val	12	30	30
+kept||one of two older|val|ArenaRef|if val	0	7	7
+kept||one of two older|counts|ArenaRef|if val	12	30	30
+kept||older or new|val|ArenaRef|if	0	7	7
+kept||older or new|val|ArenaRef|when	0	7	7
+kept||older or new|val|ArenaRef|if val	0	7	7
+kept||older or new|counts|ArenaRef|if	12	30	30
+kept||older or new|counts|ArenaRef|when	12	30	30
+kept||older or new|counts|ArenaRef|if val	12	30	30
+kept||older or new|argument|ArenaRef|if	0	7	7
+kept||older or new|argument|ArenaRef|when	0	7	7
+kept||older or new|argument|ArenaRef|if val	0	7	7
+kept||older or new|val, read, return|ArenaRef|if	0	9	9
+kept||older or new|val, read, return|ArenaRef|when	0	9	9
+kept||older or new|val, read, return|ArenaRef|if val	0	9	9
+kept||older or new|left of ?:|ArenaRef|if	0	7	7
+kept||older or new|left of ?:|ArenaRef|when	0	7	7
+kept||older or new|left of ?:|ArenaRef|if val	0	7	7
+kept||older or new|in a loop|ArenaRef|if	0	7	7
+kept||older or new|in a loop|ArenaRef|when	0	7	7
+kept||older or new|in a loop|ArenaRef|if val	0	7	7
+kept||older or new, when|val|ArenaRef|if	0	7	7
+kept||older or new, when|val|ArenaRef|when	0	7	7
+kept||older or new, when|val|ArenaRef|if val	0	7	7
+kept||older or new, when|counts|ArenaRef|if	12	30	30
+kept||older or new, when|counts|ArenaRef|when	12	30	30
+kept||older or new, when|counts|ArenaRef|if val	12	30	30
+kept||older or new, if val|val|ArenaRef|if	0	7	7
+kept||older or new, if val|val|ArenaRef|when	0	7	7
+kept||older or new, if val|val|ArenaRef|if val	0	7	7
+kept||older or new, if val|counts|ArenaRef|if	12	30	30
+kept||older or new, if val|counts|ArenaRef|when	12	30	30
+kept||older or new, if val|counts|ArenaRef|if val	12	30	30
+kept||one of two calls|val|ArenaRef|if	0	7	7
+kept||one of two calls|val|ArenaRef|when	0	7	7
+kept||one of two calls|val|ArenaRef|if val	0	7	7
+kept||one of two calls|counts|ArenaRef|if	12	30	30
+kept||one of two calls|counts|ArenaRef|when	12	30	30
+kept||one of two calls|counts|ArenaRef|if val	12	30	30
+kept||call or call|val|ArenaRef|if	0	7	7
+kept||call or call|val|ArenaRef|when	0	7	7
+kept||call or call|val|ArenaRef|if val	0	7	7
+kept||call or call|counts|ArenaRef|if	12	30	30
+kept||call or call|counts|ArenaRef|when	12	30	30
+kept||call or call|counts|ArenaRef|if val	12	30	30
+kept||argument is an if|val|ArenaRef|if	0	7	7
+kept||argument is an if|val|ArenaRef|when	0	7	7
+kept||argument is an if|val|ArenaRef|if val	0	7	7
+kept||argument is an if|counts|ArenaRef|if	12	30	30
+kept||argument is an if|counts|ArenaRef|when	12	30	30
+kept||argument is an if|counts|ArenaRef|if val	12	30	30
+kept||out of an inner block|val|ArenaRef|if	0	7	7
+kept||out of an inner block|val|ArenaRef|when	0	7	7
+kept||out of an inner block|val|ArenaRef|if val	0	7	7
+kept||out of an inner block|counts|ArenaRef|if	12	30	30
+kept||out of an inner block|counts|ArenaRef|when	12	30	30
+kept||out of an inner block|counts|ArenaRef|if val	12	30	30
+kept||payload|val|ArenaRef|if	0	7	7
+kept||payload|val|ArenaRef|when	0	7	7
+kept||payload|val|ArenaRef|if val	0	7	7
+kept||payload|counts|ArenaRef|if	12	30	30
+kept||payload|counts|ArenaRef|when	12	30	30
+kept||payload|counts|ArenaRef|if val	12	30	30
+kept||payload|argument|ArenaRef|if	0	7	7
+kept||payload|argument|ArenaRef|when	0	7	7
+kept||payload|argument|ArenaRef|if val	0	7	7
+kept||payload|val, read, return|ArenaRef|if	0	9	9
+kept||payload|val, read, return|ArenaRef|when	0	9	9
+kept||payload|val, read, return|ArenaRef|if val	0	9	9
+kept||payload|in a loop|ArenaRef|if	0	7	7
+kept||payload|in a loop|ArenaRef|when	0	7	7
+kept||payload|in a loop|ArenaRef|if val	0	7	7
+kept||payload, call|val|ArenaRef|if	0	7	7
+kept||payload, call|val|ArenaRef|when	0	7	7
+kept||payload, call|val|ArenaRef|if val	0	7	7
+kept||payload, call|counts|ArenaRef|if	12	30	30
+kept||payload, call|counts|ArenaRef|when	12	30	30
+kept||payload, call|counts|ArenaRef|if val	12	30	30
+kept||payload of a call|val|ArenaRef|if	0	7	7
+kept||payload of a call|val|ArenaRef|when	0	7	7
+kept||payload of a call|val|ArenaRef|if val	0	7	7
+kept||payload of a call|counts|ArenaRef|if	12	30	30
+kept||payload of a call|counts|ArenaRef|when	12	30	30
+kept||payload of a call|counts|ArenaRef|if val	12	30	30
+kept||older payload|val|ArenaRef|if val	0	7	7
+kept||older payload|counts|ArenaRef|if val	12	30	30
+kept||nullable|val|ArenaRef|if	0	7	7
+kept||nullable|val|ArenaRef|when	0	7	7
+kept||nullable|val|ArenaRef|if val	0	7	7
+kept||nullable|counts|ArenaRef|if	12	30	30
+kept||nullable|counts|ArenaRef|when	12	30	30
+kept||nullable|counts|ArenaRef|if val	12	30	30
+kept|own arena|call|counts|ArenaRef|if	22	40	40
+kept|own arena|call|counts|ArenaRef|when	22	40	40
+kept|own arena|call|counts|ArenaRef|if val	22	40	40
+kept|own arena|closure of the block|counts|ArenaRef|if	22	40	40
+kept|own arena|closure of the block|counts|ArenaRef|when	22	40	40
+kept|own arena|closure of the block|counts|ArenaRef|if val	22	40	40
+kept|own arena|new holder|counts|ArenaRef|if	22	40	40
+kept|own arena|new holder|counts|ArenaRef|when	22	40	40
+kept|own arena|new holder|counts|ArenaRef|if val	22	40	40
+kept|own arena|older or new|counts|ArenaRef|if	22	40	40
+kept|own arena|older or new|counts|ArenaRef|when	22	40	40
+kept|own arena|older or new|counts|ArenaRef|if val	22	40	40
+kept|own arena|payload|counts|ArenaRef|if	22	40	40
+kept|own arena|payload|counts|ArenaRef|when	22	40	40
+kept|own arena|payload|counts|ArenaRef|if val	22	40	40
+handed|call|return|ArenaRef-ArenaRef|if val	0	7	7
+handed|call|return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|call|return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|call|return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|call|return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|call|return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|call|return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|call|return|Ref-ArenaRef|if val	0	7	7
+handed|call|return|Ref-ArenaRef|else of if val	0	7	7
+handed|call|return|Ref-ArenaRef|two bindings	0	7	7
+handed|call|return|Ref-ArenaRef|if	0	7	7
+handed|call|return|Ref-ArenaRef|if in if val	0	7	7
+handed|call|return|Ref-ArenaRef|if val in if	0	7	7
+handed|call|return|Ref-ArenaRef|if val in if val	0	7	7
+handed|call|return|Ref-ArenaRef|when in if val	0	7	7
+handed|call|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|call|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|call|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|call|val, return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|call|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|call|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|call|val, return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|call|val|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|call|val|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|call|val|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|call|val|Ref-Ref|if	verifier	verifier	7
+handed|call|val|Ref-Ref|if in if val	verifier	verifier	7
+handed|call|val|Ref-Ref|when in if val	verifier	verifier	7
+handed|call|var|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|call|var|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|call|var|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|call|var|Ref-Ref|if	verifier	verifier	7
+handed|call|var|Ref-Ref|if in if val	verifier	verifier	7
+handed|call|var|Ref-Ref|when in if val	verifier	verifier	7
+handed|call|argument|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|call|argument|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|call|argument|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|call|argument|Ref-Ref|if	verifier	verifier	7
+handed|call|argument|Ref-Ref|if in if val	verifier	verifier	7
+handed|call|argument|Ref-Ref|when in if val	verifier	verifier	7
+handed|call|return in while|ArenaRef-ArenaRef|if val	0	7	7
+handed|call|return in while|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|call|return in while|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|call|return in while|ArenaRef-ArenaRef|if	verifier	7	7
+handed|call|return in while|ArenaRef-ArenaRef|if in if val	verifier	7	7
+handed|call|return in while|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|call|return in while|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|call|return in while|ArenaRef-ArenaRef|when in if val	verifier	7	7
+handed|call|return in while|Ref-ArenaRef|if val	0	7	7
+handed|call|return in while|Ref-ArenaRef|else of if val	0	7	7
+handed|call|return in while|Ref-ArenaRef|two bindings	0	7	7
+handed|call|return in while|Ref-ArenaRef|if	0	7	7
+handed|call|return in while|Ref-ArenaRef|if in if val	0	7	7
+handed|call|return in while|Ref-ArenaRef|if val in if	0	7	7
+handed|call|return in while|Ref-ArenaRef|if val in if val	0	7	7
+handed|call|return in while|Ref-ArenaRef|when in if val	0	7	7
+handed|call|return in while|Ref-Ref|if	verifier	7	7
+handed|call|return in while|Ref-Ref|if in if val	verifier	7	7
+handed|call|return in while|Ref-Ref|when in if val	verifier	7	7
+handed|call|return in for|ArenaRef-ArenaRef|if val	0	7	7
+handed|call|return in for|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|call|return in for|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|call|return in for|ArenaRef-ArenaRef|if	verifier	7	7
+handed|call|return in for|ArenaRef-ArenaRef|if in if val	verifier	7	7
+handed|call|return in for|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|call|return in for|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|call|return in for|ArenaRef-ArenaRef|when in if val	verifier	7	7
+handed|call|return in for|Ref-ArenaRef|if val	0	7	7
+handed|call|return in for|Ref-ArenaRef|else of if val	0	7	7
+handed|call|return in for|Ref-ArenaRef|two bindings	0	7	7
+handed|call|return in for|Ref-ArenaRef|if	0	7	7
+handed|call|return in for|Ref-ArenaRef|if in if val	0	7	7
+handed|call|return in for|Ref-ArenaRef|if val in if	0	7	7
+handed|call|return in for|Ref-ArenaRef|if val in if val	0	7	7
+handed|call|return in for|Ref-ArenaRef|when in if val	0	7	7
+handed|call|return in for|Ref-Ref|if	verifier	7	7
+handed|call|return in for|Ref-Ref|if in if val	verifier	7	7
+handed|call|return in for|Ref-Ref|when in if val	verifier	7	7
+handed|outer move|return|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer move|return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer move|return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer move|return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer move|return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer move|return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer move|return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer move|return|Ref-ArenaRef|if val	0	7	7
+handed|outer move|return|Ref-ArenaRef|else of if val	0	7	7
+handed|outer move|return|Ref-ArenaRef|two bindings	0	7	7
+handed|outer move|return|Ref-ArenaRef|if	0	7	7
+handed|outer move|return|Ref-ArenaRef|if in if val	0	7	7
+handed|outer move|return|Ref-ArenaRef|if val in if	0	7	7
+handed|outer move|return|Ref-ArenaRef|if val in if val	0	7	7
+handed|outer move|return|Ref-ArenaRef|when in if val	0	7	7
+handed|outer move|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer move|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer move|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer move|val, return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer move|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer move|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer move|val, return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer move|val|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer move|val|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer move|val|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer move|val|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer move|val|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer move|val|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer move|val|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer move|argument|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer move|argument|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer move|argument|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer move|argument|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer move|argument|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer move|argument|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer move|argument|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer move|return in while|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer move|return in while|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer move|return in while|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer move|return in while|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer move|return in while|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer move|return in while|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer move|return in while|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|if val	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|else of if val	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|two bindings	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|if	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|if in if val	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|if val in if	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|if val in if val	0	7	7
+handed|outer move|return in while|Ref-ArenaRef|when in if val	0	7	7
+handed|outer copy|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer copy|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer copy|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer copy|val, return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer copy|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer copy|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer copy|val, return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer copy|val|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer copy|val|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer copy|val|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer copy|val|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer copy|val|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer copy|val|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer copy|val|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer field|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer field|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer field|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer field|val, return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer field|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer field|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer field|val, return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|outer field|val|ArenaRef-ArenaRef|if val	0	7	7
+handed|outer field|val|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|outer field|val|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|outer field|val|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|outer field|val|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|outer field|val|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|outer field|val|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|inner val|return|ArenaRef-ArenaRef|if val	0	7	7
+handed|inner val|return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|inner val|return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|inner val|return|ArenaRef-ArenaRef|if	verifier	verifier	7
+handed|inner val|return|ArenaRef-ArenaRef|if in if val	verifier	verifier	7
+handed|inner val|return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|inner val|return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|inner val|return|ArenaRef-ArenaRef|when in if val	verifier	verifier	7
+handed|inner val|return|Ref-ArenaRef|if val	0	7	7
+handed|inner val|return|Ref-ArenaRef|else of if val	0	7	7
+handed|inner val|return|Ref-ArenaRef|two bindings	0	7	7
+handed|inner val|return|Ref-ArenaRef|if	0	7	7
+handed|inner val|return|Ref-ArenaRef|if in if val	0	7	7
+handed|inner val|return|Ref-ArenaRef|if val in if	0	7	7
+handed|inner val|return|Ref-ArenaRef|if val in if val	0	7	7
+handed|inner val|return|Ref-ArenaRef|when in if val	0	7	7
+handed|inner val|return|Ref-Ref|if	verifier	verifier	7
+handed|inner val|return|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner val|return|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner val|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|inner val|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|inner val|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|inner val|val, return|ArenaRef-ArenaRef|if	verifier	verifier	7
+handed|inner val|val, return|ArenaRef-ArenaRef|if in if val	verifier	verifier	7
+handed|inner val|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|inner val|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|inner val|val, return|ArenaRef-ArenaRef|when in if val	verifier	verifier	7
+handed|inner val|val, return|Ref-Ref|if	verifier	verifier	7
+handed|inner val|val, return|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner val|val, return|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner val|val|ArenaRef-ArenaRef|if val	0	7	7
+handed|inner val|val|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|inner val|val|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|inner val|val|ArenaRef-ArenaRef|if	verifier	verifier	7
+handed|inner val|val|ArenaRef-ArenaRef|if in if val	verifier	verifier	7
+handed|inner val|val|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|inner val|val|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|inner val|val|ArenaRef-ArenaRef|when in if val	verifier	verifier	7
+handed|inner val|val|Ref-Ref|if	verifier	verifier	7
+handed|inner val|val|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner val|val|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner val|var|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|inner val|var|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|inner val|var|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|inner val|var|Ref-Ref|if	verifier	verifier	7
+handed|inner val|var|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner val|var|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner val|argument|ArenaRef-ArenaRef|if val	0	7	7
+handed|inner val|argument|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|inner val|argument|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|inner val|argument|ArenaRef-ArenaRef|if	verifier	verifier	7
+handed|inner val|argument|ArenaRef-ArenaRef|if in if val	verifier	verifier	7
+handed|inner val|argument|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|inner val|argument|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|inner val|argument|ArenaRef-ArenaRef|when in if val	verifier	verifier	7
+handed|inner val|argument|Ref-Ref|if	verifier	verifier	7
+handed|inner val|argument|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner val|argument|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner val|return in while|ArenaRef-ArenaRef|if val	0	7	7
+handed|inner val|return in while|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|inner val|return in while|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|inner val|return in while|ArenaRef-ArenaRef|if	verifier	verifier	7
+handed|inner val|return in while|ArenaRef-ArenaRef|if in if val	verifier	verifier	7
+handed|inner val|return in while|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|inner val|return in while|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|inner val|return in while|ArenaRef-ArenaRef|when in if val	verifier	verifier	7
+handed|inner val|return in while|Ref-ArenaRef|if val	0	7	7
+handed|inner val|return in while|Ref-ArenaRef|else of if val	0	7	7
+handed|inner val|return in while|Ref-ArenaRef|two bindings	0	7	7
+handed|inner val|return in while|Ref-ArenaRef|if	0	7	7
+handed|inner val|return in while|Ref-ArenaRef|if in if val	0	7	7
+handed|inner val|return in while|Ref-ArenaRef|if val in if	0	7	7
+handed|inner val|return in while|Ref-ArenaRef|if val in if val	0	7	7
+handed|inner val|return in while|Ref-ArenaRef|when in if val	0	7	7
+handed|inner val|return in while|Ref-Ref|if	verifier	verifier	7
+handed|inner val|return in while|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner val|return in while|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner call|return|ArenaRef-ArenaRef|if val	0	7	7
+handed|inner call|return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|inner call|return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|inner call|return|ArenaRef-ArenaRef|if	verifier	verifier	7
+handed|inner call|return|ArenaRef-ArenaRef|if in if val	verifier	verifier	7
+handed|inner call|return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|inner call|return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|inner call|return|ArenaRef-ArenaRef|when in if val	verifier	verifier	7
+handed|inner call|return|Ref-ArenaRef|if val	0	7	7
+handed|inner call|return|Ref-ArenaRef|else of if val	0	7	7
+handed|inner call|return|Ref-ArenaRef|two bindings	0	7	7
+handed|inner call|return|Ref-ArenaRef|if	0	7	7
+handed|inner call|return|Ref-ArenaRef|if in if val	0	7	7
+handed|inner call|return|Ref-ArenaRef|if val in if	0	7	7
+handed|inner call|return|Ref-ArenaRef|if val in if val	0	7	7
+handed|inner call|return|Ref-ArenaRef|when in if val	0	7	7
+handed|inner call|return|Ref-Ref|if	verifier	verifier	7
+handed|inner call|return|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner call|return|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner call|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|inner call|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|inner call|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|inner call|val, return|ArenaRef-ArenaRef|if	verifier	verifier	7
+handed|inner call|val, return|ArenaRef-ArenaRef|if in if val	verifier	verifier	7
+handed|inner call|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|inner call|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|inner call|val, return|ArenaRef-ArenaRef|when in if val	verifier	verifier	7
+handed|inner call|val, return|Ref-Ref|if	verifier	verifier	7
+handed|inner call|val, return|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner call|val, return|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner call|val|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|inner call|val|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|inner call|val|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|inner call|val|Ref-Ref|if	verifier	verifier	7
+handed|inner call|val|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner call|val|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner call|var|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|inner call|var|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|inner call|var|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|inner call|var|Ref-Ref|if	verifier	verifier	7
+handed|inner call|var|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner call|var|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner call|argument|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|inner call|argument|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|inner call|argument|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|inner call|argument|Ref-Ref|if	verifier	verifier	7
+handed|inner call|argument|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner call|argument|Ref-Ref|when in if val	verifier	verifier	7
+handed|inner call|return in while|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|inner call|return in while|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|inner call|return in while|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|inner call|return in while|Ref-ArenaRef|if val	0	7	7
+handed|inner call|return in while|Ref-ArenaRef|else of if val	0	7	7
+handed|inner call|return in while|Ref-ArenaRef|two bindings	0	7	7
+handed|inner call|return in while|Ref-ArenaRef|if	0	7	7
+handed|inner call|return in while|Ref-ArenaRef|if in if val	0	7	7
+handed|inner call|return in while|Ref-ArenaRef|if val in if	0	7	7
+handed|inner call|return in while|Ref-ArenaRef|if val in if val	0	7	7
+handed|inner call|return in while|Ref-ArenaRef|when in if val	0	7	7
+handed|inner call|return in while|Ref-Ref|if	verifier	verifier	7
+handed|inner call|return in while|Ref-Ref|if in if val	verifier	verifier	7
+handed|inner call|return in while|Ref-Ref|when in if val	verifier	verifier	7
+handed|left of ?:|return|ArenaRef-ArenaRef|if val	0	7	7
+handed|left of ?:|return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|left of ?:|return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|left of ?:|return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|left of ?:|return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|left of ?:|return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|left of ?:|return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|if val	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|else of if val	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|two bindings	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|if	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|if in if val	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|if val in if	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|if val in if val	0	7	7
+handed|left of ?:|return|Ref-ArenaRef|when in if val	0	7	7
+handed|left of ?:|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|left of ?:|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|left of ?:|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|left of ?:|val, return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|left of ?:|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|left of ?:|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|left of ?:|val, return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|left of ?:|val|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|left of ?:|val|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|left of ?:|val|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|left of ?:|val|Ref-Ref|if	verifier	verifier	7
+handed|left of ?:|val|Ref-Ref|if in if val	verifier	verifier	7
+handed|left of ?:|val|Ref-Ref|when in if val	verifier	verifier	7
+handed|left of ?:|var|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|left of ?:|var|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|left of ?:|var|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|left of ?:|var|Ref-Ref|if	verifier	verifier	7
+handed|left of ?:|var|Ref-Ref|if in if val	verifier	verifier	7
+handed|left of ?:|var|Ref-Ref|when in if val	verifier	verifier	7
+handed|left of ?:|argument|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|left of ?:|argument|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|left of ?:|argument|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|left of ?:|argument|Ref-Ref|if	verifier	verifier	7
+handed|left of ?:|argument|Ref-Ref|if in if val	verifier	verifier	7
+handed|left of ?:|argument|Ref-Ref|when in if val	verifier	verifier	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|if val	0	7	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|if	verifier	7	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|if in if val	verifier	7	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|left of ?:|return in while|ArenaRef-ArenaRef|when in if val	verifier	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|if val	0	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|else of if val	0	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|two bindings	0	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|if	0	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|if in if val	0	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|if val in if	0	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|if val in if val	0	7	7
+handed|left of ?:|return in while|Ref-ArenaRef|when in if val	0	7	7
+handed|left of ?:|return in while|Ref-Ref|if	verifier	7	7
+handed|left of ?:|return in while|Ref-Ref|if in if val	verifier	7	7
+handed|left of ?:|return in while|Ref-Ref|when in if val	verifier	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|if val	0	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|if	verifier	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|if in if val	verifier	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|left of ?:|return in for|ArenaRef-ArenaRef|when in if val	verifier	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|if val	0	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|else of if val	0	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|two bindings	0	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|if	0	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|if in if val	0	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|if val in if	0	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|if val in if val	0	7	7
+handed|left of ?:|return in for|Ref-ArenaRef|when in if val	0	7	7
+handed|left of ?:|return in for|Ref-Ref|if	verifier	7	7
+handed|left of ?:|return in for|Ref-Ref|if in if val	verifier	7	7
+handed|left of ?:|return in for|Ref-Ref|when in if val	verifier	7	7
+handed|right of ?:|return|ArenaRef-ArenaRef|if val	0	7	7
+handed|right of ?:|return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|right of ?:|return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|right of ?:|return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|right of ?:|return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|right of ?:|return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|right of ?:|return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|if val	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|else of if val	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|two bindings	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|if	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|if in if val	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|if val in if	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|if val in if val	0	7	7
+handed|right of ?:|return|Ref-ArenaRef|when in if val	0	7	7
+handed|right of ?:|val, return|ArenaRef-ArenaRef|if val	0	7	7
+handed|right of ?:|val, return|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|right of ?:|val, return|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|right of ?:|val, return|ArenaRef-ArenaRef|if in if val	0	7	7
+handed|right of ?:|val, return|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|right of ?:|val, return|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|right of ?:|val, return|ArenaRef-ArenaRef|when in if val	0	7	7
+handed|right of ?:|val|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|right of ?:|val|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|right of ?:|val|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|right of ?:|val|Ref-Ref|if	verifier	verifier	7
+handed|right of ?:|val|Ref-Ref|if in if val	verifier	verifier	7
+handed|right of ?:|val|Ref-Ref|when in if val	verifier	verifier	7
+handed|right of ?:|var|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|right of ?:|var|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|right of ?:|var|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|right of ?:|var|Ref-Ref|if	verifier	verifier	7
+handed|right of ?:|var|Ref-Ref|if in if val	verifier	verifier	7
+handed|right of ?:|var|Ref-Ref|when in if val	verifier	verifier	7
+handed|right of ?:|argument|ArenaRef-ArenaRef|if	verifier	verifier	0
+handed|right of ?:|argument|ArenaRef-ArenaRef|if in if val	verifier	verifier	0
+handed|right of ?:|argument|ArenaRef-ArenaRef|when in if val	verifier	verifier	0
+handed|right of ?:|argument|Ref-Ref|if	verifier	verifier	7
+handed|right of ?:|argument|Ref-Ref|if in if val	verifier	verifier	7
+handed|right of ?:|argument|Ref-Ref|when in if val	verifier	verifier	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|if val	0	7	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|else of if val	0	7	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|two bindings	0	7	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|if	verifier	7	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|if in if val	verifier	7	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|if val in if	0	7	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|if val in if val	0	7	7
+handed|right of ?:|return in while|ArenaRef-ArenaRef|when in if val	verifier	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|if val	0	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|else of if val	0	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|two bindings	0	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|if	0	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|if in if val	0	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|if val in if	0	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|if val in if val	0	7	7
+handed|right of ?:|return in while|Ref-ArenaRef|when in if val	0	7	7
+handed|right of ?:|return in while|Ref-Ref|if	verifier	7	7
+handed|right of ?:|return in while|Ref-Ref|if in if val	verifier	7	7
+handed|right of ?:|return in while|Ref-Ref|when in if val	verifier	7	7
+elvis|a younger object|the last handle|ArenaRef|?:	rhs 7	7	7
+elvis|a younger object|out of an if val|ArenaRef|?:	rhs 7	7	7
+elvis|a younger object, renamed|the last handle|ArenaRef|?:	rhs 7	7	7
+elvis|a younger object, renamed|out of an if val|ArenaRef|?:	rhs 7	7	7
+elvis|a new object|the last handle|ArenaRef|?:	rhs 7	7	7
+elvis|a new object|out of an if val|ArenaRef|?:	rhs 7	7	7
+elvis|one from a call|the last handle|ArenaRef|?:	rhs 7	rhs 7	7
+elvis|one from a call|out of an if val|ArenaRef|?:	rhs 7	rhs 7	7
+elvis|one from a closure|the last handle|ArenaRef|?:	rhs 7	rhs 7	7
+elvis|one from a closure|out of an if val|ArenaRef|?:	rhs 7	rhs 7	7
+elvis|one in a field|the last handle|ArenaRef|?:	rhs 7	rhs 7	7
+elvis|one in a field|out of an if val|ArenaRef|?:	rhs 7	rhs 7	7
+elvis|one observed|the last handle|ArenaRef|?:	rhs 7	rhs 7	7
+elvis|one observed|out of an if val|ArenaRef|?:	rhs 7	rhs 7	7
+# 8 elvis limit 
+# 46 elvis right 
+# 6 elvis right changed
+# 126 handed refused 
+# 975 handed right 
+# 307 handed right changed
+# 1154 kept right 
+# 304 kept right changed
+# 3648 programs, 0 wrong or newly refused: []

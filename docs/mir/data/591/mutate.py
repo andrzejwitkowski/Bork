@@ -150,6 +150,7 @@ runner.MUTATIONS = [
     ("the left side of `?:` is never for the target", LEAVE, "Some(here) if self.younger(sink, here) =>", "Some(here) if true || self.younger(sink, here) =>", runs("left_of_elvis_for_a_younger_target")),
     ("an arena of any region is younger", LEAVE, "self.made_with.get(&Local(*n)) == Some(&here)", "{ let _ = here; self.made_with.contains_key(&Local(*n)) }", mir("a_target_is_younger_only_than_the_region_it_was_made_in")),
     ("an object nobody placed is younger", LEAVE, "self.built_in.get(l).is_some_and(|a| self.younger(a, here))", "self.built_in.get(l).is_none_or(|a| self.younger(a, here))", runs("left_of_elvis_for_a_younger_target")),
+    ("a payload is where its enum is, wherever the `when` stands", LEAVE, "if o.matched_in.is_some_and(|r| r != at.region) {", "if o.matched_in.is_some_and(|r| r != at.region) && false {", runs("payload_of_an_older_enum_in_the_block")),
     ("the object is not frozen", LEAVE, "ArenaTarget::ObjectArena(l) if hands_on && ", "ArenaTarget::ObjectArena(l) if false && hands_on && ", mir(FROZEN)),
     # --- PR B: a kept handle ---
     ("no handle is kept", LEAVE, "let keep = !adaptive && matches!(owner, ArenaTarget::Region(_));", "let keep = false;", runs("kept_from_calls,kept_from_holders")),

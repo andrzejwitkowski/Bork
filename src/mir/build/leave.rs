@@ -30,6 +30,8 @@ pub(super) struct Origin {
     root: Root,
     /// It was read out of what `root` names (a field, a payload, an element), so it may be in another arena.
     held: bool,
+    /// It is the payload of a `when` that stands in this region. The verifier places it there, wherever its enum is.
+    matched_in: Option<RegionId>,
 }
 
 #[derive(Clone)]
@@ -160,6 +162,9 @@ impl<'a> FnBuilder<'a> {
         let (mut next, mut held) = (self.origin(e, &self.sink), false);
         while let Some(o) = next {
             held |= o.held;
+            if o.matched_in.is_some_and(|r| r != at.region) {
+                return false;
+            }
             match o.root {
                 // Built where the value of the block goes to, if that is a place the block is in. What it holds may be elsewhere.
                 Root::Literal(sink) => return !held && self.is_around(&sink, at),
@@ -191,13 +196,13 @@ impl<'a> FnBuilder<'a> {
         self.built_in.extend(arena.cloned().map(|a| (local, a)));
     }
 
-    /// The same for the payload of a pattern.
-    pub(super) fn note_payload(&mut self, local: Local, scrutinee: &HirExpr) {
-        self.origins.extend(self.origin(scrutinee, &self.sink).map(|o| (local, Origin { held: true, ..o })));
+    /// The same for the payload of a pattern, of a `when` in the region `matched_in`.
+    pub(super) fn note_payload(&mut self, local: Local, scrutinee: &HirExpr, matched_in: Option<RegionId>) {
+        self.origins.extend(self.origin(scrutinee, &self.sink).map(|o| (local, Origin { held: true, matched_in, ..o })));
     }
 
     fn origin(&self, e: &HirExpr, sink: &ArenaTarget) -> Option<Origin> {
-        let is = |root| Some(Origin { root, held: false });
+        let is = |root| Some(Origin { root, held: false, matched_in: None });
         match &e.kind {
             HirExprKind::Ident { name, .. } => self.lookup(name, span_of(e)).ok().and_then(|l| is(Root::Local(l))),
             HirExprKind::ObjectField { receiver, safe: false, .. } | HirExprKind::Index { receiver, .. } => self.origin(receiver, sink).map(|o| Origin { held: true, ..o }),

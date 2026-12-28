@@ -96,6 +96,7 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     // The conversion and `?.` make one themselves.
     ("other_kind", 1, 0),
     ("outer_block_object", 1, 0),
+    ("payload_of_an_older_enum_in_the_block", 1, 0),
     ("safe_access", 1, 0),
     ("when_field", 1, 0),
 ];
