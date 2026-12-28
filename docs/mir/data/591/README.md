@@ -13,7 +13,8 @@ the lost objects (`return`, `if val`, loops, `?:`), also those that PR A lost: t
 | `base.tsv` | what the compiler before this PR did with every program of `tests/fixtures/block_values`: `-g`, `BORK_ADAPTIVE_GC=off`, lease audit. The binary was built from `cafc8d5`; up to `4f1397e` only the PGO manifest changed in `src` and `crates` |
 | `programs.py`, `programs.tsv` | the compiler of `main` @ `bdea044` against this PR on 1536 generated programs; what each class means is at the head of the script |
 | `observed.tsv` | the same script and compilers on 1368 programs that take a handle out of an observed object and out of the `if val`: a search for wrong refusals |
-| `blocks.py`, `blocks.tsv` | PR B: a value of a block against the same code without the block, 3648 programs; `blocks.tsv` has what differs from `main` or from that twin |
+| `blocks.py`, `blocks.tsv` | PR B: 3624 programs with the value of a block and the same code without the block; `blocks.tsv` has how each ends with `main` and with this PR. Judged against ends that follow from the language, not from a compiler; `blocks.py --check blocks.tsv` judges the file again |
+| `test_blocks.py` | what `blocks.py` takes for right, on made-up results |
 | `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red (the runner is that of `../565`) |
 
 The programs are in `tests/fixtures/block_values`, each run for `ArenaRef` and for `Ref`, in release and with `-g` under every
@@ -125,5 +126,7 @@ program is compiled.
 **The 25 programs of #534.** 20 give 7 now (`kept_val_of_the_arm`). In the other five the value goes to a `var`, whose handle is `Weak`, as without the block: 0 is right.
 
 **What stays** (`LIMITS` in `blocks.py`): the target of `?:` comes from a call, a closure or a field, or is observed. The right side runs although the left one is there, as on `main` and
-before PR A. `docs/memory-model.md` says how to write it. Listed for the review after the refactoring in #568. A call or a `val` as the value of a plain `if` or `when` stays
+before PR A. `docs/memory-model.md` says how to write it. Listed for the review after the
+refactoring in #568. And a call in a `return` in a loop that is converted from `ArenaRef` to `Ref`
+(`while (true) { return take(k) }`) is still given the arena of the iteration: `None` for the last handle, as on `main`, with or without a block. A call or a `val` as the value of a plain `if` or `when` stays
 refused (#534). `m?.f` makes a handle of its own, as before; `if val x = m { x.f }` keeps the one that is there.

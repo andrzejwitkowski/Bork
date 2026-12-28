@@ -1,0 +1,25 @@
+// exit: 7
+// The value of an `if val` goes to a field. The handle is made for the object, not kept for a region.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+class Y { id: i32
+ at: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(k: K): K { return k }
+fun g(h: K, y: &rw Y, a: Ref<N>) {
+    y.at = if val z = a {
+        val o = same(move h)
+        o.peer
+    } else { None }
+}
+fun main(): i32 {
+    val a: Ref<N> = N(1)
+    var y = Y(1, None)
+    val h = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        h.peer = n
+    }
+    g(move h, &rw y, a)
+    return idOf(y.at)
+}

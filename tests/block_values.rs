@@ -660,7 +660,7 @@ fn a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else() {
     let (_, bodies) = front(&src);
     let f = bodies.iter().find(|b| b.name == "f").unwrap();
     for other in [ArenaTarget::Current, ArenaTarget::Home(named(f, "r")), ArenaTarget::ObjectArena(named(f, "h")), ArenaTarget::ResultSink, ArenaTarget::Root] {
-        refused(&format!("{other:?}"), owner(&|_| other.clone()), "not a region");
+        refused(&format!("{other:?}"), owner(&|_| other.clone()), ", not a region");
     }
     // The region it is in, and one beside it.
     let around = "is not a region around the statement with an arena of its own";
@@ -700,6 +700,22 @@ fn a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else() {
 fn a_name_from_before_an_if_val_is_handed_on_as_it_is() {
     let src = "    val a: Ref<Node> = Node(1, None)\n    val t: ArenaRef<Node> = mk()\n    val r: ArenaRef<Node> = if val z = a { t } else { None }\n    return idOf(r)\n}\n";
     accepted(src, |b| assert!(!stmts(b).any(|s| is_rehome(s)), "{b:?}"));
+    // Also if it is a name of another arm around that one.
+    let inner = "    val a: Ref<Node> = Node(1, None)\n    var i = 0\n    if val y = a {\n        val t: ArenaRef<Node> = mk()\n        val r: ArenaRef<Node> = if val z = a { t } else { None }\n        i = idOf(r)\n    }\n    return i\n}\n";
+    accepted(inner, |b| assert!(!stmts(b).any(|s| is_rehome(s)), "{b:?}"));
+}
+
+/// The value of a returned `if val` is made for the result in the arm, where its object is still observed, and not for a region in between.
+#[test]
+fn a_returned_block_is_made_for_the_result_in_the_arm() {
+    let src = "    return idOf(f())\n}\nfun f(): ArenaRef<Node> {\n    var m: ArenaRef<Node> = mk()\n    return if val x = m {\n        m = None\n        x.me\n    } else { None }\n}\n";
+    let owners = |b: &mut Body| {
+        let made: Vec<ArenaTarget> = stmts(b).filter(|s| is_rehome(s)).map(|s| if let StmtKind::Ref(RefOp::Rehome { owner, .. }) = &s.kind { owner.clone() } else { unreachable!() }).collect();
+        assert!(!made.is_empty() && made.iter().all(|o| *o == ArenaTarget::ResultSink), "{made:?}");
+    };
+    for f in findings_in("f", src, owners) {
+        assert!(f.is_empty(), "{f:?}");
+    }
 }
 
 /// The left side of `?:` is made for the region of `?:` only if the target is certainly younger: its arena was made with that region innermost.

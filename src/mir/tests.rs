@@ -1902,7 +1902,8 @@ fn a_kept_handle_names_a_region_with_an_arena() {
     };
     assert_eq!(named(&[R0, R1], R0), 0);
     // Its own; one without an arena; the one whose arena the statement uses already; and one that a region without an arena would leave to the caller.
-    assert_eq!([named(&[R0, R1], R1), named(&[R0], R1), named(&[R0], R0), named(&[R1], R0)], [1; 4]);
+    // Last, one that is open but not around the statement.
+    assert_eq!([named(&[R0, R1], R1), named(&[R0], R1), named(&[R0], R0), named(&[R1], R0), named(&[R0, R1, R2], R2)], [1; 5]);
 }
 
 #[test]

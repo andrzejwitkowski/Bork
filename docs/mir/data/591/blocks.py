@@ -2,15 +2,18 @@
 
     blocks.py BASE NEW             both compilers, `-g`, BORK_ADAPTIVE_GC=off, lease audit
     blocks.py --modes NEW          one compiler: release, and `-g` under every collector
-    blocks.py --only SET ..        one of the sets (each takes a minute or less); --show PROGRAM prints one
+    blocks.py --check FILE         no compiler: judges the ends that one of the above printed
+    blocks.py --only SET ..        programs whose name starts so (a set takes a minute or less); --show PROGRAM prints one
 
 Three sets of generated programs:
   kept    how a block gets an object that is older than it (SOURCES) x where the value goes (PLACES; for most sources two) x `if`, `when`, `if val`
   handed  how the last strong handle is handed over (LEAF) x the blocks around it (BLOCK) x where it goes (SINK), both kinds and both conversions
   elvis   the left side of `?:` x the object it is assigned to: against the left side in a `val`. A right side that runs prints `rhs`
-A program is `right` if it ends like its twin: the same code without the block, for `NEW`. LIMITS are the ones that do not, by name, with the reason.
+Every end is printed, and the last compiler is judged (`judge`) against `expected`, which no compiler has a say in: that the program ends like its twin,
+the same code without the block, is asked as well but proves nothing alone. LIMITS and `known_refusal` name what is not right, each with the one end it may
+have. The rules are tested by `test_blocks.py`.
 """
-import collections, concurrent.futures as cf, itertools, os, subprocess, sys, tempfile
+import collections, concurrent.futures as cf, itertools, os, re, subprocess, sys, tempfile
 
 HEAD = '''class N { id: i32 }
 class K { peer: ArenaRef<N> }
@@ -119,6 +122,8 @@ def kept():
     for (make, made), (source, (before, inside, value)), (place, (ty, body)), form in itertools.product(MAKE.items(), SOURCES.items(), PLACES.items(), FORMS):
         # Every source with two places, and some of them with every place and every way to make the object.
         if source not in ('call', 'new holder', 'older or new', 'closure of the block', 'payload') and (make or place not in ('val', 'counts')): continue
+        # No program: a `when` may not stand to the left of `?:`.
+        if source == 'payload' and place == 'left of ?:': continue
         g = body.replace('VAL', FORMS[form] % (inside + value)) if form != 'twin' else inside + body.replace('VAL', value)
         use = 'return g(move h, move h2, hr, &rw old, a, 1)' if ty == 'i32' else 'val q: ArenaRef<N> = g(move h, move h2, hr, &rw old, a, 1)\nclear(hr)\nreturn idOf(q)'
         text = HEAD + f'fun g(h: K, h2: K, hr: ArenaRef<K>, old: &rw Y, a: Ref<N>, c: i32): {ty} {{\nval e: ArenaRef<N> = None\n{before}{g}\n}}\nfun main(): i32 {{\nval a: Ref<N> = N(1)\nval n0: ArenaRef<N> = N(7)\nvar old = Y(3, None)\nval h2 = K(None)\nval h = K(None)\nval hr: ArenaRef<K> = h\n{made}{use}\n}}\n'
@@ -184,14 +189,93 @@ def elvis():
         yield f'elvis|{target}|{left}|{kind}|{form}', text.replace('ArenaRef<', kind + '<')
 
 
-# Not known to be younger: the left side is made for it, is `Weak` there, and the object ends before the question. The same on `main` and before PR A.
-LIMITS = {f'elvis|{t}|{l}|ArenaRef|?:': 'the order of the arenas is not known' for t in ('one from a call', 'one from a closure', 'one in a field', 'one observed') for l in ('the last handle', 'out of an if val')}
+CALLED = ('call', 'inner call', 'left of ?:', 'right of ?:')
+
+
+def expected(name):
+    """How a program ends, from the language (RFC 0008 §5.2, §5.5) and not from a compiler. 7 is the object. 0 is `None`: an `ArenaRef` that was made for a region or an
+    object younger than its target is `Weak`, and it was the only one."""
+    group, *rest = name.split('|')
+    if group == 'elvis': return 'rhs 7' if rest[1] == 'nothing' else '7'
+    if group == 'kept':
+        make, source, place, kind, _ = rest
+        weak = kind == 'ArenaRef'
+        if place == 'val, read, return': return '9'
+        if place == 'counts':
+            # Strong and weak: the field, `r` and the argument of `counts`. The root of the target's arena is one more, and so is `n0`, which an `ArenaRef` in a younger object does not hold strongly.
+            if make == 'own arena': return '40'
+            if make == 'older target': return '23' if weak else '50'
+            if source == 'a copy': return '13' if weak else '40'
+            return '30'
+        # Nothing else holds the target, and the value goes to a handle of a younger owner.
+        return '0' if weak and not make and (source == 'a copy' or place in ('var', 'constructor')) else '7'
+    leaf, sink, kinds, _ = rest
+    returned = sink.startswith('return')
+    if kinds == 'Ref-Ref': return '7'
+    if kinds == 'Ref-ArenaRef': return '7' if returned else '0'
+    # The result of a call is made for the region or the result it goes to. A `val` in a loop is made for the iteration.
+    if leaf in CALLED: return '0' if leaf == 'inner call' and 'in while' in sink or not returned and sink != 'val, return' else '7'
+    return '0' if sink == 'var' and kinds == 'ArenaRef-ArenaRef' else '7'
+
+# Not known to be younger: the left side is made for it, is `Weak` there, and the object ends before the question. So the right side runs. The same on `main` and before PR A.
+LIMITS = {f'elvis|{t}|{l}|ArenaRef|?:': 'rhs 7' for t in ('one from a call', 'one from a closure', 'one in a field', 'one observed') for l in ('the last handle', 'out of an if val')}
+# A call in a `return` in a loop whose result is converted from `ArenaRef` to `Ref`: the call is given the arena of the iteration and not that of the result. The same on `main`,
+# and without a block. Without the loop it is 7.
+LIMITS |= {f'handed|{leaf}|{sink}|ArenaRef-Ref|{b}': '0' for leaf in ('call', 'left of ?:', 'right of ?:') for sink in ('return in while', 'return in for') for b in BLOCK if (leaf, sink) != ('right of ?:', 'return in for')}
+
+
+def known_refusal(name):
+    """#534: a call or a `val` as the value of a plain `if` or `when` whose region ends."""
+    group, *rest = name.split('|')
+    if group != 'handed': return None
+    leaf, sink, kinds, block = rest
+    if block not in ('if', 'if in if val', 'when in if val') or len(set(kinds.split('-'))) != 1: return None
+    named = leaf in ('inner val', 'inner call')
+    called = leaf in ('call', 'left of ?:', 'right of ?:') and sink in ('val', 'var', 'argument')
+    return 'verifier' if named or called else None
+
+
+def kind_of(end):
+    """What an outcome is: `end` (the program ran and ended by itself), or the name of the failure."""
+    if re.fullmatch(r'(rhs )*\d+', end): return 'end'
+    return next((k for k in ('refused', 'verifier', 'compiler', 'use after free', 'abort', 'audit', 'timeout', 'differs by mode') if end == k or end.startswith(k + ' ')), 'unknown')
+
+
+PASS = ('right', 'known limit', 'known refusal')
+
+
+def judge(got, want, twin=None, limit=None, refusal=None, base=None):
+    """The verdict on one program. `twin`: the end of the same code without the block (`None` for a twin itself). `base`: what the older compiler did, if it ran.
+    A failure of the program or the compiler is never right, whatever the twin did, and neither is an end that is right by the twin alone."""
+    kind = kind_of(got)
+    if kind in ('refused', 'verifier'):
+        if base is not None and kind_of(base) not in ('refused', 'verifier'): return 'NEWLY REFUSED'
+        return 'known refusal' if got == refusal else 'UNEXPECTED REFUSAL'
+    if kind != 'end': return kind.upper()
+    if refusal is not None: return 'LISTED REFUSAL IS GONE'
+    if limit is not None: return 'known limit' if got == limit else 'LISTED LIMIT IS GONE' if got == want else 'WRONG END'
+    if got != want: return 'WRONG END'
+    if twin is not None and twin != want: return 'WRONG TWIN'
+    return 'right'
+
+
+def judge_all(ends, base=None):
+    """name -> verdict, for name -> end."""
+    twin = lambda n: None if n.endswith('|twin') else ends.get(n.rsplit('|', 1)[0] + '|twin', 'unknown')
+    return {n: judge(e, expected(n), twin(n), LIMITS.get(n), known_refusal(n), base and base.get(n)) for n, e in ends.items()}
+
+
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_') or k in ('BORK_RUNTIME_LIB', 'BORK_RUNTIME_DEBUG_LIB')}
 MODES = [('release', None)] + [('debug', gc) for gc in ('off', 'tracing', 'rc', 'rc-hybrid')]
 MUST_BE_0 = ('self_lease_attempts', 'scoped_escape_attempts', 'ledger_mismatch', 'unmatched_release', 'live_mismatch', 'invariant_aborts', 'outstanding', 'unowned_handles')
 
 
 def run(binary, gc):
+    try: return end_of(binary, gc)
+    except subprocess.TimeoutExpired: return 'timeout'
+
+
+def end_of(binary, gc):
     env = dict(CLEAN, **({'BORK_LEASE_AUDIT': '1', 'BORK_ADAPTIVE_GC': gc} if gc else {}))
     r = subprocess.run([binary], capture_output=True, text=True, timeout=20, env=env)
     if 'invalid handle access' in r.stderr: return 'use after free'
@@ -208,34 +292,39 @@ def outcome(compiler, text, modes):
         open(t + '/p.bork', 'w').write(text)
         seen = set()
         for debug in sorted({m[0] for m in modes}):
-            built = subprocess.run([compiler, 'build', *(['-g'] if debug == 'debug' else []), '-o', f'{t}/{debug}', t + '/p.bork'], capture_output=True, text=True, timeout=60, env=CLEAN)
+            try: built = subprocess.run([compiler, 'build', *(['-g'] if debug == 'debug' else []), '-o', f'{t}/{debug}', t + '/p.bork'], capture_output=True, text=True, timeout=60, env=CLEAN)
+            except subprocess.TimeoutExpired: return 'compiler timeout'
             if built.returncode: return 'verifier' if 'invalid MIR' in built.stderr else 'compiler' if 'panicked' in built.stderr or 'internal' in built.stderr else 'refused'
             seen |= {run(f'{t}/{debug}', gc) for d, gc in modes if d == debug}
         return seen.pop() if len(seen) == 1 else f'differs by mode {sorted(seen)}'
 
 
+def report(names, columns):
+    """`columns`: compiler -> name -> end; the last one is judged, the one before it is the base."""
+    *before, new = columns.values()
+    verdicts = judge_all(new, before[0] if before else None)
+    for (group, verdict), n in sorted(collections.Counter((n.split('|')[0] + (' twin' if n.endswith('|twin') else ''), v) for n, v in verdicts.items()).items()): print('#', n, group, verdict, sep='\t')
+    if before: print('#', sum(before[0][n] != new[n] for n in names), 'differ from the base', sep='\t')
+    bad = [n for n in names if verdicts[n] not in PASS]
+    for n in bad: print('# BAD', verdicts[n], n, new[n], f'expected {expected(n)}', sep='\t')
+    print(f'# {len(names)} programs, {len(bad)} bad')
+    return 1 if bad or not names else 0
+
+
 def main():
+    if sys.argv[1] == '--check':
+        head, *rows = [l.rstrip('\n').split('\t') for l in open(sys.argv[2]) if not l.startswith('#')]
+        return report([r[0] for r in rows], {c: {r[0]: r[i] for r in rows} for i, c in enumerate(head) if i})
     every = list(itertools.chain(kept(), handed(), elvis()))
     if sys.argv[1] == '--only': every = [e for e in every if e[0].startswith(sys.argv[2])]; del sys.argv[1:3]
     if sys.argv[1] == '--show': print(dict(every)[sys.argv[2]]); return 0
     modes = MODES if sys.argv[1] == '--modes' else [('debug', 'off')]
     compilers = sys.argv[2:] if sys.argv[1] == '--modes' else sys.argv[1:]
-    with cf.ThreadPoolExecutor(10) as ex: got = [dict(zip((n for n, _ in every), ex.map(lambda e: outcome(c, e[1], modes), every))) for c in compilers]
-    new, count, wrong = got[-1], collections.Counter(), []
-    print('\t'.join(['program', *(['BASE'] if len(got) == 2 else []), 'NEW', 'twin']))
-    for name, _ in every:
-        twin = new[name.rsplit('|', 1)[0] + '|twin']
-        verdict = 'right' if new[name] == twin else 'limit' if name in LIMITS else 'refused' if new[name] in ('refused', 'verifier') else 'WRONG'
-        # `BASE` accepted it with another end, or refused what it takes now.
-        was = got[0][name]
-        if not name.endswith('|twin') and (len(got) == 2 and was != new[name] or verdict != 'right'): print(name, *([was] if len(got) == 2 else []), new[name], twin, sep='\t')
-        # A twin has no block and stays as it is. But a `return` in a loop, or one that converts, was made for the region and is now made for the result.
-        if name.endswith('|twin') and was != new[name] and not (name.startswith('handed|') and '|return' in name and new[name] == '7'): verdict = 'WRONG'
-        if verdict == 'WRONG' or new[name] == 'compiler' or len(got) == 2 and new[name] in ('refused', 'verifier') and was not in ('refused', 'verifier'): wrong.append(name)
-        if not name.endswith('|twin'): count[name.split('|')[0], verdict, *(['' if was == new[name] else 'changed'] if len(got) == 2 else [])] += 1
-    for k, n in sorted(count.items()): print('#', n, *k)
-    print(f'# {len(every)} programs, {len(wrong)} wrong or newly refused: {wrong[:8]}')
-    return 1 if wrong else 0
+    names = [n for n, _ in every]
+    with cf.ThreadPoolExecutor(10) as ex: columns = {c.rsplit('/', 1)[-1]: dict(zip(names, ex.map(lambda e: outcome(c, e[1], modes), every))) for c in compilers}
+    print('program', *columns, sep='\t')
+    for n in names: print(n, *(ends[n] for ends in columns.values()), sep='\t')
+    return report(names, columns)
 
 
 if __name__ == '__main__': sys.exit(main())
