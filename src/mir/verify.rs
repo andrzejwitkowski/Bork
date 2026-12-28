@@ -1043,7 +1043,7 @@ impl Verifier<'_> {
     /// this proves no double-call, use-after-move, loop reuse, or alias copy can survive in MIR.
     ///
     /// Out of a container no operation takes one, whatever the operand says (`fnonce_taken`), and a borrow of one stays a borrow (M4 of #555). What is trusted here are
-    /// the types of the locals, `Body::classes` and the kinds of the closures: not the rule of the type checker (`HirExpr::fnonce_takes`), `UseKind`, or sema.
+    /// the types of the locals, `Body::classes` and the kinds of the closures: not the rule of the type checker (`HirExpr::owner_takes`), `UseKind`, or sema.
     fn check_stmt_fnonce(&mut self, kind: &StmtKind, b: BlockId, si: usize) {
         match kind {
             StmtKind::Assign(_, Rvalue::Use(op)) => self.check_fnonce_op("Assign", op, b, Some(si)),

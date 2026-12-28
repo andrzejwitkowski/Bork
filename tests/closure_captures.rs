@@ -1281,3 +1281,30 @@ fn a_borrowed_object_keeps_its_home() {
         refused_for_the_home(&borrowed(&arena));
     }
 }
+
+/// The bytes live at the peak of a loop that puts a new closure into an outer variable each time.
+#[cfg(feature = "codegen")]
+fn peak_of(name: &str, store: &str, rounds: u32) -> i64 {
+    let src = format!("fun main(): i32 {{\n    var cb: () -> i32 = {{ -> 1 }}\n    var i = 0\n    while (i < {rounds}) {{\n        val k = 5\n        {store}\n        i = i + 1\n    }}\n    return cb()\n}}\n");
+    let dir = scratch_dir(name);
+    let (input, output) = (dir.join("main.bork"), dir.join("main"));
+    std::fs::write(&input, src).unwrap();
+    let built = std::process::Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-o"]).arg(&output).arg(&input).status().unwrap();
+    assert!(built.success(), "{name}");
+    let run = std::process::Command::new(&output).env("BORK_ARENA_STATS", "1").output().unwrap();
+    assert_eq!(run.status.code(), Some(5), "{name}");
+    let stats = String::from_utf8_lossy(&run.stderr).into_owned();
+    stats.split_whitespace().find_map(|w| w.strip_prefix("peak_live_bytes=")).unwrap_or_else(|| panic!("{stats}")).parse().unwrap()
+}
+
+/// A moved environment costs a copy, but leaves no more behind in the outer arena than the literal written there (#583).
+#[cfg(feature = "codegen")]
+#[test]
+fn a_move_in_a_loop_retains_no_more_than_the_literal() {
+    let moved = "val t: () -> i32 = move (k) { -> k }\n        cb = move t";
+    let literal = "cb = move (k) { -> k }";
+    let growth = |tag: &str, store: &str| peak_of(&format!("{tag}_many"), store, 2000) - peak_of(&format!("{tag}_few"), store, 1000);
+    let (moved, literal) = (growth("retain_moved", moved), growth("retain_literal", literal));
+    assert!(literal > 0, "the literal's environments stay in the outer arena: {literal}");
+    assert_eq!(moved, literal);
+}

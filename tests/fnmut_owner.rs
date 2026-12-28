@@ -69,6 +69,16 @@ fn a_wrapper_does_not_give_a_second_owner() {
 }
 
 #[test]
+fn a_generic_closure_that_may_run_again_keeps_what_it_captured() {
+    let wrap = |closure: &str, then: &str| format!("fun wrap<T>(x: T, run: (T) -> i32): i32 {{\n var n = 0\n val h = {closure}\n {then}\n}}\nfun main(): i32 {{\n return wrap(mk(), {{ g -> g() }})\n}}");
+    for closure in ["{ -> run(x) }", "move (x, run) { -> run(x) }", "{ -> n = n + 1\n run(x) }"] {
+        refused(&wrap(closure, "return h() * 10 + h()"), "this code may run again");
+    }
+    // Calling what it captured is fine, and so is moving what is the closure's own.
+    accepted("fun run<F: FnMut() -> i32>(f: F): i32 {\n val h = { -> f() }\n return h() + h()\n}\nfun main(): i32 {\n return run(mk())\n}");
+}
+
+#[test]
 fn a_generic_parameter_is_called_many_times_and_moved_once() {
     accepted("fun run<F: FnMut() -> i32>(f: F): i32 {\n f()\n return f() + f()\n}\nfun main(): i32 {\n return run(mk())\n}");
     refused("fun run<F: FnMut() -> i32>(f: F): i32 {\n val u = f\n return f() + u()\n}\nfun main(): i32 {\n return run(mk())\n}", AFTER);

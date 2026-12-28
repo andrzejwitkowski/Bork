@@ -756,7 +756,11 @@ impl<'a> AffinityChecker<'a> {
         }
         if self.bindings[id.0 as usize].loop_depth < self.cur_loop_depth {
             diagnostics.push(super::error(
-                format!("cannot consume `{}` `{name}` inside a loop in `{}`", self.kind_of(id), self.fn_name),
+                if self.bindings[id.0 as usize].call_consumes {
+                    format!("cannot consume `FnOnce` `{name}` inside a loop in `{}`", self.fn_name)
+                } else {
+                    format!("cannot move `FnMut` `{name}` in `{}`: this code may run again (a loop, or the body of a closure that is not `FnOnce`)", self.fn_name)
+                },
                 span,
             ));
             return;
@@ -1011,6 +1015,11 @@ impl<'a> AffinityChecker<'a> {
                         let mut inner = AffinityChecker::new(self.tcx, self.fn_name, inner_ft);
                         for cap in captures {
                             inner.declare(&cap.name, cap.ty);
+                        }
+                        // A closure that may run again is a loop around its body: what it captured stays with it (RFC 0007 3.5).
+                        // Before mono a `T` capture is an `Fn`'s by value, so the kind cannot say this on its own.
+                        if kind < ClosureKind::FnOnce {
+                            inner.cur_loop_depth += 1;
                         }
                         for p in params {
                             inner.declare(&p.name, p.ty);

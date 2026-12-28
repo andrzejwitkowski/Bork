@@ -71,7 +71,7 @@ pub struct OwnershipEffects {
     pub fn_once_idents: HashSet<AstId>,
     /// Plain closure `AstId`s -> outer `FnOnce` or `FnMut` capture names consumed `InPlace` by constructing the closure.
     pub closure_consumed_captures: HashMap<AstId, Vec<String>>,
-    /// Plain closure `AstId`s -> outer `FnOnce` or `FnMut` capture names the closure only views: they cannot be moved afterwards.
+    /// Plain closure `AstId`s -> outer `FnMut` capture names the closure only views: they cannot be moved afterwards.
     pub closure_viewed_captures: HashMap<AstId, Vec<String>>,
 }
 
@@ -791,7 +791,8 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
                 }
             }
             if !*is_move {
-                let held = captures.iter().filter(|c| c.mode != crate::hir::CaptureMode::InPlace && owned(c.ty));
+                // Not an `FnOnce`: a `&FnOnce` cannot be called, so a view of one is no second owner.
+                let held = captures.iter().filter(|c| c.mode != crate::hir::CaptureMode::InPlace && owner(c.ty) == Some("FnMut"));
                 let names: Vec<String> = held.map(|c| c.name.clone()).collect();
                 if !names.is_empty() {
                     viewed.insert(*id, names);
