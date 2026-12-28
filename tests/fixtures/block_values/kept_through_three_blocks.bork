@@ -1,0 +1,41 @@
+// exit: 7
+// The value goes through three blocks with an arena each.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun same(k: K): K { return k }
+fun g1(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val own = N(1)
+        own.id = 2
+        if (c == 1) {
+            val own2 = N(1)
+            own2.id = 2
+            when (c) {
+                1 => {
+                    val o = same(move h)
+                    o.peer
+                }
+                _ => { None }
+            }
+        } else { None }
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun main(): i32 {
+    var got = 0
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g1(move h, hr, 1)
+    }
+    if (got != 7) { return 101 }
+    return 7
+}

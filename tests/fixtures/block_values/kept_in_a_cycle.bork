@@ -1,0 +1,39 @@
+// exit: 7
+// The object the value names is in a cycle with one that nothing else holds. The lease that goes on is the only one from outside.
+class N { id: i32
+ next: ArenaRef<N> }
+class K { peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun nextOf(r: ArenaRef<N>): i32 { return if val x = r { idOf(x.next) } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun same(k: K): K { return k }
+fun ring(k: &rw K) {
+    val n: ArenaRef<N> = N(3, None)
+    val m: ArenaRef<N> = N(4, n)
+    if val x = n { x.next = m }
+    k.peer = n
+}
+fun g(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val own = N(1, None)
+        own.id = 2
+        val o = same(move h)
+        o.peer
+    } else { None }
+    clear(hr)
+    val got = idOf(r)
+    if val x = r { x.next = None }
+    return got + 4
+}
+fun main(): i32 {
+    var i = 0
+    var got = 0
+    while (i < 3) {
+        var h = K(None)
+        ring(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g(move h, hr, 1)
+        i = i + 1
+    }
+    return got
+}

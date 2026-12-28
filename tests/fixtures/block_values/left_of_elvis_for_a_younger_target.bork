@@ -1,0 +1,49 @@
+// exit: 7
+// The left side of `?:` is asked before its handle is made for `y`, which is younger than the object. The right side does not run. For a target
+// that is not known to be younger (from a call here) nothing changes; see docs/mir/data/591.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+class Y { id: i32
+ at: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun take(k: &rw K): ArenaRef<N> {
+    val r: ArenaRef<N> = k.peer
+    k.peer = None
+    return r
+}
+fun rhs(ran: &rw N): ArenaRef<N> {
+    ran.id = ran.id + 1
+    return None
+}
+fun older(k: &rw K, y: &rw Y, ran: &rw N) { y.at = take(&rw k) ?: rhs(&rw ran) }
+fun main(): i32 {
+    var ran = N(0)
+    var old = Y(1, None)
+    var k = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(8)
+        k.peer = n
+    }
+    val y = Y(1, None)
+    val yr: Ref<Y> = y
+    y.at = take(&rw k) ?: rhs(&rw ran)
+    if (ran.id != 0) { return 101 }
+    if (true) {
+        val n: ArenaRef<N> = N(8)
+        k.peer = n
+    }
+    val made = Y(1, take(&rw k) ?: rhs(&rw ran))
+    val mr: Ref<Y> = made
+    if (ran.id != 0) { return 102 }
+    y.at = take(&rw k) ?: rhs(&rw ran)
+    if (ran.id != 1) { return 103 }
+    fill(&rw k)
+    older(&rw k, &rw old, &rw ran)
+    if (ran.id != 1) { return 104 }
+    return idOf(old.at)
+}

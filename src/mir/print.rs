@@ -171,7 +171,7 @@ fn refop(r: &RefOp) -> String {
         RefOp::Clone { dst, src } => format!("{} = ref_clone {}", place(dst), op(src)),
         RefOp::MoveOut { dst, src } => format!("{} = ref_move_out {}", place(dst), place(src)),
         RefOp::Store { slot, owner, value, fresh, adaptive } => format!("ref_store{}{} {} owner={} {}", if *fresh { "_fresh" } else { "" }, if *adaptive { "_adaptive" } else { "" }, place(slot), arena(owner), op(value)),
-        RefOp::Rehome { dst, owner, value, adaptive } => format!("{} = ref_rehome{} owner={} {}", place(dst), if *adaptive { "_adaptive" } else { "" }, arena(owner), op(value)),
+        RefOp::Rehome { dst, owner, value, adaptive, keep } => format!("{} = ref_rehome{}{} owner={} {}", place(dst), if *adaptive { "_adaptive" } else { "" }, if *keep { "_keep" } else { "" }, arena(owner), op(value)),
         RefOp::Drop(v) => format!("ref_drop {}", op(v)),
         RefOp::Eq { dst, lhs, rhs } => format!("{} = ref_eq {}, {}", place(dst), op(lhs), op(rhs)),
         RefOp::Count { dst, value, weak } => format!("{} = ref_count{} {}", place(dst), if *weak { "_weak" } else { "" }, op(value)),

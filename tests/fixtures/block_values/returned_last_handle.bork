@@ -1,0 +1,96 @@
+// exit: 7
+// The last strong handle leaves an `if val`, a loop or both as the value of a `return`: it is made for the result once.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun take(k: &rw K): ArenaRef<N> {
+    val r: ArenaRef<N> = k.peer
+    k.peer = None
+    return r
+}
+fun arm(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    return if val z = a { take(&rw k) } else { None }
+}
+fun other(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    return if val z = e { None } else { take(&rw k) }
+}
+fun two(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    return if val (z = a, y = b) { take(&rw k) } else { None }
+}
+fun if_in(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    return if val z = a { if (c == 1) { take(&rw k) } else { None } } else { None }
+}
+fun in_if(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    return if (c == 1) { if val z = a { take(&rw k) } else { None } } else { None }
+}
+fun field(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    return if val z = a { k.peer } else { None }
+}
+fun older_val(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    val t: ArenaRef<N> = take(&rw k)
+    return if val z = a { move t } else { None }
+}
+fun older_copy(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    val t: ArenaRef<N> = take(&rw k)
+    return if val z = a { t } else { None }
+}
+fun in_while(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    while (true) { return take(&rw k) }
+    return None
+}
+fun in_for(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    for (i in 0..3) {
+        if (i == 1) { return if val z = a { take(&rw k) } else { None } }
+    }
+    return None
+}
+fun elvis(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>, c: i32): ArenaRef<N> {
+    val nn: ArenaRef<N> = None
+    while (true) { return (if val z = a { take(&rw k) } else { nn }) ?: None }
+    return None
+}
+fun main(): i32 {
+    val a: Ref<N> = N(1)
+    val b: Ref<N> = N(2)
+    val e: Ref<N> = None
+    var k = K(None)
+    fill(&rw k)
+    if (idOf(arm(&rw k, a, b, e, 1)) != 7) { return 101 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(other(&rw k, a, b, e, 1)) != 7) { return 102 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(two(&rw k, a, b, e, 1)) != 7) { return 103 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(if_in(&rw k, a, b, e, 1)) != 7) { return 104 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(in_if(&rw k, a, b, e, 1)) != 7) { return 105 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(field(&rw k, a, b, e, 1)) != 7) { return 106 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(older_val(&rw k, a, b, e, 1)) != 7) { return 107 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(older_copy(&rw k, a, b, e, 1)) != 7) { return 108 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(in_while(&rw k, a, b, e, 1)) != 7) { return 109 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(in_for(&rw k, a, b, e, 1)) != 7) { return 110 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(elvis(&rw k, a, b, e, 1)) != 7) { return 111 }
+    k.peer = None
+    return 7
+}

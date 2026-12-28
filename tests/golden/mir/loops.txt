@@ -1409,10 +1409,9 @@ fn find (parent=true, sink=true) {
     ref_drop move _12
     switch copy _15 [ 1 -> bb10, else -> bb11]
   bb8:
-    region_enter r5
     storage_live _21
     _22 = borrow _1
-    _23 = call Vec.get<ArenaRef<Node>>(copy _22, 0) +current +current -> bb14
+    _23 = call Vec.get<ArenaRef<Node>>(copy _22, 0) +current +result_sink -> bb14
   bb9:
     storage_dead _11
     region_exit r2
@@ -1458,8 +1457,6 @@ fn find (parent=true, sink=true) {
     storage_dead _6
     storage_dead _4
     storage_dead _2
-    region_exit r5
-    collection_safepoint
     region_exit r1
     collection_safepoint
     region_exit r0

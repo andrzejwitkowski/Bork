@@ -250,6 +250,27 @@ mod tests {
         }
     }
 
+    /// A `Rehome` with `keep`: the handle that is `Strong` goes round the rehome and the drop of what it was given, every other one through both. A plain
+    /// one, here for the result of a function, asks nothing.
+    #[test]
+    fn a_kept_handle_goes_round_the_rehome() {
+        let program = |kind: &str, leaves: &str| format!("class N {{ id: i32 }}\nclass K {{ peer: {kind}<N> }}\nfun same(k: K): K {{ return k }}\nfun g(h: K, c: i32): {kind}<N> {{\n {leaves}\n}}\nfun main() {{\n val r = g(K(None), 1)\n}}\n");
+        let block = "if (c == 1) {\n  val k = same(move h)\n  k.peer\n } else { None }";
+        let (kept, returned) = (format!("val r: {{}}<N> = {block}\n return r"), format!("return {block}"));
+        let ir = |kind: &str, leaves: &str| planner_ir(&program(kind, &leaves.replace("{}", kind)));
+        let kept_ir = ir("ArenaRef", &kept);
+        let (_, after) = kept_ir.split_once("%ref.is_strong = icmp eq i8 %ref.kind, 3").unwrap_or_else(|| panic!("no question:\n{kept_ir}"));
+        assert!(after.trim_start().lines().next().unwrap().contains("br i1 %ref.is_strong, label %ref.keep.done, label %ref.keep.make"), "{after}");
+        let make = after.split_once("ref.keep.make:").unwrap().1.split_once("ref.keep.done:").unwrap();
+        for symbol in ["bork_ref_rehome_out", "bork_ref_drop_value_ptr"] {
+            assert_eq!(make.0.matches(&format!("call void @{symbol}(")).count(), 1, "{symbol}: {}", make.0);
+        }
+        assert!(make.1.lines().nth(1).unwrap().contains("%ref.kept = phi"), "{}", make.1);
+        for (kind, leaves) in [("Ref", &kept), ("ArenaRef", &returned), ("Ref", &returned)] {
+            assert!(!ir(kind, leaves).contains("ref.is_strong"), "{kind}: {leaves}");
+        }
+    }
+
     const CONVERT: &str = "class Node { id: i32 }\nfun widen(a: ArenaRef<Node>): Ref<Node> { val r: Ref<Node> = a\n return r }\nfun narrow(r: Ref<Node>): ArenaRef<Node> { val a: ArenaRef<Node> = r\n return a }\nfun main() { val n = Node(1)\n val a: ArenaRef<Node> = n\n val r = widen(a)\n val b = narrow(r) }\n";
 
     /// A conversion rehomes with the destination's flavour (#443): `ArenaRef -> Ref` calls the adaptive entrypoint, and the

@@ -959,7 +959,7 @@ mod tests {
         let via = |op: StmtKind| old_ref(&e, again.iter().cloned().chain([op]).collect());
         has(&state(&e, &via(StmtKind::Ref(RefOp::Clone { dst: p(1), src: Operand::Copy(p(1)) }))), "earlier instance");
         has(&state(&e, &via(StmtKind::Ref(RefOp::MoveOut { dst: p(1), src: p(1) }))), "earlier instance");
-        has(&state(&e, &via(StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Current, value: Operand::Copy(p(1)), adaptive: true }))), "earlier instance");
+        has(&state(&e, &via(StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Current, value: Operand::Copy(p(1)), adaptive: true, keep: false }))), "earlier instance");
         // Pointing the `Ref` at the new instance is a different matter: that one is rooted.
         let fresh = vec![create(2), root(ArenaTarget::Current, 2), create_ref(2)];
         assert_eq!(state(&e, &old_ref(&e, fresh)), Vec::<String>::new());

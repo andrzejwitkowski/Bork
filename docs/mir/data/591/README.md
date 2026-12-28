@@ -3,14 +3,18 @@
 Plan: [revision 1](https://github.com/andrzejwitkowski/Bork/issues/591#issuecomment-8142961377),
 [revision 2](https://github.com/andrzejwitkowski/Bork/issues/591#issuecomment-8143450161) and its
 [resolution](https://github.com/andrzejwitkowski/Bork/issues/591#issuecomment-8143831140). Base `main` @ `4f1397e`.
-PR A is the use after free: a handle read from a field of an object of the block, handed out by an `if` or a `when`. PR B is
-the lost objects (`return`, `if val`, loops).
+PR A (#597) is the use after free: a handle read from a field of an object of the block, handed out by an `if` or a `when`. PR B is
+the lost objects (`return`, `if val`, loops, `?:`), also those that PR A lost: the last section. Its plan:
+[revision 1](https://github.com/andrzejwitkowski/Bork/issues/591#issuecomment-8148127706),
+[revision 2](https://github.com/andrzejwitkowski/Bork/issues/591#issuecomment-8150322471). The sections in between are PR A as it was merged.
 
 | file | |
 |---|---|
 | `base.tsv` | what the compiler before this PR did with every program of `tests/fixtures/block_values`: `-g`, `BORK_ADAPTIVE_GC=off`, lease audit. The binary was built from `cafc8d5`; up to `4f1397e` only the PGO manifest changed in `src` and `crates` |
 | `programs.py`, `programs.tsv` | the compiler of `main` @ `bdea044` against this PR on 1536 generated programs; what each class means is at the head of the script |
 | `observed.tsv` | the same script and compilers on 1368 programs that take a handle out of an observed object and out of the `if val`: a search for wrong refusals |
+| `blocks.py`, `blocks.tsv` | PR B: 3624 programs with the value of a block and the same code without the block; `blocks.tsv` has how each ends with `main` and with this PR. Judged against ends that follow from the language, not from a compiler; `blocks.py --check blocks.tsv` judges the file again |
+| `test_blocks.py` | what `blocks.py` takes for right, on made-up results |
 | `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red (the runner is that of `../565`) |
 
 The programs are in `tests/fixtures/block_values`, each run for `ArenaRef` and for `Ref`, in release and with `-g` under every
@@ -87,7 +91,8 @@ No change to Conf, T1, SP or I5', to the planner, the runtime, the ABI or the la
 - The transfer names the region the outermost block stands in, not the place the value goes to in the end. Otherwise the left side of a
   `?:` would be made for the destination before the choice. It also makes the two-way decision about `if val` in revision 2 needless.
 - The builder adds a transfer where it cannot tell where the object lives, so some programs that ran before have one `Rehome` more:
-  `object_moved_in`, `field_of_a_temporary`, `literal_for_a_variable`. It is a move: the lease count stays the same (`counts_if`).
+  `object_moved_in`, `field_of_a_temporary`, `literal_for_a_variable`. It is a move, and the lease count stays the same if the region is older than the target (`counts_if`). If it is younger, an
+  `ArenaRef` became `Weak` there and the last lease was gone: PR B.
 - Found after the first version of this PR, by comparing both compilers on 1536 generated programs (32 block values, `if` and `when`,
   8 places the value goes to, `Ref`, `ArenaRef` and mixed): an object in a field of a literal was still read after its end (`object_in_a_field`), and
   a literal assigned to a variable was refused (`literal_for_a_variable`). Both came from taking every literal for one built outside the block.
@@ -99,3 +104,28 @@ A handle passed to a call through a `&rw` parameter and stored there (`b.n = sam
 an `if` or a `when` stays refused until #534. An object of the block put into a field of an object from before it (`z.n = same(Node(7, None))`)
 is not noticed by the front end: #578, with or without a reference. These are the 28 programs above (`outer_set-*`); `mir/escape.rs` does not follow a value through the result of a call, their MIR is the same
 as on `main`, and with a literal in place of the call all 48 are right (`outer_set_lit-*`).
+
+## PR B: the last handle leaves a block
+
+`base` is `main` @ `6b1f5b9`.
+
+- **The route.** The value of an `if val` takes the one of PR A. The value of a `return` is made for the result of the function, whatever blocks, loops and
+  conversions it goes through. A call is handed on for the arena it was given; if that is the arena of an object that a variable names, the object is copied to a
+  temporary after the arguments and before the call. A name from before the block goes on as it is.
+- **`keep`** (RFC 0008 §5.5). PR A gave every value that is read from an object of the block a new handle, for the region around the block. If that is younger
+  than the target, a `Strong` `ArenaRef` became `Weak`. Now it goes on unchanged, with its lease. The verifier does not take the builder's word for it:
+  `kept_handle` in `mir/verify.rs`, `is_region_around` and `conf` in `mir/lease.rs`. Only codegen looks at the kind, when the program runs.
+- **`?:`**. The left side is made for the region it stands in if the target is certainly younger.
+
+What PR A lost: 0 without a message where the same code without the block gives 7. An object that is older than the block came back from a call or a closure, or out
+of a holder that the block made, or was one of two. Six kinds of it were refused before PR A. All of them are in `kept` of `blocks.py`, and the fixtures `kept_*`.
+
+A proof of where the object is would have repaired a part of them (the contract of a function in revision 2, 19 of 55): which of two objects it is, is not known when the
+program is compiled.
+
+**The 25 programs of #534.** 20 give 7 now (`kept_val_of_the_arm`). In the other five the value goes to a `var`, whose handle is `Weak`, as without the block: 0 is right.
+
+**What stays** (`LIMITS` in `blocks.py`): the target of `?:` comes from a call, a closure or a field, or is observed. The right side runs although the left one is there, as on `main` and
+before PR A. `docs/memory-model.md` says how to write it. Listed for the review after the
+refactoring in #568. A call or a `val` as the value of a plain `if` or `when` stays
+refused (#534). `m?.f` makes a handle of its own, as before; `if val x = m { x.f }` keeps the one that is there.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#591, PR A: each mutation breaks one rule and has to turn the named test red.
+"""#591: each mutation breaks one rule and has to turn the named test red.
 
 Run in a clean worktree, as one guarded job: `scripts/guarded.sh python3 docs/mir/data/591/mutate.py [number..]`. The runner, and what it
 takes for `caught`, is that of #565."""
@@ -22,6 +22,10 @@ def unit(name):
     return ["cargo", "test", "--no-default-features", "--lib", name], {}, name
 
 
+def codegen(name):
+    return ["cargo", "test", "--features", "codegen", "--lib", name], {}, name
+
+
 def runs(names):
     return ["cargo", "test", "--features", "codegen", "--test", "block_values", "every_fixture"], {"BLOCK_VALUES": names}, "every_fixture_runs_clean_in_all_modes"
 
@@ -39,7 +43,13 @@ ELEMENT = "an_element_depends_on_the_observation_its_buffer_was_reached_under"
 ARRAY = "an_element_of_an_array_of_the_object_needs_the_object"
 CLOSURE = "an_object_from_a_closure_depends_on_what_the_closure_does"
 LIVE = "st.live.insert(d, Lease { target, carrier: Self::ends_of(st, d), clone_targets: Tg::new() });"
-IF = "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of) {"
+IF = "HirExprKind::If { then_block, else_block, .. } => std::iter::once(then_block).chain(else_block).collect(),"
+VERIFY, REFS, STMT, LOWER, REFOPS = "src/mir/verify.rs", "src/mir/build/refs.rs", "src/mir/build/stmt.rs", "src/codegen/llvm/lower.rs", "src/codegen/llvm/ref_ops.rs"
+KEEP = "a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else"
+ONLY = "a_handle_is_kept_on_the_way_to_a_region_only"
+FROZEN = "the_object_a_result_is_made_for_is_frozen_before_the_call"
+ALIKE = "(Some(a), Some(b)) if a == b && !adaptive && !self.tcx.is_adap_ref(a) => None,"
+AROUND = "ArenaTarget::Region(r) if self.eff(*r) == Own::Lex(*r) && self.eff(region) != Own::Lex(*r) && self.nested(region, *r))"
 
 runner.MUTATIONS = [
     # --- the verifier ---
@@ -110,31 +120,62 @@ runner.MUTATIONS = [
     ("a returned handle may depend on an observation", LEASE,
      "            self.needs_kept(st, Use::Read(&Place::local(self.body.ret)), true, rep, None);\n", "", mir(RETURN)),
     # --- the builder ---
-    ("nothing out of an `if`", LEAVE, IF, "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of).filter(|_| false) {", runs("if_field")),
-    ("nothing out of a `when`", LEAVE,
-     "for v in arms.iter().filter_map(|a| value_of(&a.body)) {", "for v in arms.iter().filter_map(|a| value_of(&a.body)).filter(|_| false) {", runs("when_field")),
+    ("nothing out of an `if`", LEAVE, IF, "HirExprKind::If { .. } => Vec::new(),", runs("if_field")),
+    ("nothing out of a `when`", LEAVE, "HirExprKind::Match { arms, .. } => arms.iter().map(|a| &a.body).collect(),", "HirExprKind::Match { .. } => Vec::new(),", runs("when_field")),
     ("nothing out of `?:`", LEAVE,
-     "                self.note_leaf(lhs, at);\n                self.note_leaf(rhs, at);\n", "                let _ = (lhs, rhs);\n", runs("elvis_left,elvis_right")),
+     "            self.note_leaf(lhs, &Leaf { into: self.before_choice(&at.into), ..at.clone() });\n            return self.note_leaf(rhs, at);\n", "            return;\n", runs("elvis_left,elvis_right")),
     ("an inner block has the last word", LEAVE,
      "if self.tcx.is_managed_ref(e.ty) && !self.leaves.contains_key(&e.id) {", "if self.tcx.is_managed_ref(e.ty) {", mir(ONCE)),
-    ("the handle is made for the place the value goes to", LEAVE,
-     "self.materialize(op, e.ty, &ArenaTarget::Region(at.region), span_of(e))", "self.materialize(op, e.ty, &self.sink.clone(), span_of(e))", mir(ONCE)),
-    ("every object ends with the block", LEAVE,
-     " || self.outlives_block(receiver, at) {", " {", mir(ONCE)),
-    ("no object ends with the block", LEAVE,
-     " || self.outlives_block(receiver, at) {", " || self.origin(receiver, &self.sink).is_some() {", mir(ONCE)),
+    ("the handle is made for the place the value goes to", LEAVE, "{ at.into } else { ArenaTarget::Region(at.region) }", "{ at.into } else { self.sink.clone() }", mir(ONCE)),
+    ("every object ends with the block", LEAVE, "if self.outlives_block(receiver, &at) {", "if false && self.outlives_block(receiver, &at) {", mir(ONCE)),
+    ("no object ends with the block", LEAVE, "if self.outlives_block(receiver, &at) {", "if true || self.outlives_block(receiver, &at) {", mir(ONCE)),
     ("a name of the block counts as one from before it", LEAVE,
      "self.scopes[..at.scopes].iter()", "self.scopes.iter()", mir(ONCE)),
     ("a payload has no origin", OWN,
-     "                self.note_payload(b.local, scrutinee);\n", "", mir(ONCE)),
+     "                self.note_payload(b.local, scrutinee, matched_in);\n", "", mir(ONCE)),
     ("what a literal holds is where the literal is", LEAVE,
      "return !held && self.is_around(&sink, at)", "return self.is_around(&sink, at)", mir(ONCE)),
     ("a payload is where its enum is", LEAVE,
-     "(local, Origin { held: true, ..o })", "(local, o)", mir(ONCE)),
+     "(local, Origin { held: true, matched_in, ..o })", "(local, o)", mir(ONCE)),
     ("wherever the value goes is around the block", LEAVE,
      "            _ => false,\n        }\n    }\n\n    /// Notes", "            _ => true,\n        }\n    }\n\n    /// Notes", mir(ONCE)),
     ("the handle is made before the side is picked", OWN,
      "            let is_none = self.temp(self.bool_ty);\n", "            let l = self.settle(lhs, l)?;\n            let is_none = self.temp(self.bool_ty);\n", mir("a_side_of_elvis_is_picked_before_its_handle_is_made")),
+    # --- PR B: the route of a value ---
+    ("nothing out of an `if val`", LEAVE, "HirExprKind::PresenceMatch { some_block, none_block, .. } => std::iter::once(some_block).chain(none_block).collect(),",
+     "HirExprKind::PresenceMatch { .. } => Vec::new(),", runs("returned_last_handle,kept_val_of_the_arm")),
+    ("a returned block is made for its region", LEAVE, "if self.returned.contains(&e.id) { ArenaTarget::ResultSink } else { self.outer_sink() }", "self.outer_sink()", mir("a_returned_block_is_made_for_the_result_in_the_arm")),
+    ("only the outermost expression is returned", LEAVE, "            self.note_returned(v);\n", "            let _ = v;\n", runs("returned_last_handle")),
+    ("a returned call is made for the loop", "src/mir/build/expr.rs", "        if self.returned.contains(&id) {\n            return ArenaTarget::ResultSink;\n        }\n", "", runs("returned_last_handle")),
+    ("a returned conversion is made for the loop", "src/mir/build/expr.rs", "if self.returned.contains(&e.id) { ArenaTarget::ResultSink } else { self.sink.clone() }", "self.sink.clone()", runs("returned_in_a_loop_as_the_other_kind")),
+    ("a conversion is where the returned value begins", LEAVE, "            return self.note_returned(inner);\n", "            let _ = inner;\n", runs("returned_in_a_loop_and_converted")),
+    ("a call is handed on for where the value goes", LEAVE, "                Some(given) => given.clone(),", "                Some(_) => at.into,", mir(FROZEN)),
+    ("a name from before the block is made anew", LEAVE, "if self.is_before(l, &at) || !self.in_if_val(", "if !self.in_if_val(", mir("a_name_from_before_an_if_val_is_handed_on_as_it_is")),
+    ("the left side of `?:` is always for the target", LEAVE, "Some(here) if self.younger(sink, here) =>", "Some(here) if false && self.younger(sink, here) =>", runs("left_of_elvis_for_a_younger_target")),
+    ("the left side of `?:` is never for the target", LEAVE, "Some(here) if self.younger(sink, here) =>", "Some(here) if true || self.younger(sink, here) =>", runs("left_of_elvis_for_a_younger_target")),
+    ("an arena of any region is younger", LEAVE, "self.made_with.get(&Local(*n)) == Some(&here)", "{ let _ = here; self.made_with.contains_key(&Local(*n)) }", mir("a_target_is_younger_only_than_the_region_it_was_made_in")),
+    ("an object nobody placed is younger", LEAVE, "self.built_in.get(l).is_some_and(|a| self.younger(a, here))", "self.built_in.get(l).is_none_or(|a| self.younger(a, here))", runs("left_of_elvis_for_a_younger_target")),
+    ("a payload is where its enum is, wherever the `when` stands", LEAVE, "if o.matched_in.is_some_and(|r| r != at.region) {", "if o.matched_in.is_some_and(|r| r != at.region) && false {", runs("payload_of_an_older_enum_in_the_block")),
+    ("the object is not frozen", LEAVE, "ArenaTarget::ObjectArena(l) if hands_on && ", "ArenaTarget::ObjectArena(l) if false && hands_on && ", mir(FROZEN)),
+    # --- PR B: a kept handle ---
+    ("no handle is kept", LEAVE, "let keep = !adaptive && matches!(owner, ArenaTarget::Region(_));", "let keep = false;", runs("kept_from_calls,kept_from_holders")),
+    ("one for the result is kept", LEAVE, "matches!(owner, ArenaTarget::Region(_));", "matches!(owner, ArenaTarget::Region(_) | ArenaTarget::ResultSink);", mir(ONLY)),
+    ("one for an object is kept", LEAVE, "matches!(owner, ArenaTarget::Region(_));", "matches!(owner, ArenaTarget::Region(_) | ArenaTarget::ObjectArena(_));", mir(ONLY)),
+    ("a `Ref` is kept", LEAVE, "let keep = !adaptive && matches!", "let keep = matches!", mir(ONLY)),
+    ("anything may be named", VERIFY, "        if !matches!(owner, ArenaTarget::Region(_)) {", "        if false && !matches!(owner, ArenaTarget::Region(_)) {", mir(KEEP)),
+    ("a kept handle may change its type", VERIFY, ALIKE, ALIKE.replace("a == b && ", ""), mir(KEEP)),
+    ("a kept handle may be a `Ref`", VERIFY, ALIKE, "(Some(a), Some(b)) if a == b => None,", mir(KEEP)),
+    ("a kept handle may be a copy", VERIFY, "            Operand::Move(p) if self.is_ref_local(p, &[LocalKind::Temp]) => p,\n            _ => return Some(\"a Rehome that", "            Operand::Move(p) | Operand::Copy(p) if self.is_ref_local(p, &[LocalKind::Temp]) => p,\n            _ => return Some(\"a Rehome that", mir(KEEP)),
+    ("a region without an arena is an owner", LEASE, AROUND, "ArenaTarget::Region(r) if self.eff(region) != Own::Lex(*r) && self.nested(region, *r))", unit("a_kept_handle_names_a_region_with_an_arena")),
+    ("the region of the statement is around it", LEASE, AROUND, "ArenaTarget::Region(r) if self.eff(*r) == Own::Lex(*r) && self.nested(region, *r))", unit("a_kept_handle_names_a_region_with_an_arena")),
+    ("a region beside it is around it", LEASE, AROUND, "ArenaTarget::Region(r) if self.eff(*r) == Own::Lex(*r) && self.eff(region) != Own::Lex(*r))", unit("a_kept_handle_names_a_region_with_an_arena")),
+    ("a kept handle may be `Weak` for Conf", LEASE, "\"Rehome\", !*adaptive && !*keep, rep", "\"Rehome\", !*adaptive, rep", unit("a_kept_handle_is_judged_as_counted")),
+    ("`Weak` is kept, not `Strong`", REFOPS, "const REF_KIND_STRONG: u64 = 3;", "const REF_KIND_STRONG: u64 = 4;", codegen("the_number_of_a_strong_handle_is_that_of_the_runtime")),
+    ("every kind is kept", REFOPS, "build_conditional_branch(strong, done, make)", "build_conditional_branch(self.context.bool_type().const_all_ones(), done, make)", runs("if_field,when_field")),
+    ("the lease that was kept is released", REFOPS, "        self.builder.build_conditional_branch(strong, done, make)?;", "        self.ref_drop(f, reference)?;\n        self.builder.build_conditional_branch(strong, done, make)?;", runs("kept_from_calls")),
+    ("a kept handle holds one lease more", REFOPS, "        let kept = self.builder.get_insert_block().expect(\"positioned in a block\");\n",
+     "        let reference = { let more = self.ref_clone(f, reference)?; let _ = more; reference };\n        let kept = self.builder.get_insert_block().expect(\"positioned in a block\");\n", runs("kept_counts")),
+    ("codegen forgets the flag", LOWER, "let r = if *keep {", "let r = if false && *keep {", runs("kept_from_calls")),
 ]
 
 if __name__ == "__main__":

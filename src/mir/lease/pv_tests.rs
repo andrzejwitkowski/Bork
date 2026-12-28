@@ -262,7 +262,7 @@ fn a_copy_of_a_many_reference_is_many() {
             StmtKind::Ref(RefOp::Clone { dst: to.clone(), src: Operand::Copy(from.clone()) }),
             StmtKind::Ref(RefOp::MoveOut { dst: to.clone(), src: from.clone() }),
             StmtKind::Ref(RefOp::Store { slot: to.clone(), owner: owner.clone(), value: Operand::Copy(from.clone()), fresh: false, adaptive: true }),
-            StmtKind::Ref(RefOp::Rehome { dst: to.clone(), owner, value: Operand::Copy(from.clone()), adaptive: true }),
+            StmtKind::Ref(RefOp::Rehome { dst: to.clone(), owner, value: Operand::Copy(from.clone()), adaptive: true, keep: false }),
             StmtKind::Assign(to.clone(), Rvalue::Use(Operand::Copy(from.clone()))),
             StmtKind::Move { dst: to, src: from },
         ]

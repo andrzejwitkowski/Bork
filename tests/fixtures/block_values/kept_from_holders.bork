@@ -1,0 +1,159 @@
+// exit: 7
+// The value is read from an object that is older than the block, and nothing in the block says so. The field was the last strong handle
+// but one: that of `r`. The object is in a holder that the block made, or it is one of two.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+class Box { k: K }
+enum E {
+    P
+    Q(k: K)
+}
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun same(k: K): K { return k }
+fun sameBox(b: Box): Box { return b }
+fun sameE(e: E): E { return e }
+fun opt(k: K): K? { return Some(k) }
+fun g1(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val b = Box(move h)
+        b.k.peer
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun g2(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val b = Box(same(move h))
+        val o = b.k
+        o.peer
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun g3(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val bx = Box(move h)
+    val r: ArenaRef<N> = if (c == 1) {
+        val b = sameBox(move bx)
+        b.k.peer
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun g4(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val o = if (c == 1) { move h } else { K(None) }
+        o.peer
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun g5(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val o = when (c) {
+            1 => { move h }
+            _ => { K(None) }
+        }
+        o.peer
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun g6(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val e = E.Q(move h)
+        when (e) {
+            E.Q(o) => { o.peer }
+            E.P => { None }
+        }
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun g7(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val e0 = E.Q(move h)
+    val r: ArenaRef<N> = if (c == 1) {
+        val e = sameE(move e0)
+        when (e) {
+            E.Q(o) => { o.peer }
+            E.P => { None }
+        }
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun g8(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val q = opt(move h)
+        when (q) {
+            Some(o) => { o.peer }
+            None => { None }
+        }
+    } else { None }
+    clear(hr)
+    return idOf(r)
+}
+fun main(): i32 {
+    var got = 0
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g1(move h, hr, 1)
+    }
+    if (got != 7) { return 101 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g2(move h, hr, 1)
+    }
+    if (got != 7) { return 102 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g3(move h, hr, 1)
+    }
+    if (got != 7) { return 103 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g4(move h, hr, 1)
+    }
+    if (got != 7) { return 104 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g5(move h, hr, 1)
+    }
+    if (got != 7) { return 105 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g6(move h, hr, 1)
+    }
+    if (got != 7) { return 106 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g7(move h, hr, 1)
+    }
+    if (got != 7) { return 107 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g8(move h, hr, 1)
+    }
+    if (got != 7) { return 108 }
+    return 7
+}

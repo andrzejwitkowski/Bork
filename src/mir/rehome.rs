@@ -56,7 +56,7 @@ pub fn redundant(body: &Body, tcx: &TyCtx) -> HashSet<(usize, usize)> {
 
 /// What the three statements show by themselves: `(r, t1, t2)`.
 fn repeats_the_store(body: &Body, tcx: &TyCtx, take: &Statement, rehome: &Statement, store: &Statement) -> Option<(Local, Local, Local)> {
-    let StmtKind::Ref(RefOp::Rehome { dst: t2, owner, value: Operand::Move(t1), adaptive: true }) = &rehome.kind else { return None };
+    let StmtKind::Ref(RefOp::Rehome { dst: t2, owner, value: Operand::Move(t1), adaptive: true, .. }) = &rehome.kind else { return None };
     let StmtKind::Ref(RefOp::Store { slot, owner: slot_owner, value: Operand::Move(stored), adaptive: true, .. }) = &store.kind else { return None };
     let source = match &take.kind {
         StmtKind::Ref(RefOp::Clone { dst, src: Operand::Copy(src) } | RefOp::MoveOut { dst, src }) if dst == t1 => src,
@@ -421,7 +421,7 @@ mod tests {
             let StmtKind::Ref(RefOp::Rehome { owner, adaptive, .. }) = three[1].kind.clone() else { panic!() };
             let StmtKind::Ref(RefOp::Store { slot, fresh, .. }) = three[2].kind.clone() else { panic!() };
             let stored = if shape == "stores" { x } else {
-                push(StmtKind::Ref(RefOp::Rehome { dst: y.clone(), owner: owner.clone(), value: Operand::Move(x), adaptive }));
+                push(StmtKind::Ref(RefOp::Rehome { dst: y.clone(), owner: owner.clone(), value: Operand::Move(x), adaptive, keep: false }));
                 y
             };
             push(StmtKind::Ref(RefOp::Store { slot, owner, value: Operand::Move(stored), fresh, adaptive }));

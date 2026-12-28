@@ -212,7 +212,10 @@ pub enum RefOp {
     MoveOut { dst: Place, src: Place },
     /// `fresh`: the slot is uninitialized arena memory, so it is zeroed before the store.
     Store { slot: Place, owner: ArenaTarget, value: Operand, fresh: bool, adaptive: bool },
-    Rehome { dst: Place, owner: ArenaTarget, value: Operand, adaptive: bool },
+    /// `keep`: the value of a block goes on to a region of this body around it, as an `ArenaRef` that stays one (RFC 0008 §5.5). A `Strong` handle passes as it
+    /// is, and `owner` takes over the lease it has. Every other one (`None`, `Arena`, `Borrow`, `Weak`) is made for `owner`, as without the flag; `Back` is no
+    /// kind of an `ArenaRef`. It says how the value is transferred, not where its object is.
+    Rehome { dst: Place, owner: ArenaTarget, value: Operand, adaptive: bool, keep: bool },
     Drop(Operand),
     Eq { dst: Place, lhs: Operand, rhs: Operand },
     /// Consumes `value` (3.2.2 item 2).

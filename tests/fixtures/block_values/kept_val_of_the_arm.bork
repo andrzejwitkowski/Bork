@@ -1,0 +1,128 @@
+// exit: 7
+// #534: a `val` of the arm holds the last strong handle, and the value is not returned at once.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun take(k: &rw K): ArenaRef<N> {
+    val r: ArenaRef<N> = k.peer
+    k.peer = None
+    return r
+}
+fun field_arm_val(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): i32 {
+    val r: ArenaRef<N> = if val z = a {
+        val t: ArenaRef<N> = k.peer
+        k.peer = None
+        t
+    } else { None }
+    return idOf(r)
+}
+fun field_arm_ret(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): ArenaRef<N> {
+    val r: ArenaRef<N> = if val z = a {
+        val t: ArenaRef<N> = k.peer
+        k.peer = None
+        t
+    } else { None }
+    return r
+}
+fun field_other_val(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): i32 {
+    val r: ArenaRef<N> = if val z = e { None } else {
+        val t: ArenaRef<N> = k.peer
+        k.peer = None
+        t
+    }
+    return idOf(r)
+}
+fun field_other_ret(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): ArenaRef<N> {
+    val r: ArenaRef<N> = if val z = e { None } else {
+        val t: ArenaRef<N> = k.peer
+        k.peer = None
+        t
+    }
+    return r
+}
+fun field_two_val(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): i32 {
+    val r: ArenaRef<N> = if val (z = a, y = b) {
+        val t: ArenaRef<N> = k.peer
+        k.peer = None
+        t
+    } else { None }
+    return idOf(r)
+}
+fun field_two_ret(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): ArenaRef<N> {
+    val r: ArenaRef<N> = if val (z = a, y = b) {
+        val t: ArenaRef<N> = k.peer
+        k.peer = None
+        t
+    } else { None }
+    return r
+}
+fun field_arg(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): i32 {
+    return idOf(if val z = a {
+        val t: ArenaRef<N> = k.peer
+        k.peer = None
+        t
+    } else { None })
+}
+fun call_arm_ret(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): ArenaRef<N> {
+    val r: ArenaRef<N> = if val z = a {
+        val t: ArenaRef<N> = take(&rw k)
+        t
+    } else { None }
+    return r
+}
+fun call_other_ret(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): ArenaRef<N> {
+    val r: ArenaRef<N> = if val z = e { None } else {
+        val t: ArenaRef<N> = take(&rw k)
+        t
+    }
+    return r
+}
+fun call_two_ret(k: &rw K, a: Ref<N>, b: Ref<N>, e: Ref<N>): ArenaRef<N> {
+    val r: ArenaRef<N> = if val (z = a, y = b) {
+        val t: ArenaRef<N> = take(&rw k)
+        t
+    } else { None }
+    return r
+}
+fun main(): i32 {
+    val a: Ref<N> = N(1)
+    val b: Ref<N> = N(2)
+    val e: Ref<N> = None
+    var k = K(None)
+    fill(&rw k)
+    if (field_arm_val(&rw k, a, b, e) != 7) { return 101 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(field_arm_ret(&rw k, a, b, e)) != 7) { return 102 }
+    k.peer = None
+    fill(&rw k)
+    if (field_other_val(&rw k, a, b, e) != 7) { return 103 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(field_other_ret(&rw k, a, b, e)) != 7) { return 104 }
+    k.peer = None
+    fill(&rw k)
+    if (field_two_val(&rw k, a, b, e) != 7) { return 105 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(field_two_ret(&rw k, a, b, e)) != 7) { return 106 }
+    k.peer = None
+    fill(&rw k)
+    if (field_arg(&rw k, a, b, e) != 7) { return 107 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(call_arm_ret(&rw k, a, b, e)) != 7) { return 108 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(call_other_ret(&rw k, a, b, e)) != 7) { return 109 }
+    k.peer = None
+    fill(&rw k)
+    if (idOf(call_two_ret(&rw k, a, b, e)) != 7) { return 110 }
+    k.peer = None
+    return 7
+}

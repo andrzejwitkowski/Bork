@@ -48,4 +48,35 @@
 47	caught	a payload is where its enum is	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
 48	caught	wherever the value goes is around the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
 49	caught	the handle is made before the side is picked	block_values a_side_of_elvis_is_picked_before_its_handle_is_made
-50 mutations: {'caught': 50}
+50	caught	nothing out of an `if val`	--test block_values every_fixture
+51	caught	a returned block is made for its region	block_values a_returned_block_is_made_for_the_result_in_the_arm
+52	caught	only the outermost expression is returned	--test block_values every_fixture
+53	caught	a returned call is made for the loop	--test block_values every_fixture
+54	caught	a returned conversion is made for the loop	--test block_values every_fixture
+55	caught	a conversion is where the returned value begins	--test block_values every_fixture
+56	caught	a call is handed on for where the value goes	block_values the_object_a_result_is_made_for_is_frozen_before_the_call
+57	caught	a name from before the block is made anew	block_values a_name_from_before_an_if_val_is_handed_on_as_it_is
+58	caught	the left side of `?:` is always for the target	--test block_values every_fixture
+59	caught	the left side of `?:` is never for the target	--test block_values every_fixture
+60	caught	an arena of any region is younger	block_values a_target_is_younger_only_than_the_region_it_was_made_in
+61	caught	an object nobody placed is younger	--test block_values every_fixture
+62	caught	a payload is where its enum is, wherever the `when` stands	--test block_values every_fixture
+63	caught	the object is not frozen	block_values the_object_a_result_is_made_for_is_frozen_before_the_call
+64	caught	no handle is kept	--test block_values every_fixture
+65	caught	one for the result is kept	block_values a_handle_is_kept_on_the_way_to_a_region_only
+66	caught	one for an object is kept	block_values a_handle_is_kept_on_the_way_to_a_region_only
+67	caught	a `Ref` is kept	block_values a_handle_is_kept_on_the_way_to_a_region_only
+68	caught	anything may be named	block_values a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else
+69	caught	a kept handle may change its type	block_values a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else
+70	caught	a kept handle may be a `Ref`	block_values a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else
+71	caught	a kept handle may be a copy	block_values a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else
+72	caught	a region without an arena is an owner	a_kept_handle_names_a_region_with_an_arena
+73	caught	the region of the statement is around it	a_kept_handle_names_a_region_with_an_arena
+74	caught	a region beside it is around it	a_kept_handle_names_a_region_with_an_arena
+75	caught	a kept handle may be `Weak` for Conf	a_kept_handle_is_judged_as_counted
+76	caught	`Weak` is kept, not `Strong`	--lib the_number_of_a_strong_handle_is_that_of_the_runtime
+77	caught	every kind is kept	--test block_values every_fixture
+78	caught	the lease that was kept is released	--test block_values every_fixture
+79	caught	a kept handle holds one lease more	--test block_values every_fixture
+80	caught	codegen forgets the flag	--test block_values every_fixture
+81 mutations: {'caught': 81}

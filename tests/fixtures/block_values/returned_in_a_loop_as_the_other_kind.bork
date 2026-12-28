@@ -1,0 +1,22 @@
+// exit: 7
+// A conversion is a handle of its own, and it is made for the result of the function as well.
+class N { id: i32 }
+class K { peer: Ref<N> }
+fun take(k: &rw K): Ref<N> {
+    val r: Ref<N> = k.peer
+    k.peer = None
+    return r
+}
+fun other(k: &rw K): ArenaRef<N> {
+    while (true) { return take(&rw k) }
+    return None
+}
+fun main(): i32 {
+    var k = K(None)
+    if (true) {
+        val n: Ref<N> = N(7)
+        k.peer = n
+    }
+    val r = other(&rw k)
+    return if val x = r { x.id } else { 0 }
+}

@@ -2606,6 +2606,12 @@ impl Ctx<'_> {
         Own::CallerParent
     }
 
+    /// Whether `a` names a region around `region` that has an arena of its own, and another one than `region` uses. A region without one is no owner: `eff` finds
+    /// that of a region further out, or of the caller.
+    fn is_region_around(&self, a: &ArenaTarget, region: RegionId) -> bool {
+        matches!(a, ArenaTarget::Region(r) if self.eff(*r) == Own::Lex(*r) && self.eff(region) != Own::Lex(*r) && self.nested(region, *r))
+    }
+
     fn nested(&self, r: RegionId, p: RegionId) -> bool {
         let mut at = Some(r);
         while let Some(x) = at {
@@ -6278,10 +6284,14 @@ impl Ctx<'_> {
                     gens.push(Gen { local: dst.local, tg: Some(self.place_targets(st, src)), carrier: Some(self.carriers_of(st, src)), ..Gen::default() });
                 }
             }
-            RefOp::Rehome { dst, owner, value, adaptive } => {
+            RefOp::Rehome { dst, owner, value, adaptive, keep } => {
+                if *keep && !self.is_region_around(owner, region) {
+                    rep(Some(si), format!("T1: a Rehome that keeps the handle names {owner:?}, which is not a region around the statement with an arena of its own"));
+                }
                 let (o, t) = (self.resolve_owner(owner, region, st), self.op_targets(st, value));
                 let cur = self.names_current_instance(st, owner, region);
-                self.conf(st, o, cur, &t, &Self::old_targets(st, value), "Rehome", !*adaptive, rep, Some(si));
+                // A kept handle is not classified for this owner, so like a clone it is judged as counted.
+                self.conf(st, o, cur, &t, &Self::old_targets(st, value), "Rehome", !*adaptive && !*keep, rep, Some(si));
                 if dst.is_bare() {
                     let oid = value.place().filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
                     gens.push(Gen { local: dst.local, tg: Some(t.clone()), carrier: Some(owners(owner)), oid, ..Gen::default() });
