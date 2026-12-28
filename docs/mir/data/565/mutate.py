@@ -19,6 +19,7 @@ import sys
 LIMIT = 420
 
 PLAN, CLOSURES = "src/mir/plan.rs", "src/mir/plan/closures.rs"
+BUILD, LOWER, VERIFY = "src/mir/build/expr.rs", "src/codegen/llvm/lower.rs", "src/mir/verify.rs"
 CARGO = ["cargo", "test", "--features", "codegen"]
 
 
@@ -32,6 +33,10 @@ def runs(*names):
 
 def unit(name):
     return CARGO + ["--lib", name], {}, name
+
+
+def environment(name):
+    return CARGO + ["--test", "closure_captures", name], {}, name
 
 
 MUTATIONS = [
@@ -97,6 +102,48 @@ MUTATIONS = [
     ("a result holding something from OUTSIDE is Fresh", PLAN,
      "        if !outside && !(seeds", "        if !(seeds", unit("not_fresh")),
     ("nothing is open", PLAN, "        st.open.insert((id, l));", "        let _ = l;", runs("owner_from_payload", "mixed_known_unknown", "id_call")),
+    # PR B: where the environment of a written closure lives (builder, lowering, verifier).
+    ("a written environment stays in the closure's own region", BUILD,
+     "                ArenaTarget::Home(h) if self.holds_captured(*h) => ArenaTarget::Home(*h),\n", "", runs("x565_env_i32_churn", "callable")),
+    ("a written environment takes another variable's home", BUILD,
+     "if self.holds_captured(*h) => ArenaTarget::Home(*h),", "if self.holds_captured(*h) => ArenaTarget::Home(Local(1)),", runs("two_homes")),
+    ("a captured callable has no home of its own", LOWER,
+     "|| cx.tcx.is_text(ty) || cx.tcx.is_callable(ty) ||", "|| cx.tcx.is_text(ty) ||", runs("callable", "two_homes")),
+    ("a callable bound some other way has no home", LOWER,
+     "            homes.entry(Local(i as u32)).or_insert(l.region);\n", "", runs("callable", "cb_nested"),
+     "every captured variable is bound by an assignment or is a parameter: the front end refuses to call a callable a `when` arm binds"),
+    ("any local may be named as a home", VERIFY,
+     "                    if !captured.contains(l) {", "                    if false {", environment("the_home_of_a_variable_that_is_not_captured")),
+    ("a literal put into a captured variable is not judged at the store", VERIFY,
+     "let wrong = !moved_over && captured.contains(&dst.local)", "let wrong = false && captured.contains(&dst.local)", environment("a_literal_assigned_straight_to_a_captured_variable")),
+    ("what a captured variable is left with is not judged", VERIFY,
+     "if st.made.get(&x).is_some_and(", "if false && st.made.get(&x).is_some_and(", environment("an_environment_moved_into_a_variable_that_outlives_its_home")),
+    ("a field of an object in the home takes any environment", VERIFY,
+     "return owners.iter().copied().find(|&x| ", "return owners.iter().copied().find(|&x| false && ", environment("a_literal_stored_straight_into_a_field")),
+    ("a closure without captures needs a home too", VERIFY,
+     "Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => (dst, vec![arena], None),", "Rvalue::Closure { captures: _, arena, .. }) => (dst, vec![arena], None),", environment("a_literal_stored_straight_into_a_field")),
+    ("the literal and the body disagree on which captures carry a home", LOWER,
+     "                        if is_homed(cx, ty) {", "                        if is_homed(cx, ty) && !cx.tcx.is_callable(ty) {", runs("callable", "mixed_homes")),
+    ("a literal is not followed through copies", VERIFY,
+     "(dst, self.made.get(&src.local).cloned().unwrap_or_default(), ", "(dst, Vec::new(), ", environment("an_environment_handed_on_through_temporaries")),
+    ("a copied object loses its home", VERIFY,
+     "self.homes.get(&src.local).cloned())", "None)", environment("a_moved_or_copied_object_keeps_its_home")),
+    ("where paths meet, the first one's homes are kept", VERIFY,
+     "                grew |= into.insert(*x);\n", "                if into.is_empty() {\n                    grew |= into.insert(*x);\n                }\n", environment("an_object_with_two_possible_homes")),
+    ("a block already reached is not walked again", VERIFY,
+     "if old.join(&st) {", "if old.join(&st) && false {", environment("a_home_that_comes_round_a_loop")),
+    ("the fast path skips the rule for a body that captures nothing", VERIFY,
+     "        let mut literals = false;\n", "        if captured.is_empty() {\n            return;\n        }\n        let mut literals = false;\n", environment("the_home_of_a_variable_that_is_not_captured")),
+    ("a later value does not replace the earlier one", VERIFY,
+     "            self.made.remove(&dst.local);\n", "", runs("overwritten_then_moved", "moved_then_overwritten")),
+    ("the arena of the object itself is refused for its field", VERIFY,
+     "*a != own && ", "", runs("refill_then_field")),
+    ("the arena of an object outlives the object's name", VERIFY,
+     "                *arena = &ArenaTarget::Current;\n", "", environment("the_objects_own_arena_is_that_of_the_object")),
+    ("a home reads as outliving every region to the front end", "src/mir/escape.rs",
+     "                                ArenaTarget::Home(h) => at(&body.locals[h.0 as usize].region),\n", "", environment("an_environment_moved_into_an_object_is_still_refused")),
+    ("a borrowed object loses its home", VERIFY,
+     " | StmtKind::Borrow { dst, src, .. }\n", "\n", environment("a_borrowed_object_keeps_its_home")),
 ]
 
 

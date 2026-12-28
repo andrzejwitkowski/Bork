@@ -6023,6 +6023,142 @@ Arenas
     ├── Closure
     └── Closure
         └── x [Local]
+== programs/build/closures/closure_writes_block.bork
+Arenas
+└── fun main
+    ├── w [Local]
+    ├── IfThen
+    │   ├── n [Local]
+    │   ├── g [Local]
+    │   └── Closure
+    │       └── n [Shared ← IfThen]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
+== programs/build/closures/closure_writes_byvalue.bork
+Arenas
+├── fun eat
+│   └── t [Local]
+└── fun main
+    ├── w [Local]
+    ├── IfThen
+    │   ├── a [Local]
+    │   ├── o [Local]
+    │   ├── g [Moved ← IfThen]
+    │   ├── z [Local]
+    │   └── Closure
+    │       ├── a [Shared ← IfThen]
+    │       └── o [Moved ← IfThen]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
+== programs/build/closures/closure_writes_callable.bork
+Arenas
+└── fun main
+    ├── cb [Local]
+    ├── Closure
+    └── IfThen
+        ├── n [Local]
+        ├── g [Moved ← IfThen]
+        └── Closure
+            └── Closure (move)
+                ├── n [Moved ← IfThen]
+                ├── IfValSome
+                │   └── x [Borrow ← presence guard]
+                └── IfValNone
+== programs/build/closures/closure_writes_env_churn.bork
+Arenas
+├── fun other
+│   ├── a [Local]
+│   ├── q [Local]
+│   ├── h [Local]
+│   └── Closure (move)
+│       └── q [Moved ← fun other]
+└── fun main
+    ├── cb [Local]
+    ├── k [Local]
+    ├── g [Local]
+    ├── z [Local]
+    ├── Closure
+    └── Closure
+        └── Closure (move)
+            └── k [Moved ← fun main]
+== programs/build/closures/closure_writes_keeps_target.bork
+Arenas
+├── fun use
+│   ├── a [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+└── fun main
+    ├── i [Local]
+    ├── s [Local]
+    ├── n [Local]
+    └── WhileLoop
+        ├── q [Local]
+        ├── z [Local]
+        ├── f [Local]
+        ├── s [Copy]
+        └── Closure
+            ├── n [Shared ← fun main]
+            └── i [Copy]
+== programs/build/closures/closure_writes_loop.bork
+Arenas
+└── fun main
+    ├── i [Local]
+    ├── w [Local]
+    ├── WhileLoop
+    │   ├── n [Local]
+    │   ├── g [Local]
+    │   ├── i [Copy]
+    │   └── Closure
+    │       ├── n [Shared ← WhileLoop]
+    │       └── i [Copy]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
+== programs/build/closures/closure_writes_pair_outer.bork
+Arenas
+└── fun main
+    ├── w [Local]
+    ├── IfThen
+    │   ├── n [Local]
+    │   ├── f [Local]
+    │   ├── g [Local]
+    │   ├── Closure
+    │   │   └── n [Shared ← IfThen]
+    │   └── Closure
+    │       └── f [Shared ← IfThen]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
+== programs/build/closures/closure_writes_returns.bork
+Arenas
+├── fun make
+│   ├── w [Local]
+│   ├── n [Local]
+│   ├── g [Local]
+│   └── Closure
+│       └── n [Shared ← fun make]
+└── fun main
+    ├── m [Local]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
+== programs/build/closures/closure_writes_swap.bork
+Arenas
+└── fun main
+    ├── w [Local]
+    ├── u [Local]
+    ├── IfThen
+    │   ├── n [Local]
+    │   ├── g [Local]
+    │   └── Closure
+    │       ├── u [Shared ← fun main]
+    │       └── n [Shared ← IfThen]
+    ├── IfValSome
+    │   └── x [Borrow ← presence guard]
+    └── IfValNone
 == programs/build/closures/doc_example.bork
 Arenas
 ├── fun apply

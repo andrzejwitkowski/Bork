@@ -324,9 +324,14 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     StmtKind::Assign(dst, Rvalue::Closure { function, captures, arena, .. }) => {
                         // A captureless closure's environment is a constant (codegen/llvm/lower.rs): it outlives every region.
                         if dst.is_bare() && !captures.is_empty() {
+                            let at = |r: &RegionId| stack.iter().position(|x| x == r).map_or(0, |i| i + 1);
                             let depth = match arena {
                                 ArenaTarget::Current => stack.len(),
-                                ArenaTarget::Region(r) => stack.iter().position(|x| x == r).map_or(0, |i| i + 1),
+                                ArenaTarget::Region(r) => at(r),
+                                // #565: the home of a captured variable is judged here as the region of its local. Homes of two
+                                // variables cannot be compared by depth, so the store is refused as it was before the builder
+                                // named them.
+                                ArenaTarget::Home(h) => at(&body.locals[h.0 as usize].region),
                                 _ => 0,
                             };
                             let in_loop = stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));

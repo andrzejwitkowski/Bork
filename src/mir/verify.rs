@@ -238,6 +238,87 @@ struct Verifier<'a> {
     seen_moved: std::collections::HashSet<Local>,
 }
 
+/// What [`Verifier::check_env_homes`] knows about the locals at one point.
+#[derive(Clone, Default)]
+struct EnvHomes<'a> {
+    /// The arenas of the literals with captures whose value a local may hold.
+    made: std::collections::BTreeMap<Local, Vec<&'a ArenaTarget>>,
+    /// The captured variables in whose arena the object a local names may have been allocated.
+    homes: std::collections::BTreeMap<Local, BTreeSet<Local>>,
+}
+
+impl<'a> EnvHomes<'a> {
+    fn forget(&mut self, dst: &Place) {
+        if dst.is_bare() {
+            self.made.remove(&dst.local);
+            self.homes.remove(&dst.local);
+            // The arena of the object the local named is not the arena of the one it names next.
+            let old = ArenaTarget::ObjectArena(dst.local);
+            for arena in self.made.values_mut().flatten().filter(|a| ***a == old) {
+                *arena = &ArenaTarget::Current;
+            }
+        }
+    }
+
+    /// Runs one statement. `Some(x)`: it puts an environment that is not in `home(x)` into the captured `x`, or into a field
+    /// of an object in `home(x)` (where the object's own arena is as good).
+    fn step(&mut self, kind: &'a StmtKind, captured: &BTreeSet<Local>) -> Option<Local> {
+        // `moved_over`: the value comes from another captured variable, which may be overwritten before it matters.
+        let mut moved_over = false;
+        let (dst, arenas, homes) = match kind {
+            StmtKind::Assign(dst, Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => (dst, vec![arena], None),
+            // `&rw h` is the object `h` itself.
+            StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src) | Operand::Reborrow(src))) | StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. }
+                if src.is_bare() =>
+            {
+                moved_over = captured.contains(&src.local);
+                (dst, self.made.get(&src.local).cloned().unwrap_or_default(), self.homes.get(&src.local).cloned())
+            }
+            StmtKind::Alloc { dst, arena: ArenaTarget::Home(x), .. } if captured.contains(x) => (dst, Vec::new(), Some(BTreeSet::from([*x]))),
+            StmtKind::Assign(dst, _) | StmtKind::Alloc { dst, .. } | StmtKind::CopyInto { dst, .. } | StmtKind::Promote { dst, .. } => {
+                self.forget(dst);
+                return None;
+            }
+            _ => return None,
+        };
+        if !dst.is_bare() {
+            let own = ArenaTarget::ObjectArena(dst.local);
+            let owners = self.homes.get(&dst.local)?;
+            return owners.iter().copied().find(|&x| arenas.iter().any(|&a| *a != own && *a != ArenaTarget::Home(x)));
+        }
+        let wrong = !moved_over && captured.contains(&dst.local) && arenas.iter().any(|a| **a != ArenaTarget::Home(dst.local));
+        self.forget(dst);
+        if !arenas.is_empty() {
+            self.made.insert(dst.local, arenas);
+        }
+        if let Some(homes) = homes {
+            self.homes.insert(dst.local, homes);
+        }
+        wrong.then_some(dst.local)
+    }
+
+    /// The union with another path; whether anything is new.
+    fn join(&mut self, other: &Self) -> bool {
+        let mut grew = false;
+        for (l, arenas) in &other.made {
+            let into = self.made.entry(*l).or_default();
+            for a in arenas {
+                if !into.contains(a) {
+                    into.push(a);
+                    grew = true;
+                }
+            }
+        }
+        for (l, homes) in &other.homes {
+            let into = self.homes.entry(*l).or_default();
+            for x in homes {
+                grew |= into.insert(*x);
+            }
+        }
+        grew
+    }
+}
+
 impl Verifier<'_> {
     fn err(&mut self, block: Option<BlockId>, stmt: Option<usize>, message: impl Into<String>) {
         self.errors.push(VerifyError { block, stmt, message: message.into() });
@@ -288,6 +369,9 @@ impl Verifier<'_> {
             }
         }
         if self.errors.is_empty() {
+            self.check_env_homes();
+        }
+        if self.errors.is_empty() {
             self.walk_paths();
         }
         if self.errors.is_empty() {
@@ -304,6 +388,83 @@ impl Verifier<'_> {
     /// Locals whose value the init/move check follows: variables and temporaries, not the hidden ABI locals.
     fn is_value_local(&self, l: Local) -> bool {
         self.body.local(l).is_some_and(|d| !matches!(d.kind, LocalKind::Hidden(_)))
+    }
+
+    /// #565: the arena of a closure's environment, decided from `env_modes` and the body alone.
+    /// `home(l)` is only for a variable this body captured by address or holds in its environment (`l`'s arena is not a region
+    /// of this body). The environment of a literal with captures put into such a variable `x`, directly or through locals, has
+    /// to be in `home(x)`; a field of an object allocated in `home(x)` may also take it from the arena of that object. A value
+    /// moved over from another captured variable is judged by what `x` still holds when the body returns. Whole-value copies and
+    /// moves keep both what a value holds and the home of the object it names. A literal without captures is a constant.
+    /// Aliases through fields, results and containers are not followed (#573).
+    ///
+    /// Transitional, not the model of how long an environment lives. What a program needs is that the environment outlives every
+    /// use through `x`; asking for `home(x)` itself is today's placement policy, sufficient and stricter. #573 takes the whole
+    /// question over and removes this rule, so that there is one source of truth.
+    fn check_env_homes(&mut self) {
+        let body = self.body;
+        // The captures are the first arguments.
+        let args = body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).map(|(i, _)| Local(i as u32));
+        let captured: BTreeSet<Local> = args.zip(&body.env_modes).filter(|(_, m)| **m != crate::hir::CaptureMode::ByValue).map(|(l, _)| l).collect();
+        let mut literals = false;
+        for (bi, block) in body.blocks.iter().enumerate() {
+            for (si, s) in block.stmts.iter().enumerate() {
+                let StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) = &s.kind else { continue };
+                literals |= !captures.is_empty();
+                if let ArenaTarget::Home(l) = arena {
+                    if !captured.contains(l) {
+                        self.err(Some(BlockId(bi as u32)), Some(si), format!("env home: `home(_{})` is not a variable captured by address or in the environment", l.0));
+                    }
+                }
+            }
+        }
+        // Nothing to put anywhere, or nowhere it would have to go.
+        if !literals || captured.is_empty() {
+            return;
+        }
+        // Forward from the entry block, with the union where paths meet, so that the order of the blocks does not decide.
+        let mut at: std::collections::BTreeMap<usize, EnvHomes> = std::collections::BTreeMap::from([(0, EnvHomes::default())]);
+        let mut work = vec![0];
+        while let Some(bi) = work.pop() {
+            let mut st = at[&bi].clone();
+            for s in &body.blocks[bi].stmts {
+                st.step(&s.kind, &captured);
+            }
+            let Some(term) = &body.blocks[bi].term else { continue };
+            if let TermKind::Call { dest, .. } | TermKind::CallClosure { dest, .. } = &term.kind {
+                st.forget(dest);
+            }
+            for next in term.kind.successors() {
+                let n = next.0 as usize;
+                match at.get_mut(&n) {
+                    Some(old) => {
+                        if old.join(&st) {
+                            work.push(n);
+                        }
+                    }
+                    None => {
+                        at.insert(n, st.clone());
+                        work.push(n);
+                    }
+                }
+            }
+        }
+        for (bi, mut st) in at {
+            let b = BlockId(bi as u32);
+            for (si, s) in body.blocks[bi].stmts.iter().enumerate() {
+                if let Some(x) = st.step(&s.kind, &captured) {
+                    self.err(Some(b), Some(si), format!("env home: a closure environment outside the arena of captured `_{}` is put into it or its object", x.0));
+                }
+            }
+            if !matches!(body.blocks[bi].term.as_ref().map(|t| &t.kind), Some(TermKind::Return)) {
+                continue;
+            }
+            for &x in &captured {
+                if st.made.get(&x).is_some_and(|arenas| arenas.iter().any(|a| **a != ArenaTarget::Home(x))) {
+                    self.err(Some(b), None, format!("env home: captured `_{}` is left with a closure environment outside its arena", x.0));
+                }
+            }
+        }
     }
 
     /// Value facts as a forward fixpoint from the entry block only (unreachable blocks are never analysed): `moved`

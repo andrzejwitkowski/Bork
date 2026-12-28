@@ -105,6 +105,15 @@ programs/build/closures/closure_ref_loop_and_late_caps.bork
 programs/build/closures/closure_ref_passed_to_call.bork
 programs/build/closures/closure_ref_with_object.bork
 programs/build/closures/closure_type_argument.bork
+programs/build/closures/closure_writes_block.bork
+programs/build/closures/closure_writes_byvalue.bork
+programs/build/closures/closure_writes_callable.bork
+programs/build/closures/closure_writes_env_churn.bork
+programs/build/closures/closure_writes_keeps_target.bork
+programs/build/closures/closure_writes_loop.bork
+programs/build/closures/closure_writes_pair_outer.bork
+programs/build/closures/closure_writes_returns.bork
+programs/build/closures/closure_writes_swap.bork
 programs/build/closures/doc_example.bork
 programs/build/closures/fnmut_assigns_fresh_string.bork
 programs/build/closures/fnmut_assigns_fresh_string_churn.bork

@@ -2,8 +2,9 @@
 
 Plan: [revision 2](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125085747) and its
 [supplement](https://github.com/andrzejwitkowski/Bork/issues/565#issuecomment-8125428199). Base `main` @ `0aa4edf`.
-This is PR A (the planner). The environment of a written closure still lives in the closure's own region until PR B
-(`s7_callable`, `x565_env_i32_churn`).
+PR A is the planner (#587). PR B puts the environment of a written closure in the arena of the variable it is put into
+(`build/expr.rs`, `codegen/llvm/lower.rs`), with a check of its own in `mir/verify.rs`; the mutations from number 31 on
+are PR B's.
 
 | file | |
 |---|---|
@@ -34,6 +35,62 @@ Of the 98 programs of `base.tsv` (the first set; more were added with the mutati
   out of an object and returned made the object program-lived.
 - A captured value the analysis knows nothing at all about is replayed as holding something from outside; a written
   variable is judged more strictly (any call result is unknown).
+
+In PR B:
+
+- LLVM lowering changes (RFC 0009 had none): the environment of a closure carries the arena of a callable captured by
+  address. The call ABI and the runtime are the same.
+- `cb = mk(k)` was refused ("MIR lowering does not cover") and now runs; the plan allowed either.
+- The fallback of `ref_homes` for a callable no assignment binds cannot be reached from source (mutation 34).
+- PR A did not add the programs of the issue to `programs/build/closures` (plan, A5); PR B does.
+- The verifier rule is wider than the plan's B4.2 (one literal): the builder makes a literal in a temporary first, so it
+  follows whole-value copies and moves within one body, forward from the entry block, and keeps the homes of objects
+  allocated in `home(x)` (several after a branch or a loop, each to be satisfied). A literal is judged where it is put. A
+  value moved over from another captured variable is judged by what the variable still holds when the body returns:
+  a rule that judged it at the move refused programs `ee347c5` runs (`overwritten_then_moved`,
+  `moved_then_overwritten`).
+- Two programs compiled on `ee347c5`, read freed memory under `-g`, and are now refused with an internal error:
+  `a = { k }; b = move a` with both captured, when `b` still holds that environment as the body returns (also
+  `closure_writes_refused/inner_to_outer`, where `a` is gone when `b` is called). Making them run needs the move to copy
+  the environment into `b`'s arena (#583).
+- The front end's object-lifetime check (`mir/escape.rs`) read `home(x)` as outliving every region, so naming the home in
+  the builder let `t = Tk(move a)` past it. It now judges a literal's `home(x)` as the region of `x`'s local, which is what
+  the builder named before: `bork check` answers as on `ee347c5` for every `.bork` file of the repository.
+- Aliases through fields, results, parameters and containers, and how long an environment lives once it leaves the body,
+  stay with #573.
+- One new refusal, of `bork check` and `bork build` both. A writing closure that moves a captured object into the
+  closure it stores (`val o = N(5); val g = { -> cb = move (o) { -> o.id } }`) was accepted by `ee347c5`. The writer's
+  body cannot tell where `o` lives, so the move is now refused, as `ee347c5` already refused `out = move o` there. With
+  `o` in an inner block and `cb` called afterwards the program read freed memory. With `o` at the top level it is valid,
+  and `ee347c5` built it into a read of the freed environment. A program that never calls the stored closure ran cleanly
+  on `ee347c5` and is refused too (#589).
+
+## Known use after free that this work does not fix
+
+Measured on `ee347c5` and on `2df1f66`, debug build with the lease audit; each is in the named issue with its program.
+
+| shape | on both | owner |
+|---|---|---|
+| a closure moved by value: `cb = move (f) { -> f() }`, in a block or through a writing closure | invalid read | #583 |
+| `b = move a`, `a` holding a capturing closure, `b` captured by address | invalid read; where both are captured by the writer, now refused with an internal error | #583 |
+| an object, an object holding a closure or a `Vec` of the writing body, moved into the closure it stores in a captured variable | invalid read | #589 |
+
+The last row is not #578 (no argument is involved) and not #583 (nothing forgets to copy: `handle_move_ok` answers that
+the source outlives `home(x)`, because `outlives` reads it as the region of `x`'s parameter in this body).
+
+Edited plans (`cases.tsv`, the `_scoped` rows, run with `../569/e0.rs` on `2df1f66`): only `s7_returns_scoped` is
+refused. The criterion of #565 that asks the verifier to refuse them is moved to #533.
+
+## The verifier rule is transitional
+
+`EnvHomes` (`mir/verify.rs`) knows one body and whole values. The requirement on a program is that an environment
+outlives every use through the variable it was put into; the rule asks for the variable's `home` itself, which is today's
+placement policy, sufficient and stricter. A plan that merged arenas or chose a longer-lived one would be refused, never
+wrongly accepted. #573 replaces the rule with a check of the lifetime relation and removes it.
+
+The change adds no decision on the kind of a reference (`Ref`, `ArenaRef`, `AdapRef`) and nothing to adaptive tracking,
+so it asks nothing of automatic classification, of removing `AdapRef` from the language or of proving tracking
+unnecessary.
 
 ## A write through a closure makes no edge
 

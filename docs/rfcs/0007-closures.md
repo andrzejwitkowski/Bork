@@ -88,7 +88,7 @@ The environment parameter replaces the captures in the LLVM signature; the prolo
 
 An environment with a `ByAddress` capture is a view and has no `closure_copy_glue`. That does not excuse it from releasing its `InPlace` captures: whether an environment can be copied and what it has to destroy are two questions.
 
-**6.3 Layout.** A closure value is one pointer to the environment `{ code pointer, captures... }`. With no captures it is a constant global, so it may outlive any region. A call loads the code pointer from the environment and passes the environment as the first non-hidden argument. Functions that return a `Func` use the result-sink ABI (`uses_arena_storage` is true for function types).
+**6.3 Layout.** A closure value is one pointer to the environment `{ code pointer, captures... }`. With no captures it is a constant global, so it may outlive any region. After the head (code pointer, copy glue, the environment's own arena) come the captures, and for each `ByAddress` capture whose value does not carry its arena (a `Ref`, a `String`, an array, a callable) the arena of the captured variable (`home`). The layout is private to the closure's own body; the call ABI does not see it. A call loads the code pointer from the environment and passes the environment as the first non-hidden argument. Functions that return a `Func` use the result-sink ABI (`uses_arena_storage` is true for function types).
 
 **6.4 Calls.** A call through a `Func` or closure value becomes `CallClosure`. A generic `F: Fn` is monomorphized per closure type (`apply<closure#0(i32)->i32>`), so it is a call through the environment, not a direct call.
 
@@ -98,7 +98,7 @@ An environment with a `ByAddress` capture is a view and has no `closure_copy_glu
 - an object or enum is a handle to memory its original arena frees; a returned closure holding one is rejected by the escape check;
 - `FnOnce` bodies use `CaptureMode::InPlace`: moving a `Ref` out nulls the environment's slot, so the registered release does not run twice, and a closure that is never called releases it with its arena;
   this holds for the captures that are moved out, not for the closure: what an `FnOnce` only reads or writes is taken as in 6.2. `owned_refs` marks a direct `Ref<T>` or `ArenaRef<T>` only; an `Option<ArenaRef<T>>`, a `Vec<Ref<T>>`, an object, an enum and an array have drop glue of their own;
-- a closure assigned to an existing `var` puts its environment in the region the variable was declared in (a closure value does not name an arena).
+- a closure assigned to an existing `var` puts its environment in the region the variable was declared in (a closure value does not name an arena). Inside a closure body that writes a variable it captured by address, or holds in its own environment, that arena is the variable's `home`, not a region of the body (#565); the MIR verifier checks it from the capture modes and the statements of the body.
 
 ## 7. Invariants
 

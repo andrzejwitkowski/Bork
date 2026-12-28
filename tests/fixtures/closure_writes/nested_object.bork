@@ -1,0 +1,18 @@
+// exit: 5
+class Tk { go: () -> i32 }
+class Outer { inner: Tk }
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    var w = Outer(Tk({ -> 1 }))
+    val k = 5
+    val g = { ->
+        w = Outer(Tk(move (k) { -> k }))
+    }
+    g()
+    val z = other(1)
+    return w.inner.go()
+}

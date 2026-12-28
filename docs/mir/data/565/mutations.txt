@@ -32,3 +32,26 @@
 29	caught	a result holding something from OUTSIDE is Fresh	--lib not_fresh
 30	caught	nothing is open	--test closure_writes every_fixture owner_from_payload,mixed_known_unknown,id_call
 31 mutations: {'caught': 29, 'equivalent': 2}
+# PR B (31-47)
+31	caught	a written environment stays in the closure's own region	--test closure_writes every_fixture x565_env_i32_churn,callable
+32	caught	a written environment takes another variable's home	--test closure_writes every_fixture two_homes
+33	caught	a captured callable has no home of its own	--test closure_writes every_fixture callable,two_homes
+34	equivalent	a callable bound some other way has no home	--test closure_writes every_fixture callable,cb_nested
+	every captured variable is bound by an assignment or is a parameter: the front end refuses to call a callable a `when` arm binds
+35	caught	any local may be named as a home	--test closure_captures the_home_of_a_variable_that_is_not_captured
+36	caught	a literal put into a captured variable is not judged at the store	--test closure_captures a_literal_assigned_straight_to_a_captured_variable
+37	caught	what a captured variable is left with is not judged	--test closure_captures an_environment_moved_into_a_variable_that_outlives_its_home
+38	caught	a field of an object in the home takes any environment	--test closure_captures a_literal_stored_straight_into_a_field
+39	caught	a closure without captures needs a home too	--test closure_captures a_literal_stored_straight_into_a_field
+40	caught	the literal and the body disagree on which captures carry a home	--test closure_writes every_fixture callable,mixed_homes
+41	caught	a literal is not followed through copies	--test closure_captures an_environment_handed_on_through_temporaries
+42	caught	a copied object loses its home	--test closure_captures a_moved_or_copied_object_keeps_its_home
+43	caught	where paths meet, the first one's homes are kept	--test closure_captures an_object_with_two_possible_homes
+44	caught	a block already reached is not walked again	--test closure_captures a_home_that_comes_round_a_loop
+45	caught	the fast path skips the rule for a body that captures nothing	--test closure_captures the_home_of_a_variable_that_is_not_captured
+46	caught	a later value does not replace the earlier one	--test closure_writes every_fixture overwritten_then_moved,moved_then_overwritten
+47	caught	the arena of the object itself is refused for its field	--test closure_writes every_fixture refill_then_field
+48	caught	the arena of an object outlives the object's name	--test closure_captures the_objects_own_arena_is_that_of_the_object
+49	caught	a home reads as outliving every region to the front end	--test closure_captures an_environment_moved_into_an_object_is_still_refused
+50	caught	a borrowed object loses its home	--test closure_captures a_borrowed_object_keeps_its_home
+20 mutations: {'caught': 19, 'equivalent': 1}

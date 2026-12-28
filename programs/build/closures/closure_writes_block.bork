@@ -1,0 +1,12 @@
+// exit: 7
+// #565: a closure writes a reference of an inner block into an outer variable
+class N { id: i32 }
+fun main(): i32 {
+    var w: ArenaRef<N> = None
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val g = { -> w = n }
+        g()
+    }
+    return if val x = w { x.id } else { 0 }
+}
