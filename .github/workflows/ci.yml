@@ -34,22 +34,22 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --verbose
+        run: cargo build --profile ci --verbose
 
       - name: Test
-        run: cargo test --workspace --verbose
+        run: cargo test --profile ci --workspace --verbose
 
       - name: Runtime tests with the lease ledger (debug-runtime)
-        run: cargo test -p bork_runtime --features debug-runtime --verbose
+        run: cargo test --profile ci -p bork_runtime --features debug-runtime --verbose
 
       - name: Runtime tests in release (production trace enumeration, no ledger)
         run: cargo test -p bork_runtime --release --verbose
 
       - name: Test without LSP feature
-        run: cargo test --workspace --no-default-features --verbose
+        run: cargo test --profile ci --workspace --no-default-features --verbose
 
       - name: Build bork-lsp
-        run: cargo build --bin bork-lsp --verbose
+        run: cargo build --profile ci --bin bork-lsp --verbose
 
   codegen:
     name: Test LLVM codegen
@@ -79,7 +79,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Test with codegen
-        run: cargo test --workspace --features codegen --verbose
+        run: cargo test --profile ci --workspace --features codegen --verbose
 
       # A stale profile does not fail a change that has nothing to do with PGO, but it does not count as tested either.
       - name: State of the PGO profile
@@ -88,7 +88,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if [ -n "$BASE" ]; then git diff --name-only "$BASE...HEAD" > changed.txt; else : > changed.txt; fi
-          scripts/pgo_ci.sh target/debug/bork changed.txt
+          scripts/pgo_ci.sh target/ci/bork changed.txt
 
       - name: Bundle libLLVM beside the release binary
         run: |

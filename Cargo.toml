@@ -34,3 +34,12 @@ sha3 = "0.10"
 
 [dev-dependencies]
 bork_runtime = { path = "crates/bork_runtime" }
+
+# CI test profile (#590): leaves default [profile.dev] and build.rs runtime archives unchanged.
+[profile.ci]
+inherits = "dev"
+opt-level = 1
+debug = 1
+debug-assertions = true
+overflow-checks = true
+incremental = false
