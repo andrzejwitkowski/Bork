@@ -21,13 +21,20 @@ pub(super) struct Leaf {
     region: RegionId,
 }
 
-/// Where the object in a `val` comes from, as far as its initialiser shows it.
-#[derive(Clone, Copy)]
-pub(super) enum Origin {
-    /// Built by a literal, in the arena the value of the block goes to.
-    Literal,
-    /// The object in this local, a part of it, or a borrow of it.
-    Of(Local),
+/// Where an object comes from, as far as the expression shows it.
+#[derive(Clone)]
+pub(super) struct Origin {
+    root: Root,
+    /// It was read out of what `root` names (a field, a payload, an element), so it may be in another arena.
+    held: bool,
+}
+
+#[derive(Clone)]
+enum Root {
+    /// Built by a literal, for this place.
+    Literal(ArenaTarget),
+    /// In this local, or a borrow of it.
+    Local(Local),
 }
 
 impl<'a> FnBuilder<'a> {
@@ -74,30 +81,47 @@ impl<'a> FnBuilder<'a> {
 
     /// Whether the object `e` names is known to outlive the blocks since `at`. The verifier has a proof of its own (`object_ends`).
     fn outlives_block(&self, e: &HirExpr, at: Leaf) -> bool {
-        let mut origin = self.origin(e);
-        while let Some(Origin::Of(l)) = origin {
-            // An owned `var` of an outer scope cannot be named in a block (`sema/policy.rs`), so it holds what it held before.
-            if self.scopes[..at.scopes].iter().any(|s| s.values().any(|x| *x == l)) {
-                return true;
+        let (mut next, mut held) = (self.origin(e, &self.sink), false);
+        while let Some(o) = next {
+            held |= o.held;
+            match o.root {
+                // Built where the value of the block goes to, if that is a place the block is in. What it holds may be elsewhere.
+                Root::Literal(sink) => return !held && self.is_around(&sink, at),
+                // An owned `var` of an outer scope cannot be named in a block (`sema/policy.rs`), so it holds what it held before.
+                Root::Local(l) if self.scopes[..at.scopes].iter().any(|s| s.values().any(|x| *x == l)) => return true,
+                Root::Local(l) => next = self.origins.get(&l).cloned(),
             }
-            origin = self.origins.get(&l).copied();
         }
-        origin.is_some()
+        false
     }
 
-    /// Notes where the object bound to `local` comes from.
-    pub(super) fn note_origin(&mut self, local: Local, value: &HirExpr) {
-        if let Some(o) = self.origin(value) {
-            self.origins.insert(local, o);
+    /// Whether `arena` is the caller's or that of a region around the block at `at`. A variable's home or another object's arena may be so
+    /// as well, but the verifier cannot always tell.
+    fn is_around(&self, arena: &ArenaTarget, at: Leaf) -> bool {
+        match arena {
+            ArenaTarget::ResultSink => true,
+            ArenaTarget::Region(r) => !self.open.iter().rev().take_while(|o| o.id != at.region).any(|o| o.id == *r),
+            _ => false,
         }
     }
 
-    fn origin(&self, e: &HirExpr) -> Option<Origin> {
+    /// Notes where the object bound to `local` comes from: a declaration whose literal is built for `sink`.
+    pub(super) fn note_origin(&mut self, local: Local, value: &HirExpr, sink: &ArenaTarget) {
+        self.origins.extend(self.origin(value, sink).map(|o| (local, o)));
+    }
+
+    /// The same for the payload of a pattern.
+    pub(super) fn note_payload(&mut self, local: Local, scrutinee: &HirExpr) {
+        self.origins.extend(self.origin(scrutinee, &self.sink).map(|o| (local, Origin { held: true, ..o })));
+    }
+
+    fn origin(&self, e: &HirExpr, sink: &ArenaTarget) -> Option<Origin> {
+        let is = |root| Some(Origin { root, held: false });
         match &e.kind {
-            HirExprKind::Ident { name, .. } => self.lookup(name, span_of(e)).ok().map(Origin::Of),
-            HirExprKind::ObjectField { receiver, safe: false, .. } | HirExprKind::Index { receiver, .. } => self.origin(receiver),
-            HirExprKind::Unary { op: UnaryOp::Borrow { .. }, expr } => self.origin(expr),
-            HirExprKind::ObjectConstruct { .. } | HirExprKind::EnumConstruct { .. } | HirExprKind::ArrayLit { .. } => Some(Origin::Literal),
+            HirExprKind::Ident { name, .. } => self.lookup(name, span_of(e)).ok().and_then(|l| is(Root::Local(l))),
+            HirExprKind::ObjectField { receiver, safe: false, .. } | HirExprKind::Index { receiver, .. } => self.origin(receiver, sink).map(|o| Origin { held: true, ..o }),
+            HirExprKind::Unary { op: UnaryOp::Borrow { .. }, expr } => self.origin(expr, sink),
+            HirExprKind::ObjectConstruct { .. } | HirExprKind::EnumConstruct { .. } | HirExprKind::ArrayLit { .. } => is(Root::Literal(sink.clone())),
             _ => None,
         }
     }

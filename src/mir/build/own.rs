@@ -522,7 +522,7 @@ impl<'a> FnBuilder<'a> {
                     self.stmt(StmtKind::Ref(RefOp::Clone { dst: Place::local(b.local), src: Operand::Copy(b.place.clone()) }), span, None);
                     self.register_ref_local(b.local, b.ty, span);
                 }
-                self.note_origin(b.local, scrutinee);
+                self.note_payload(b.local, scrutinee);
                 self.declare(&b.name, b.local);
             }
             match &sink {

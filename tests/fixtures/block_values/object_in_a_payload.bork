@@ -1,0 +1,38 @@
+// exit: 7
+// The same for the payload of an enum of the block.
+class Node { id: i32
+ me: ArenaRef<Node> }
+enum E {
+    P
+    Q(k: Node)
+}
+fun same(n: Node): Node { return n }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun churn(k: i32): i32 {
+    val a: ArenaRef<Node> = Node(k, None)
+    return if val x = a { x.id } else { 0 }
+}
+fun spin() {
+    var i = 0
+    while (i < 50) {
+        churn(i + 100)
+        i = i + 1
+    }
+}
+fun made(): Node {
+    val o = Node(7, None)
+    val h: ArenaRef<Node> = o
+    o.me = h
+    return o
+}
+fun main(): i32 {
+    val r: ArenaRef<Node> = if (true) {
+        val e = E.Q(same(made()))
+        when (e) {
+            E.Q(k) => { k.me }
+            E.P => { None }
+        }
+    } else { None }
+    spin()
+    return idOf(r)
+}

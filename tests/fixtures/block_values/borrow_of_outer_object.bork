@@ -20,6 +20,9 @@ fun main(): i32 {
     val h: ArenaRef<Node> = o
     o.me = h
     val r: ArenaRef<Node> = if (true) {
+        // The block has an arena of its own.
+        val t = Node(3, None)
+        t.id = 4
         val p = &o
         p.me
     } else { None }

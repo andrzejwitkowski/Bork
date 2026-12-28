@@ -6,7 +6,12 @@ class K { id: i32
 fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
 fun same(k: K): K { return k }
 fun g(k: &rw K): i32 {
-    val r: ArenaRef<N> = if (true) { k.peer } else { None }
+    val r: ArenaRef<N> = if (true) {
+        // The block has an arena of its own.
+        val t = K(3, None)
+        t.id = 4
+        k.peer
+    } else { None }
     k.peer = None
     return idOf(r)
 }

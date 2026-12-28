@@ -66,6 +66,7 @@ fn is_arm(body: &Body, r: RegionId) -> bool {
 /// The fixtures in which a block hands out a handle of its own, how often the MIR does it, and the region the outermost block stands in. In
 /// every other one the handle is good as it is: the object is from before the block, a borrow of such a one, a literal, or in an `if val`.
 const HANDED_OUT: &[(&str, usize, u32)] = &[
+    ("argument", 1, 0),
     ("borrow_of_block_object", 1, 0),
     ("both_arms", 2, 0),
     ("counts_if", 1, 0),
@@ -78,11 +79,19 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("if_in_ifval", 1, 1),
     ("in_a_loop", 1, 1),
     ("left_side_two_deep", 1, 0),
+    // In the home of the variable: the verifier cannot tell who ends that.
+    ("literal_for_a_variable", 1, 0),
     // Not the arena of the object the value is stored into.
     ("nested_left_side", 1, 0),
     ("nested_left_side_none", 1, 0),
+    ("object_in_a_field", 1, 0),
+    ("object_in_a_payload", 1, 0),
     ("object_moved_in", 1, 0),
+    // The conversion and `?.` make one themselves.
+    ("other_kind", 1, 0),
     ("outer_block_object", 1, 0),
+    ("returned", 1, 0),
+    ("safe_access", 1, 0),
     ("when_field", 1, 0),
 ];
 
@@ -95,6 +104,7 @@ fn fixtures() -> Vec<(String, &'static str, String)> {
 
 #[test]
 fn only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once() {
+    let mut wrong = Vec::new();
     for (name, kind, src) in fixtures() {
         let (res, bodies) = front(&src);
         let sums = Summaries::of(&bodies, &res.tcx);
@@ -102,8 +112,11 @@ fn only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once() {
         assert!(findings.is_empty(), "{name} ({kind}): {findings:?}");
         let made: Vec<u32> = bodies.iter().flat_map(transfers).map(|(_, to)| to.0).collect();
         let want = HANDED_OUT.iter().find(|(n, ..)| *n == name).map_or(vec![], |(_, n, to)| vec![*to; *n]);
-        assert_eq!(made, want, "{name} ({kind})");
+        if made != want {
+            wrong.push(format!("{name} ({kind}): {made:?}, not {want:?}"));
+        }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The transfer is no reason to give an object a longer life: without it the planner decides the same.
@@ -479,6 +492,29 @@ fn what_is_reached_from_an_observed_object_depends_on_the_observation_too() {
         },
         "and outlives its release",
     );
+}
+
+/// A holder says nothing about an object that a call made: the holder is rooted outside, the object is not.
+#[test]
+fn an_object_in_a_field_or_a_payload_is_not_the_one_that_holds_it() {
+    let block = |read: &str| {
+        format!(
+            "    val r: ArenaRef<Node> = if (true) {{\n{read}\n    }} else {{ None }}\n    return idOf(r)\n}}\n\
+             class Box {{ n: Node }}\nenum E {{\n    P\n    Q(k: Node)\n}}\nfun made(): Node {{ return Node(7, None) }}\n"
+        )
+    };
+    for read in [
+        "        val b = Box(same(Node(7, None)))\n        b.n.me",
+        "        val b = Box(same(Node(7, None)))\n        val q = b.n\n        q.me",
+        "        val e = E.Q(same(Node(7, None)))\n        when (e) {\n            E.Q(k) => { k.me }\n            E.P => { None }\n        }",
+        // Nothing was given to the call: the object is in an arena of the block's region at best.
+        "        val q = made()\n        q.me",
+    ] {
+        accepted(&block(read), |_| {});
+        refused(&block(read), without_rehome, ARENA_ENDS);
+    }
+    // One built with its holder, and rooted outside, is proven to stay.
+    accepted(&block("        val b = Box(Node(7, None))\n        val h: ArenaRef<Node> = b.n\n        b.n.me = h\n        b.n.me"), without_rehome);
 }
 
 /// The object of the observation.

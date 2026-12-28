@@ -3954,7 +3954,7 @@ impl Ctx<'_> {
         if !p.is_bare() {
             // The kind of a handle in a field is that of the object's arena, and a handle without a lease ends with the object.
             let mut c = Self::contained_base(p).and_then(|b| st.f.get(&b).copied()).map_or_else(unknown_end, ends::arena);
-            c.extend(self.object_ends(st, p.local));
+            c.extend(self.object_ends(st, p));
             return c;
         }
         // No fact is unknown, not "no obligations".
@@ -3965,23 +3965,32 @@ impl Ctx<'_> {
         c
     }
 
-    /// Whose end may end the object in `b` (#591): what it was made or read from, and its arena. A root that keeps a dynamic arena now is no
-    /// promise for later: what counts is who ends the chain of roots, and only of the instance the object is in. The owner is no reason to
-    /// leave the rest out: for a payload it is the region of the `when`. With nothing proven or known it is the region of the variable, as for
-    /// a `Ref` variable. An object in a field is taken to live as long as the one that holds it, the front end's rule (`mir::escape`, #578).
-    fn object_ends(&self, st: &S, b: Local) -> Ends {
-        // Arenas whose end `outlives` looks for, or that the body cannot see end.
+    /// The last object on the way to `p` that is not the one in the variable `p` starts from: a class handle in a field, a payload or an
+    /// element leads to an object that may be somewhere else (`materialize` passes it through). So may an array behind a field.
+    fn inner_object(&self, p: &Place) -> Option<Place> {
+        let to = |n: usize| Place { local: p.local, proj: p.proj[..n].to_vec() };
+        let step = |n: &usize| !matches!(p.proj[n - 1], Proj::Deref) || self.place_ty(&to(n - 1)).is_none_or(|t| self.tcx.is_managed_ref(t));
+        (1..=p.proj.len()).rev().filter(step).map(to).find(|q| self.place_ty(q).is_none_or(|t| self.is_class_value(t) || self.tcx.is_array(self.tcx.deref_ty(t))))
+    }
+
+    /// Whose end may end the object that `p` names, or that has the handle in `p` (#591): what it was made or read from, and its arena, of the
+    /// instance it is in. The owner is no reason to leave the rest out: for a payload it is the region of the `when`. What is not proven
+    /// ends with the variable, as for a `Ref` variable: an object is taken to live as long as the variable it is reached from, the front
+    /// end's rule (`mir::escape`, #578).
+    fn object_ends(&self, st: &S, p: &Place) -> Ends {
+        // Arenas whose end `outlives` looks for, or that the body cannot see end. A root that keeps a dynamic arena now is no promise for
+        // later: what counts is who ends the chain of roots.
         let named = |o: &Own| matches!(o, Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_));
-        let kept: Option<Tg> = match self.proven_place_owner(st, &Place::local(b)) {
-            Some(o @ Own::Dyn(n)) => Self::chain(st, n, &mut BTreeSet::new()).filter(|last| last.iter().all(named)).map(|last| last.into_iter().chain([o]).collect()),
-            owner => owner.filter(named).map(|o| Tg::from([o])),
+        let kept = |q: &Place| match self.proven_place_owner(st, q)? {
+            o @ Own::Dyn(n) => Self::chain(st, n, &mut BTreeSet::new()).filter(|last| last.iter().all(named)).map(|last| ends::arenas(last.into_iter().chain([o]))),
+            o => named(&o).then(|| ends::arena(o)),
         };
-        let made_from = st.carrier.get(&b);
-        let mut c = ends::arenas(kept.iter().flatten().copied());
-        c.extend(made_from.into_iter().flatten());
-        if kept.is_none() && made_from.is_none_or(ends::is_unknown) {
-            c.extend(unknown_end());
-            c.extend(self.body.local(b).map(|d| End::Arena(self.eff(d.region))));
+        let (own, made_from) = (kept(&Place::local(p.local)), st.carrier.get(&p.local));
+        let inner = self.inner_object(p).as_ref().map(kept);
+        let unproven = own.is_none() && made_from.is_none() || inner.as_ref().is_some_and(Option::is_none);
+        let mut c: Ends = own.into_iter().chain(made_from.cloned()).chain(inner.flatten()).flatten().collect();
+        if c.remove(&End::Arena(Own::AnyScoped)) || unproven {
+            c.extend(self.body.local(p.local).map(|d| End::Arena(self.eff(d.region))));
         }
         c
     }
@@ -4417,10 +4426,15 @@ impl Ctx<'_> {
             // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
             c.extend(unknown_end());
         }
-        // An object a call hands back is in one of the arenas it was given, or is one of its arguments. A payload is as good as its enum.
-        let object_ends = match &t.kind {
-            TermKind::Match { scrutinee, .. } => self.object_ends(st, scrutinee.local),
-            _ => args.iter().filter_map(Operand::place).filter(|p| self.is_object(p.local)).flat_map(|p| self.object_ends(st, p.local)).chain(c.iter().copied()).collect(),
+        // An object a call hands back may be an argument, reached from one, or in an arena the call was given. All of them are there while the
+        // call's region is open, and that is all that is known. A payload is where the pattern finds it.
+        let object_ends: BTreeMap<Local, Ends> = match &t.kind {
+            TermKind::Match { arms, .. } => arms.iter().flat_map(|a| &a.bindings).map(|(d, p)| (*d, self.object_ends(st, p))).collect(),
+            _ => {
+                let from = args.iter().filter_map(Operand::place).filter(|p| self.is_object(p.local)).flat_map(|p| self.object_ends(st, p));
+                let all: Ends = from.chain([End::Arena(self.eff(t.region))]).collect();
+                defs.iter().map(|d| (*d, all.clone())).collect()
+            }
         };
         let ref_target = self.call_ref_target(st, &t.kind);
         let cap_target = self.call_cap_target(st, &t.kind);
@@ -4524,7 +4538,7 @@ impl Ctx<'_> {
             }
         }
         for d in defs.iter().filter(|d| self.is_object(**d)) {
-            st.carrier.insert(*d, object_ends.clone());
+            st.carrier.insert(*d, object_ends.get(d).cloned().unwrap_or_else(unknown_end));
         }
         // What the callee returned lives in an arena the call was given, or is one of its arguments.
         let mut inputs: Vec<Input> = hidden_ids.iter().zip(hidden_alts).map(|(i, alts)| alts.map_or(Input::Arena(*i), Input::Alts)).collect();
@@ -5354,7 +5368,7 @@ impl Ctx<'_> {
                 g.tg = Some(self.op_targets(st, src));
                 g.carrier = Some(src_place.map(|p| self.read_ends(st, p, rep, si)).unwrap_or_default());
             } else if let Some(p) = src_place.filter(|_| self.is_object(dst.local)) {
-                g.carrier = Some(self.object_ends(st, p.local));
+                g.carrier = Some(self.object_ends(st, p));
             }
             gens.push(g);
         }

@@ -8,7 +8,7 @@ the lost objects (`return`, `if val`, loops).
 
 | file | |
 |---|---|
-| `base.tsv` | what the compiler before this PR did with every program of `tests/fixtures/block_values`: `-g`, `BORK_ADAPTIVE_GC=off`, lease audit |
+| `base.tsv` | what the compiler before this PR did with every program of `tests/fixtures/block_values`: `-g`, `BORK_ADAPTIVE_GC=off`, lease audit. The binary was built from `cafc8d5`; up to `4f1397e` only the PGO manifest changed in `src` and `crates` |
 | `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red (the runner is that of `../565`) |
 
 The programs are in `tests/fixtures/block_values`, each run for `ArenaRef` and for `Ref`, in release and with `-g` under every
@@ -26,9 +26,11 @@ accepted it: a handle read from an object of a scoped arena named that arena, an
 - **Verifier** (`src/mir/lease/ends.rs`, `lease.rs`). For every reference and every object it records *whose end may end it*: an arena, the
   end owners of the strong root that keeps a dynamic arena, the observation the object was read under. These are obligations only. They
   have a type of their own, `End`, so that no rule which looks for a proof can take one for it. A join is the union, and a path that knows
-  nothing adds the unknown obligation. When an observation ends, or its slot is taken again, what it kept is marked as gone and stays so.
+  nothing adds the unknown obligation. An object read out of a field, a payload or an element is another object than its holder: its own
+  proven owner counts, and without one the region of the variable it was reached from. When an observation ends, or its slot is taken again, what it kept is marked as gone and stays so.
 - **Builder** (`src/mir/build/leave.rs`). The value of an `if` or a `when` that is read from an object of the block is handed out with one
-  `Rehome`, made for the region the outermost block stands in, right before it goes into the result. `?:` picks its side first.
+  `Rehome`, made for the region the outermost block stands in, right before it goes into the result. `?:` picks its side first. Nothing is
+  added when the object is from before the block, or is a literal built outside it; what a literal *holds* may be elsewhere.
 
 No change to Conf, T1, SP or I5', to the planner, the runtime, the ABI or the language. No MIR golden and no memory plan changes.
 
@@ -38,10 +40,15 @@ No change to Conf, T1, SP or I5', to the planner, the runtime, the ABI or the la
   to every rule that matches owners.
 - The transfer names the region the outermost block stands in, not the place the value goes to in the end. Otherwise the left side of a
   `?:` would be made for the destination before the choice. It also makes the two-way decision about `if val` in revision 2 needless.
-- The builder adds a transfer where it cannot tell where the object lives: `object_moved_in` and `field_of_a_temporary` ran before as
-  well and now have one `Rehome` more.
+- The builder adds a transfer where it cannot tell where the object lives, so some programs that ran before have one `Rehome` more:
+  `object_moved_in`, `field_of_a_temporary`, `literal_for_a_variable`. It is a move: the lease count stays the same (`counts_if`).
+- Found after the first version of this PR, by comparing both compilers on generated programs (20 block values, `if` and `when`, 8 places
+  the value goes to, both kinds): an object in a field of a literal was still read after its end (`object_in_a_field`), and
+  a literal assigned to a variable was refused (`literal_for_a_variable`). Both came from taking every literal for one built outside the block.
+- `when (E.Q(..)) { E.Q(k) => { k.me } .. }` as the value of a block was refused and now runs (`object_in_a_payload`).
 
 ## Not in this PR
 
 A handle passed to a call through a `&rw` parameter and stored there (`b.n = same(Node(7, None))`) belongs to #578. A call as the value of
-an `if` or a `when` stays refused until #534.
+an `if` or a `when` stays refused until #534. An object of the block put into a field of an object from before it (`z.n = same(Node(7, None))`)
+is not noticed by the front end: #578, with or without a reference.

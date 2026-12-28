@@ -37,10 +37,6 @@ pub(super) fn unknown_end() -> Ends {
     arena(Own::AnyScoped)
 }
 
-pub(super) fn is_unknown(ends: &Ends) -> bool {
-    ends.contains(&End::Arena(Own::AnyScoped))
-}
-
 /// Obligations only grow at a join: what either path knows stays, and a path without an entry adds the unknown one.
 pub(super) fn join_ends(a: &BTreeMap<Local, Ends>, b: &BTreeMap<Local, Ends>) -> BTreeMap<Local, Ends> {
     let mut out = a.clone();
