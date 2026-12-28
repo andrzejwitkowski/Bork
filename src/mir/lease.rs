@@ -2946,11 +2946,11 @@ impl Ctx<'_> {
         }
     }
 
-    /// What leads to an object without being a `Ref`: a class object, an enum, a borrow (of a `Ref` as well), a closure and what it captured.
+    /// What leads to an object without being a `Ref`: a class object, an enum, a borrow (of a `Ref` as well), a buffer, a closure and what it captured.
     fn leads_to_object(&self, l: Local) -> bool {
         self.body.local(l).is_some_and(|d| {
             let t = self.tcx.deref_ty(d.ty);
-            !self.tcx.is_managed_ref(d.ty) && (self.tcx.is_managed_ref(t) || self.tcx.record_def(t).is_some() || self.tcx.enum_args(t).is_some() || self.tcx.is_callable(t))
+            !self.tcx.is_managed_ref(d.ty) && (self.tcx.is_managed_ref(t) || self.tcx.record_def(t).is_some() || self.tcx.enum_args(t).is_some() || self.is_buf(t) || self.tcx.is_callable(t))
         })
     }
 
@@ -5301,6 +5301,7 @@ impl Ctx<'_> {
             } else {
                 let mut g = Gen::new(dst.local);
                 g.own = owner;
+                g.carrier = Some(self.object_ends(st, sp));
                 // The fact follows the value: a bare source gives its whole fact (alternatives and consumption); a field gives
                 // the field's storage; any other projection names no recorded storage. No key is ever invented.
                 g.buf = Some(BufOp::Set(if let Some(l) = self.buf_local(sp) { st.bufs.copied(l) } else { st.bufs.loaded(self.field_key(sp)) }));
@@ -6367,7 +6368,12 @@ impl Ctx<'_> {
                 }
             }
             IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake => (carrier, tg) = (Some(buf_owner.map_or_else(unknown_end, ends::arena)), Some(unknown())),
+            IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw => carrier = Some(Ends::new()),
             _ => {}
+        }
+        // An element is reached through what the buffer was read from.
+        if let (Some(c), Some(p)) = (&mut carrier, a0) {
+            c.extend(self.object_ends(st, p));
         }
         let Some(d) = dst else { return };
         if d.is_bare() {

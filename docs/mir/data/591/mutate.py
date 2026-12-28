@@ -35,6 +35,7 @@ ALONE = "an_operation_on_the_handle_alone_is_accepted_after_the_observation"
 DIRECT = "a_variable_is_observed_directly_only_while_its_observation_lasts"
 CALL = "a_call_result_does_not_outlive_the_region_of_the_call"
 RETURN = "a_returned_handle_does_not_depend_on_the_function"
+ELEMENT = "an_element_depends_on_the_observation_its_buffer_was_reached_under"
 LIVE = "st.live.insert(d, Lease { target, carrier: Self::ends_of(st, d), clone_targets: Tg::new() });"
 IF = "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of) {"
 
@@ -87,8 +88,13 @@ runner.MUTATIONS = [
      "self.needs_kept(st, u, true, rep, None));", "self.needs_kept(st, u, false, rep, None));", mir(NEEDS)),
     ("a closure depends on nothing it captured", LEASE, "carrier: Some(kept.collect())", "carrier: Some(kept.filter(|_| false).collect())", mir(NEEDS)),
     ("a copy of a closure is a new one", LEASE,
-     "self.tcx.enum_args(t).is_some() || self.tcx.is_callable(t))", "self.tcx.enum_args(t).is_some())", mir(NEEDS)),
+     "|| self.is_buf(t) || self.tcx.is_callable(t))", "|| self.is_buf(t))", mir(NEEDS)),
     ("a borrow of a handle is a new one", LEASE, "(self.tcx.is_managed_ref(t) || self.tcx.record_def", "(self.tcx.record_def", mir(NEEDS)),
+    ("an element depends on nothing its buffer does", LEASE,
+     "            c.extend(self.object_ends(st, p));\n        }\n        let Some(d) = dst", "            let _ = (c, p);\n        }\n        let Some(d) = dst", unit(ELEMENT)),
+    ("a view is no way to an element", LEASE,
+     "            IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw => carrier = Some(Ends::new()),\n", "", unit(ELEMENT)),
+    ("a copy of a buffer is a new one", LEASE, "                g.carrier = Some(self.object_ends(st, sp));\n", "", unit(ELEMENT)),
     ("the lease of a call result depends on nothing", LEASE, LIVE, LIVE.replace("Self::ends_of(st, d)", "Ends::new()"), mir(CALL)),
     ("a temporary after a join depends on what one path knows", LEASE,
      "        e.carrier.extend(x.carrier.iter().copied());\n", "", mir(CALL)),

@@ -2595,3 +2595,42 @@ fn a_wrapper_of_a_growing_helper_relocates_the_same_argument() {
         assert!(fx.relocates.contains(&1), "{name}: wrapper must relocate argument 1: {fx:?}");
     }
 }
+
+/// #591: a handle read from a buffer, and a view of one, depend on the observation the buffer was reached under.
+#[test]
+fn an_element_depends_on_the_observation_its_buffer_was_reached_under() {
+    let program = |read: &str| {
+        format!(
+            "class Node {{ id: i32 }}\nclass Hold {{ v: Buf<ArenaRef<Node>> }}\nunsafe fun hold(): ArenaRef<Hold> {{ return Hold(bufEmpty::<ArenaRef<Node>>()) }}\n\
+             fun main(): i32 {{\n    unsafe {{\n        val m = hold()\n        var q: ArenaRef<Node> = None\n        if val x = m {{\n            val b = x.v\n            {read}\n        }}\n        return 0\n    }}\n}}\n"
+        )
+    };
+    for read in ["val t: ArenaRef<Node> = slotLoad(&b, 0)\n            q = t", "val t: ArenaRef<Node> = slotTake(&b, 0)\n            q = t", "val c = b\n            val t: ArenaRef<Node> = slotLoad(&c, 0)\n            q = t"] {
+        let (tcx, mut bodies) = program_bodies(&program(read));
+        let i = bodies.iter().position(|b| b.name == "main").unwrap();
+        let find = |bodies: &[Body]| crate::mir::safepoint::verify_executable_with(&bodies[i], &tcx, &Summaries::of(bodies, &tcx)).into_iter().map(|e| e.message).collect::<Vec<_>>();
+        let plain = find(&bodies);
+        assert!(!plain.iter().any(|m| m.contains("after observation")), "{read}: {plain:?}");
+        let block = bodies[i].blocks.iter_mut().find(|b| b.stmts.iter().any(|s| matches!(s.kind, StmtKind::ObservationRegister { .. }))).unwrap();
+        let obs = block.stmts.iter().find_map(|s| if let StmtKind::ObservationRegister { obs, .. } = s.kind { Some(obs) } else { None }).unwrap();
+        let store = bodies[i].blocks.iter().enumerate().find_map(|(n, b)| b.stmts.iter().position(|s| s.region != RegionId(0) && matches!(s.kind, StmtKind::Ref(RefOp::Store { .. }))).map(|j| (n, j))).unwrap();
+        // Before the clone that the store takes.
+        let release = Statement { kind: StmtKind::ObservationRelease(obs), debug: None, ..bodies[i].blocks[store.0].stmts[store.1].clone() };
+        bodies[i].blocks[store.0].stmts.insert(store.1 - 1, release);
+        let ended = find(&bodies);
+        assert!(ended.iter().any(|m| m.contains("is read after observation")), "{read}: {ended:?}");
+        // The operations themselves, a view (`&v[i]`) as well: it cannot be written for a `Vec` in an observed object.
+        let named = |n: &str| Local(bodies[i].locals.iter().position(|l| l.name.as_deref() == Some(n)).unwrap() as u32);
+        let (b, t, gone) = (named("b"), named("t"), End::Gone(Local(90)));
+        let sums = Summaries::default();
+        let cx = make_ctx(&bodies[i], &tcx, None, &sums);
+        for op in [IntrinsicOp::SlotLoad, IntrinsicOp::SlotTake, IntrinsicOp::SlotView, IntrinsicOp::SlotViewRw] {
+            let view = matches!(op, IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw).then(|| Operand::Copy(Place::local(named("m"))));
+            let args = view.into_iter().chain([Operand::Copy(Place::local(b)), Operand::Const(Const::Int(0))]).collect();
+            let mut st = s();
+            st.carrier.insert(b, BTreeSet::from([gone]));
+            run(&cx, &mut st, &stmt_of(StmtKind::Intrinsic { dst: Some(Place::local(t)), op, args, arena: None }), 0);
+            assert!(st.carrier[&t].contains(&gone), "{op:?}");
+        }
+    }
+}

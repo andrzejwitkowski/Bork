@@ -9,6 +9,7 @@ the lost objects (`return`, `if val`, loops).
 | file | |
 |---|---|
 | `base.tsv` | what the compiler before this PR did with every program of `tests/fixtures/block_values`: `-g`, `BORK_ADAPTIVE_GC=off`, lease audit. The binary was built from `cafc8d5`; up to `4f1397e` only the PGO manifest changed in `src` and `crates` |
+| `programs.py`, `programs.tsv` | the compiler of `main` @ `bdea044` against this PR on 1536 generated programs; what each class means is at the head of the script |
 | `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red (the runner is that of `../565`) |
 
 The programs are in `tests/fixtures/block_values`, each run for `ArenaRef` and for `Ref`, in release and with `-g` under every
@@ -32,6 +33,46 @@ accepted it: a handle read from an object of a scoped arena named that arena, an
   `Rehome`, made for the region the outermost block stands in, right before it goes into the result. `?:` picks its side first. Nothing is
   added when the object is from before the block, or is a literal built outside it; what a literal *holds* may be elsewhere.
 
+A call takes part on both sides: the lease of its result has the obligations recorded for the result, and a function may not return a handle
+that depends on one of its own regions or on an observation of its own (the caller takes the result for one made in an arena it gave).
+
+## What may still be done with a handle when its observation is over
+
+The verifier cannot see the kind of a handle, so it goes by what the operation does in the runtime for the kinds without a lease. `crates/bork_runtime/tests/uncounted_handles.rs`
+runs both rows.
+
+| | operations | after the observation |
+|---|---|---|
+| takes the bits of the handle | `Clone`, `MoveOut`, a move or a borrow, `Eq`, `IsNone`, `Drop` | accepted; a copy keeps the obligation |
+| goes on to the target | `Observe`, `Rehome`, `Store`, `SlotStore`, `Count`, a call that gets it, a closure that captures it or has captured it, a return | refused |
+| reads a slot in an object, or through a borrow | any, also `IsNone` | refused: the slot is in the object |
+
+A handle read from a buffer (`SlotLoad`, `SlotTake`, a view) depends on what the buffer was read from. In a program that is always inside the prelude, behind a call, so this is the
+verifier's own caution.
+
+An expired weak handle in a variable has no such obligation (it was made for the variable), so nothing changes for it: `programs/build/arena_refs/elvis_weak.bork`,
+`programs/build/adaptive_refs/weak_eq_witnesses.bork`, `weak_expired_to_none.bork`. Whether an object itself may still be read is SP's question, on proofs of its own (#473).
+
+The check hangs on the walker the MIR has (`StmtKind::walk`, `TermKind::walk`) and one `matches!` (`looks_at_target`), where the events of E1 can take its place. The
+obligations name what a value lives as long as, not a kind of reference or a shape of the arenas.
+
+## The comparison
+
+`base` is `main` @ `bdea044`, built with `--profile ci --features codegen`, as is this PR.
+
+| `main` | this PR | programs |
+|---|---|---|
+| use after free | right | 196 |
+| refused by the verifier | right: ends with 7, clean audit | 124 |
+| right | right | 948 |
+| refused by the verifier | refused by the verifier | 240 |
+| use after free | use after free (#578) | 28 |
+| right | anything else | 0 |
+
+No program ends in a timeout, a panic, another runtime error or a wrong result. All refusals, before and after, are the verifier's (`invalid MIR`, which the compiler reports as an internal error), none is a
+diagnostic about the program: a named handle as the value (`val t = o.me  t`), a handle of the block itself, and a function that returns an object out of a field. The MIR of the
+other 1219 `.bork` files of the repository is the same with both compilers; only fixtures of this PR differ.
+
 No change to Conf, T1, SP or I5', to the planner, the runtime, the ABI or the language. No MIR golden and no memory plan changes.
 
 ## Where the implementation differs from the approved plan
@@ -45,12 +86,11 @@ No change to Conf, T1, SP or I5', to the planner, the runtime, the ABI or the la
 - Found after the first version of this PR, by comparing both compilers on 1536 generated programs (32 block values, `if` and `when`,
   8 places the value goes to, `Ref`, `ArenaRef` and mixed): an object in a field of a literal was still read after its end (`object_in_a_field`), and
   a literal assigned to a variable was refused (`literal_for_a_variable`). Both came from taking every literal for one built outside the block.
-  Now 196 of the programs run that read freed memory before, 124 that were refused, none is newly refused, and the 28 that still read
-  freed memory are all of the #578 shape below.
 - `when (E.Q(..)) { E.Q(k) => { k.me } .. }` as the value of a block was refused and now runs (`object_in_a_payload`).
 
 ## Not in this PR
 
 A handle passed to a call through a `&rw` parameter and stored there (`b.n = same(Node(7, None))`) belongs to #578. A call as the value of
 an `if` or a `when` stays refused until #534. An object of the block put into a field of an object from before it (`z.n = same(Node(7, None))`)
-is not noticed by the front end: #578, with or without a reference.
+is not noticed by the front end: #578, with or without a reference. These are the 28 programs above (`outer_set-*`); `mir/escape.rs` does not follow a value through the result of a call, their MIR is the same
+as on `main`, and with a literal in place of the call all 48 are right (`outer_set_lit-*`).
