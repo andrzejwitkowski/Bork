@@ -54,7 +54,7 @@ runner.MUTATIONS = [
     ("a call result is no argument", LEASE,
      "_ => args.iter().filter_map(Operand::place).filter(|p| self.is_object(p.local))", "_ => args.iter().filter_map(Operand::place).filter(|_| false)", mir(REACHED)),
     ("a payload is as good as anything", LEASE,
-     "            TermKind::Match { scrutinee, .. } => self.object_ends(st, scrutinee.local),\n", "", mir(REACHED)),
+     "            TermKind::Match { scrutinee, .. } => self.object_ends(st, scrutinee.local),\n", "            TermKind::Match { .. } => c.clone(),\n", mir(REACHED)),
     ("an observed object is kept by nothing in particular", LEASE,
      "                g.carrier = Some(BTreeSet::from([End::Pin(*obs)]));\n", "", mir("an_observed_object_is_kept_by_its_observation_and_no_longer")),
     ("a release does not end the observation", LEASE,

@@ -1,0 +1,28 @@
+program	expected	ArenaRef	Ref
+array_of_the_block	7	7, audit clean	7, audit clean
+borrow_of_block_object	7	134, audit not clean	134, audit not clean
+borrow_of_outer_object	7	7, audit clean	7, audit clean
+both_arms	12	134, audit not clean	134, audit not clean
+counts_if	71	134, audit not clean	134, audit not clean
+counts_ifval	71	71, audit clean	71, audit clean
+elvis_left	7	134, audit not clean	134, audit not clean
+elvis_right	7	134, audit not clean	134, audit not clean
+field_cleared_after_the_block	7	7, audit clean	7, audit clean
+field_of_a_temporary	7	7, audit clean	7, audit clean
+field_through_two_blocks	7	134, audit not clean	134, audit not clean
+if_field	7	134, audit not clean	134, audit not clean
+if_in_ifval	7	134, audit not clean	134, audit not clean
+ifval_in_if	7	7, audit clean	7, audit clean
+in_a_loop	21	134, audit not clean	134, audit not clean
+left_side_two_deep	70	134, audit not clean	134, audit not clean
+literal_in_a_loop	21	21, audit clean	21, audit clean
+literal_of_the_block	7	7, audit clean	7, audit clean
+literal_with_a_reference	7	7, audit clean	7, audit clean
+nested_left_side	70	134, audit not clean	134, audit not clean
+nested_left_side_none	51	51, audit clean	51, audit clean
+object_before_block	7	7, audit clean	7, audit clean
+object_moved_in	7	7, audit clean	7, audit clean
+outer_block_object	7	134, audit not clean	134, audit not clean
+parameter	7	7, audit clean	7, audit clean
+payload_of_an_outer_enum	7	7, audit clean	7, audit clean
+when_field	7	134, audit not clean	134, audit not clean

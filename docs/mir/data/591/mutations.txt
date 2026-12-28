@@ -1,0 +1,26 @@
+0	caught	a join keeps only what both paths know	a_join_with_a_path_that_knows_nothing_keeps_every_obligation
+1	caught	a path without an entry adds nothing	a_join_with_a_path_that_knows_nothing_keeps_every_obligation
+2	caught	a pin that ended stays a pin	a_pin_that_ended_does_not_come_back_with_the_slot
+3	caught	a root counts, whoever ends it	block_values a_root_counts_until_its_last_owner_ends
+4	caught	the instance of the arena is not asked for	block_values a_new_instance_of_the_arena_does_not_keep_an_object_of_the_one_before
+5	caught	what the object was made from is left out	block_values what_is_reached_from_an_observed_object_depends_on_the_observation_too
+6	caught	nothing known is no obligation	block_values the_region_of_the_variable_is_what_is_left
+7	caught	a copy of an object forgets where it is from	block_values an_object_of_unknown_origin_ends_with_the_block_that_got_it
+8	caught	a call result is no argument	block_values what_is_reached_from_an_observed_object_depends_on_the_observation_too
+9	caught	a payload is as good as anything	block_values what_is_reached_from_an_observed_object_depends_on_the_observation_too
+10	caught	an observed object is kept by nothing in particular	block_values an_observed_object_is_kept_by_its_observation_and_no_longer
+11	caught	a release does not end the observation	block_values an_observed_object_is_kept_by_its_observation_and_no_longer
+12	caught	nor does the end of its region	block_values an_observed_object_is_kept_by_its_observation_and_no_longer
+13	caught	nor a new one in the slot	block_values a_new_observation_in_the_slot_does_not_renew_what_the_old_one_kept
+14	caught	a read does not ask whether the observation is over	block_values in_a_loop_the_slot_of_an_observation_is_new_each_time
+15	caught	nothing out of an `if`	--test block_values every_fixture
+16	caught	nothing out of a `when`	--test block_values every_fixture
+17	caught	nothing out of `?:`	--test block_values every_fixture
+18	caught	an inner block has the last word	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+19	caught	the handle is made for the place the value goes to	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+20	caught	every object ends with the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+21	caught	no object ends with the block	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+22	caught	a name of the block counts as one from before it	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+23	caught	a payload has no origin	block_values only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once
+24	caught	the handle is made before the side is picked	block_values a_side_of_elvis_is_picked_before_its_handle_is_made
+25 mutations: {'caught': 25}

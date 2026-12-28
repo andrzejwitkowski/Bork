@@ -335,19 +335,17 @@ fn a_root_counts_until_its_last_owner_ends() {
 
 #[test]
 fn a_new_instance_of_the_arena_does_not_keep_an_object_of_the_one_before() {
-    refused(
-        ROOTED,
-        |b| {
-            let a = arena(b, 1);
-            root(b, a, ArenaTarget::Current);
-            // Right before the read, `o` is an object of the first instance: the new one is rooted outside.
-            let o = named(b, "o");
-            let (i, j) = at(b, |s| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if p.local == o && !p.is_bare()));
-            insert(b, (i, j), StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: a });
-            insert(b, (i, j), StmtKind::ArenaCreateDynamic { dst: a, parent: ArenaTarget::Root, scoped: false });
-        },
-        ARENA_ENDS,
-    );
+    // The object is of the first instance, rooted in the block; the new one is rooted outside.
+    let again = |b: &mut Body, pick: &dyn Fn(&Statement) -> bool| {
+        let a = arena(b, 1);
+        root(b, a, ArenaTarget::Current);
+        let here = at(b, pick);
+        insert(b, here, StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: a });
+        insert(b, here, StmtKind::ArenaCreateDynamic { dst: a, parent: ArenaTarget::Root, scoped: false });
+    };
+    // Right before the read, or before the object gets its name: nothing is recorded for it yet.
+    refused(ROOTED, |b| { let o = named(b, "o"); again(b, &|s| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if p.local == o && !p.is_bare())) }, ARENA_ENDS);
+    refused(ROOTED, |b| { let o = named(b, "o"); again(b, &|s| matches!(&s.kind, StmtKind::Assign(p, _) if *p == Place::local(o))) }, ARENA_ENDS);
 }
 
 #[test]

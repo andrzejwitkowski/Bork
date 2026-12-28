@@ -13,7 +13,12 @@ fun make(): ArenaRef<N> { return N(7) }
 fun main(): i32 {
     val e = E.Q(K(4, make()))
     val r: ArenaRef<N> = when (e) {
-        E.Q(o) => { o.peer }
+        E.Q(o) => {
+            // The arm has an arena of its own.
+            val t = N(3)
+            t.id = 4
+            o.peer
+        }
         E.P => { None }
     }
     return idOf(r)
