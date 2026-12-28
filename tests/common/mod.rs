@@ -102,50 +102,165 @@ pub fn check_and_verify_mir(name: &str, src: &str) {
     }
 }
 
-/// Builds and runs `src` in release and, with `-g` and `BORK_LEASE_AUDIT=1`, under every collector policy: the exit code is `want_exit` and nothing leaks.
+/// Spawns `cmd` with piped stdout/stderr and kills it if it exceeds `timeout`.
+pub fn run_with_timeout(cmd: &mut std::process::Command, timeout: std::time::Duration) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let mut stderr_pipe = child.stderr.take().expect("piped stderr");
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Err(format!("process timed out after {}s", timeout.as_secs_f32()));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_reader.join();
+                let _ = err_reader.join();
+                return Err(format!("wait failed: {e}"));
+            }
+        }
+    };
+    let stdout = out_reader.join().map_err(|_| "stdout reader panicked".to_string())?;
+    let stderr = err_reader.join().map_err(|_| "stderr reader panicked".to_string())?;
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
+/// Checks that `actual` covers exactly `expected` with no duplicates or missing items.
+pub fn verify_exact_set(label: &str, expected: &[String], actual: &[String]) -> Result<(), String> {
+    let mut exp = expected.to_vec();
+    let mut act = actual.to_vec();
+    exp.sort();
+    act.sort();
+    let mut act_dedup = act.clone();
+    act_dedup.dedup();
+    if act_dedup.len() != act.len() {
+        return Err(format!("{label}: duplicate entries detected"));
+    }
+    if exp != act {
+        let missing: Vec<&String> = exp.iter().filter(|e| !act.contains(*e)).collect();
+        let extra: Vec<&String> = act.iter().filter(|a| !exp.contains(*a)).collect();
+        return Err(format!("{label}: mismatch (missing={missing:?}, extra={extra:?})"));
+    }
+    Ok(())
+}
+
+/// Unique scratch directory under `CARGO_TARGET_TMPDIR` across threads and processes.
+pub fn unique_scratch_dir(prefix: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{prefix}_{}_{}_{}", std::process::id(), id, nanos));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The five runtime modes verified by [`run_all_modes`]: `(tag, debug, audit, gc_policy)`.
+pub const ALL_MODES: [(&str, bool, bool, Option<&str>); 5] = [
+    ("release", false, false, None),
+    ("debug_audit_off", true, true, Some("off")),
+    ("debug_audit_tracing", true, true, Some("tracing")),
+    ("debug_audit_rc", true, true, Some("rc")),
+    ("debug_audit_rc_hybrid", true, true, Some("rc-hybrid")),
+];
+
+/// Builds `src` twice (release and `-g` debug) and runs the 5 configurations of [`ALL_MODES`] in separate processes and working directories.
 #[cfg(feature = "codegen")]
 pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
-    use std::{fs, path::PathBuf, process::Command};
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("qual_{name}_{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let input = dir.join("main.bork");
+    use std::os::unix::process::ExitStatusExt;
+    use std::{fs, process::Command, time::Duration};
+
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+    let dir = Cleanup(unique_scratch_dir(&format!("qual_{safe}")));
+    let input = dir.0.join("main.bork");
     fs::write(&input, src).unwrap();
 
-    for (tag, debug, audit, gc_policy) in [
-        ("release", false, false, None),
-        ("debug_audit_off", true, true, Some("off")),
-        ("debug_audit_tracing", true, true, Some("tracing")),
-        ("debug_audit_rc", true, true, Some("rc")),
-        ("debug_audit_rc_hybrid", true, true, Some("rc-hybrid")),
-    ] {
-        let bin = dir.join(format!("bin_{tag}"));
+    let build_one = |debug: bool| {
+        let label = if debug { "debug" } else { "release" };
+        let bin = dir.0.join(format!("bin_{label}"));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bork"));
-        cmd.arg("build").arg("-o").arg(&bin);
+        cmd.current_dir(&dir.0)
+            .env_remove("BORK_LEASE_AUDIT")
+            .env_remove("BORK_ADAPTIVE_GC")
+            .env_remove("BORK_ADAPTIVE_GC_EAGER")
+            .env_remove("BORK_ARENA_STATS")
+            .arg("build")
+            .arg("-o")
+            .arg(&bin);
         if debug {
             cmd.arg("-g");
         }
-        let out = cmd.arg(&input).output().unwrap();
+        let out = run_with_timeout(cmd.arg(&input), Duration::from_secs(120))
+            .unwrap_or_else(|e| panic!("{name} ({label}) build failed: {e}"));
         assert_eq!(
             out.status.code(),
             Some(0),
-            "{name} ({tag}) build failed:\n{}",
+            "{name} ({label}) build failed (status={:?}, signal={:?}):\n{}",
+            out.status.code(),
+            out.status.signal(),
             String::from_utf8_lossy(&out.stderr)
         );
+        assert!(bin.exists(), "{name} ({label}) build succeeded without producing {}", bin.display());
+        bin
+    };
 
-        let mut run = Command::new(&bin);
-        run.env_remove("BORK_LEASE_AUDIT").env_remove("BORK_ADAPTIVE_GC");
+    let release_bin = build_one(false);
+    let debug_bin = build_one(true);
+    let mut ran_modes = Vec::with_capacity(ALL_MODES.len());
+
+    for (tag, debug, audit, gc_policy) in ALL_MODES {
+        let bin = if debug { &debug_bin } else { &release_bin };
+        let cwd = dir.0.join(format!("cwd_{tag}"));
+        fs::create_dir_all(&cwd).unwrap();
+        let mut run = Command::new(bin);
+        run.current_dir(&cwd)
+            .env_remove("BORK_LEASE_AUDIT")
+            .env_remove("BORK_ADAPTIVE_GC")
+            .env_remove("BORK_ADAPTIVE_GC_EAGER")
+            .env_remove("BORK_ARENA_STATS");
         if audit {
             run.env("BORK_LEASE_AUDIT", "1");
         }
         if let Some(p) = gc_policy {
             run.env("BORK_ADAPTIVE_GC", p);
         }
-        let res = run.output().unwrap();
+        let res = run_with_timeout(&mut run, Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("{name} ({tag}) run failed: {e}"));
         assert_eq!(
             res.status.code(),
             Some(want_exit),
-            "{name} ({tag}) exit mismatch:\nstderr: {}",
+            "{name} ({tag}) exit mismatch (got={:?}, signal={:?}, want={want_exit}):\nstderr: {}",
+            res.status.code(),
+            res.status.signal(),
             String::from_utf8_lossy(&res.stderr)
         );
         if audit {
@@ -154,8 +269,10 @@ pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
                 .unwrap_or_else(|e| panic!("{name} ({tag}) lease audit failed: {e}\n{stderr}"));
             assert_eq!(report["outstanding"], 0, "{name} ({tag}) leaked leases: {report:?}");
         }
+        ran_modes.push(tag.to_string());
     }
-    let _ = fs::remove_dir_all(&dir);
+    let expected: Vec<String> = ALL_MODES.iter().map(|(tag, ..)| (*tag).to_string()).collect();
+    verify_exact_set(&format!("{name} modes"), &expected, &ran_modes).unwrap();
 }
 
 pub mod gate_fixtures;

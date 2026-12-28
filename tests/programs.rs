@@ -195,16 +195,143 @@ fn programs_corpus_check_and_check_fail() {
 #[cfg(feature = "codegen")]
 mod codegen {
     use super::*;
-    use crate::common::{gc_stats, parse_audit_report, GcStats};
+    use crate::common::{gc_stats, parse_audit_report, run_with_timeout, unique_scratch_dir, verify_exact_set};
+    use std::collections::HashMap;
+    use std::os::unix::process::ExitStatusExt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    const BUILD_TIMEOUT: Duration = Duration::from_secs(120);
+    const RUN_TIMEOUT: Duration = Duration::from_secs(60);
+
+    static BUILD_VALID_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static BUILD_FAIL_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+    struct CachedBuild {
+        bin: PathBuf,
+        code: Option<i32>,
+        signal: Option<i32>,
+        stderr: String,
+        timed_out: bool,
+        exists: bool,
+    }
+
+    fn run_root() -> &'static Path {
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        ROOT.get_or_init(|| unique_scratch_dir("bork-programs")).as_path()
+    }
+
+    fn rel_from_programs(path: &Path) -> PathBuf {
+        path.strip_prefix(programs_root()).expect("program path must lie under programs/").to_path_buf()
+    }
+
+    /// Unique per-`(debug, relative path)` directory so colliding `file_stem()`s (e.g. `vec/*` vs `segvec/*`) never overwrite each other.
+    fn program_dir(root: &Path, debug: bool, rel: &Path) -> PathBuf {
+        root.join(if debug { "debug" } else { "release" }).join(rel.with_extension(""))
+    }
+
+    fn run_cwd(root: &Path, debug: bool, rel: &Path, check: &str, mode: &str) -> PathBuf {
+        program_dir(root, debug, rel).join(format!("cwd_{check}_{mode}"))
+    }
 
     fn build_command(debug: bool) -> Command {
         let mut command = Command::new(bork_exe());
-        command.arg("build");
+        command
+            .env_remove("BORK_ADAPTIVE_GC")
+            .env_remove("BORK_ADAPTIVE_GC_EAGER")
+            .env_remove("BORK_ARENA_STATS")
+            .env_remove("BORK_LEASE_AUDIT")
+            .arg("build");
         if debug {
             command.arg("-g");
         }
         command.arg("-o");
         command
+    }
+
+    /// Compiles each `(debug, rel_path)` at most once inside this test binary process; never shared across commits or compiler configs.
+    fn build_cached(debug: bool, suite: Suite, path: &Path) -> Arc<OnceLock<CachedBuild>> {
+        static CACHE: OnceLock<Mutex<HashMap<(bool, PathBuf), Arc<OnceLock<CachedBuild>>>>> = OnceLock::new();
+        let rel = rel_from_programs(path);
+        let slot = {
+            let mut map = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+            map.entry((debug, rel.clone())).or_insert_with(|| Arc::new(OnceLock::new())).clone()
+        };
+        slot.get_or_init(|| {
+            match suite {
+                Suite::Build => {
+                    BUILD_VALID_COUNT.fetch_add(1, Ordering::Relaxed);
+                }
+                Suite::BuildFail => {
+                    BUILD_FAIL_COUNT.fetch_add(1, Ordering::Relaxed);
+                }
+                Suite::Check | Suite::CheckFail => unreachable!("only build suites compile"),
+            }
+            let dir = program_dir(run_root(), debug, &rel);
+            fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("program");
+            let _ = fs::remove_file(&bin);
+            let mut cmd = build_command(debug);
+            cmd.current_dir(&dir).arg(&bin).arg(path);
+            match run_with_timeout(&mut cmd, BUILD_TIMEOUT) {
+                Ok(out) => CachedBuild {
+                    exists: bin.exists(),
+                    bin,
+                    code: out.status.code(),
+                    signal: out.status.signal(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                    timed_out: false,
+                },
+                Err(err) => CachedBuild { bin, code: None, signal: None, stderr: err, timed_out: true, exists: false },
+            }
+        });
+        slot
+    }
+
+    fn verify_build_ok(b: &CachedBuild, path: &Path) -> Result<(), String> {
+        if b.timed_out {
+            return Err(format!("{}: build timed out: {}", path.display(), b.stderr));
+        }
+        if b.code != Some(0) || b.signal.is_some() {
+            return Err(format!("{}: build failed (code={:?}, signal={:?}):\n{}", path.display(), b.code, b.signal, b.stderr));
+        }
+        if !b.exists {
+            return Err(format!("{}: build exited 0 but binary {} is missing:\n{}", path.display(), b.bin.display(), b.stderr));
+        }
+        Ok(())
+    }
+
+    fn verify_build_failed(b: &CachedBuild, path: &Path, diags: &[String]) -> Result<(), String> {
+        if b.timed_out {
+            return Err(format!("{}: expected build failure, got timeout: {}", path.display(), b.stderr));
+        }
+        if b.signal.is_some() {
+            return Err(format!("{}: expected clean build failure, got signal {:?}:\n{}", path.display(), b.signal, b.stderr));
+        }
+        if b.code == Some(0) || b.code.is_none() {
+            return Err(format!("{}: expected build failure (got code={:?})", path.display(), b.code));
+        }
+        if b.exists {
+            return Err(format!("{}: binary should not exist", path.display()));
+        }
+        for needle in diags {
+            if !b.stderr.contains(needle) {
+                return Err(format!("{}: build stderr missing `{needle}`:\n{}", path.display(), b.stderr));
+            }
+        }
+        Ok(())
+    }
+
+    fn assert_build_budget() {
+        let legacy_limit = recorded_legacy_paths().len() * 2;
+        let valid = BUILD_VALID_COUNT.load(Ordering::Relaxed);
+        assert!(valid <= legacy_limit, "valid build count {valid} exceeded budget {legacy_limit}");
+        let mut files = Vec::new();
+        collect_bork_files(&programs_root(), &mut files);
+        let build_fail_limit = files.iter().filter(|(s, _)| matches!(s, Suite::BuildFail)).count() * 2;
+        let failed = BUILD_FAIL_COUNT.load(Ordering::Relaxed);
+        assert!(failed <= build_fail_limit, "build_fail build count {failed} exceeded budget {build_fail_limit}");
     }
 
     /// Sets or removes BOTH collector variables, never inheriting them from the environment of the test run (#438):
@@ -217,21 +344,48 @@ mod codegen {
         }
     }
 
-    fn build_and_run(path: &Path, out_bin: &Path, debug: bool, collect: bool) -> (i32, String, String) {
-        let build = build_command(debug)
-            .arg(out_bin)
-            .arg(path)
-            .output()
-            .expect("spawn bork build");
-        let build_code = build.status.code().unwrap_or(1);
-        let build_stderr = String::from_utf8_lossy(&build.stderr).into_owned();
-        if build_code != 0 {
-            return (build_code, build_stderr, String::new());
+    fn run_program(bin: &Path, cwd: &Path, debug_audit: bool, mode: &str, arena_stats: bool) -> (Outcome, String) {
+        fs::create_dir_all(cwd).unwrap();
+        let mut command = Command::new(bin);
+        command.current_dir(cwd);
+        match mode {
+            "off" => collector_env(&mut command, false),
+            "eager" => collector_env(&mut command, true),
+            "pending" => command.env("BORK_ADAPTIVE_GC", "tracing").env_remove("BORK_ADAPTIVE_GC_EAGER"),
+            other => panic!("unknown collector mode {other}"),
+        };
+        if arena_stats {
+            command.env("BORK_ARENA_STATS", "1");
+        } else {
+            command.env_remove("BORK_ARENA_STATS");
         }
-        let run = collector_env(&mut Command::new(out_bin), collect).output().expect("run binary");
-        let run_code = run.status.code().unwrap_or(1);
-        let stdout = String::from_utf8_lossy(&run.stdout).into_owned();
-        (run_code, build_stderr, stdout)
+        if debug_audit {
+            command.env("BORK_LEASE_AUDIT", "1");
+        } else {
+            command.env_remove("BORK_LEASE_AUDIT");
+        }
+        let run = run_with_timeout(&mut command, RUN_TIMEOUT)
+            .unwrap_or_else(|e| panic!("run {} ({mode}, audit={debug_audit}, stats={arena_stats}) failed: {e}", bin.display()));
+        let outcome = Outcome {
+            code: run.status.code(),
+            signal: run.status.signal(),
+            stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
+        };
+        (outcome, String::from_utf8_lossy(&run.stderr).into_owned())
+    }
+
+    fn corpus_files() -> (Vec<(Suite, PathBuf)>, usize) {
+        let mut files = Vec::new();
+        collect_bork_files(&programs_root(), &mut files);
+        let adaptive = files.iter().filter(|(_, p)| in_adaptive_dir(p)).count();
+        assert!(adaptive > 0, "programs/build/adaptive_refs must exist and be non-empty");
+        files.retain(|(_, p)| !in_adaptive_dir(p));
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        (files, adaptive)
+    }
+
+    fn rel_repo_path(path: &Path) -> String {
+        path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().to_string_lossy().replace('\\', "/")
     }
 
     #[test]
@@ -252,15 +406,12 @@ mod codegen {
             let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
             let source = fs::read_to_string(&path).unwrap();
             let expect = parse_directives(&source);
-            let bin = scratch.path().join(path.file_stem().unwrap());
-            let check = Command::new(env!("CARGO_BIN_EXE_bork"))
-                .arg(&path)
-                .output()
+            let dir = scratch.path().join(rel.trim_end_matches(".bork"));
+            fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("program");
+            let check = run_with_timeout(Command::new(env!("CARGO_BIN_EXE_bork")).current_dir(&dir).arg(&path), BUILD_TIMEOUT)
                 .expect("spawn bork check");
-            let build = build_command(false)
-                .arg(&bin)
-                .arg(&path)
-                .output()
+            let build = run_with_timeout(build_command(false).current_dir(&dir).arg(&bin).arg(&path), BUILD_TIMEOUT)
                 .expect("spawn bork build");
             assert_eq!(check.status.code(), Some(1), "{rel}: expected check exit code 1, got {:?}", check.status);
             assert_eq!(build.status.code(), Some(1), "{rel}: expected build exit code 1, got {:?}", build.status);
@@ -341,40 +492,35 @@ mod codegen {
     }
 
     fn lease_audit_corpus(collect: bool) {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if collect { "bork-programs-audit-gc" } else { "bork-programs-audit" });
-        let _ = fs::remove_dir_all(&scratch);
-        fs::create_dir_all(&scratch).unwrap();
-        let mut files = Vec::new();
-        collect_bork_files(&programs_root(), &mut files);
-        let adaptive = files.iter().filter(|(_, p)| in_adaptive_dir(p)).count();
-        assert!(adaptive > 0, "programs/build/adaptive_refs must exist and be non-empty");
-        files.retain(|(_, p)| !in_adaptive_dir(p));
-        files.sort_by(|a, b| a.1.cmp(&b.1));
+        let (files, _adaptive) = corpus_files();
+        let mode = if collect { "eager" } else { "off" };
         let mut totals = std::collections::BTreeMap::<String, u64>::new();
         let mut audited = 0usize;
+        let mut seen = Vec::new();
         let mut lease_checked = std::collections::BTreeSet::<String>::new();
         // Expected-failure programs that could not be audited, with how they ended.
         let mut unaudited = Vec::<String>::new();
         for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
             let source = fs::read_to_string(path).unwrap();
             let expect = parse_directives(&source);
-            let bin = scratch.join(path.file_stem().unwrap());
-            let build = build_command(true).arg(&bin).arg(path).output().expect("spawn bork build");
-            assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
-            let run = collector_env(Command::new(&bin).env("BORK_LEASE_AUDIT", "1"), collect).output().expect("run binary");
-            let stderr = String::from_utf8_lossy(&run.stderr);
+            let slot = build_cached(true, Suite::Build, path);
+            let built = slot.get().unwrap();
+            verify_build_ok(built, path).unwrap_or_else(|e| panic!("{e}"));
+            let cwd = run_cwd(run_root(), true, &rel_from_programs(path), "audit", mode);
+            let (run, stderr) = run_program(&built.bin, &cwd, true, mode, false);
+            seen.push(rel_repo_path(path));
             let want_exit = expect.exit.unwrap_or(0);
-            // Same mapping as `build_and_run` for the expectation (a signal counts as exit 1), but the way the
+            // Same mapping as `run_build_corpus` for the expectation (a signal counts as exit 1), but the way the
             // run really ended is kept apart: a clean `exit(n)` and a signal are different outcomes.
-            let ended = match (run.status.code(), std::os::unix::process::ExitStatusExt::signal(&run.status)) {
+            let ended = match (run.code, run.signal) {
                 (Some(c), _) => format!("exit {c}"),
                 (None, Some(sig)) => format!("signal {sig}"),
                 (None, None) => "unknown".to_string(),
             };
-            let code = run.status.code().unwrap_or(1);
+            let code = run.code.unwrap_or(1);
             assert_eq!(code, want_exit, "{}: exit {code}, want {want_exit}, stderr:\n{stderr}", path.display());
             if let Some(want_out) = &expect.stdout {
-                assert_eq!(String::from_utf8_lossy(&run.stdout), *want_out, "{}: stdout mismatch", path.display());
+                assert_eq!(run.stdout, *want_out, "{}: stdout mismatch", path.display());
             }
             // A program that is expected to abort never reaches teardown, so its report may be absent; every other
             // program must print a complete one. Violation and mismatch lines fail in both cases.
@@ -383,7 +529,7 @@ mod codegen {
                 Err(e) if want_exit != 0 && e.starts_with("no audit report") => {
                     // The corpus aborts with `abort()`; any other signal (SIGSEGV, ...) is a crash, not an expected abort.
                     assert_eq!(
-                        std::os::unix::process::ExitStatusExt::signal(&run.status),
+                        run.signal,
                         Some(6),
                         "{}: expected-failure program must end with SIGABRT, ended with {ended}\nstderr:\n{stderr}",
                         path.display()
@@ -408,8 +554,11 @@ mod codegen {
                 *totals.entry(k).or_default() += v;
             }
         }
+        verify_exact_set("lease audit corpus", &recorded_legacy_paths(), &seen).unwrap();
+        assert_eq!(audited + unaudited.len(), recorded_legacy_paths().len(), "every legacy build program must be audited or explicitly expected-abort");
         println!("BORK_LEASE_AUDIT corpus totals: {totals:?}");
         println!("BORK_LEASE_AUDIT audited {audited} programs with a complete report; {} expected-failure programs could not be audited:", unaudited.len());
+        println!("BORK_LEASE_AUDIT builds so far: valid={}, build_fail={}", BUILD_VALID_COUNT.load(Ordering::Relaxed), BUILD_FAIL_COUNT.load(Ordering::Relaxed));
         for program in &unaudited {
             println!("  unaudited: {program}");
         }
@@ -420,6 +569,7 @@ mod codegen {
         for key in ["ordered_leases", "external_leases", "observation_pins"] {
             assert!(totals[key] > 0, "{key} is 0 on the corpus, the audit saw nothing: {totals:?}");
         }
+        assert_build_budget();
     }
 
     /// How one run of a compiled program ended: everything the equivalence check compares.
@@ -432,27 +582,8 @@ mod codegen {
 
     /// `mode`: "off", "pending" (`tracing`, polls collect only once work is pending) or "eager" (`tracing` + EAGER). Both variables are
     /// always set or removed explicitly.
-    fn run_outcome(bin: &Path, debug: bool, mode: &str) -> (Outcome, String) {
-        let mut command = Command::new(bin);
-        match mode {
-            "off" => collector_env(&mut command, false),
-            "eager" => collector_env(&mut command, true),
-            "pending" => command.env("BORK_ADAPTIVE_GC", "tracing").env_remove("BORK_ADAPTIVE_GC_EAGER"),
-            other => panic!("unknown collector mode {other}"),
-        };
-        command.env("BORK_ARENA_STATS", "1");
-        if debug {
-            command.env("BORK_LEASE_AUDIT", "1");
-        } else {
-            command.env_remove("BORK_LEASE_AUDIT");
-        }
-        let run = command.output().expect("run binary");
-        let outcome = Outcome {
-            code: run.status.code(),
-            signal: std::os::unix::process::ExitStatusExt::signal(&run.status),
-            stdout: String::from_utf8_lossy(&run.stdout).into_owned(),
-        };
-        (outcome, String::from_utf8_lossy(&run.stderr).into_owned())
+    fn run_outcome(bin: &Path, cwd: &Path, debug: bool, mode: &str) -> (Outcome, String) {
+        run_program(bin, cwd, debug, mode, true)
     }
 
     #[test]
@@ -480,27 +611,21 @@ mod codegen {
     /// and is listed, not audited. If a corpus program ever does open the gate, this test fails and must be rewritten to
     /// say what is then exercised; it never accepts it silently.
     fn corpus_equivalence(debug: bool) {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(if debug { "bork-programs-equiv-debug" } else { "bork-programs-equiv" });
-        let _ = fs::remove_dir_all(&scratch);
-        fs::create_dir_all(&scratch).unwrap();
-        let mut files = Vec::new();
-        collect_bork_files(&programs_root(), &mut files);
-        let adaptive = files.iter().filter(|(_, p)| in_adaptive_dir(p)).count();
-        assert!(adaptive > 0, "programs/build/adaptive_refs must exist and be non-empty");
-        files.retain(|(_, p)| !in_adaptive_dir(p));
-        files.sort_by(|a, b| a.1.cmp(&b.1));
+        let (files, adaptive) = corpus_files();
         let (mut compared, mut aborted, mut with_stats) = (0usize, Vec::<String>::new(), 0usize);
+        let mut seen = Vec::new();
         for (_, path) in files.iter().filter(|(suite, _)| matches!(suite, Suite::Build)) {
-            let bin = scratch.join(path.file_stem().unwrap());
-            let build = build_command(debug).arg(&bin).arg(path).output().expect("spawn bork build");
-            assert!(build.status.success(), "{}: build failed:\n{}", path.display(), String::from_utf8_lossy(&build.stderr));
-            let (off, off_err) = run_outcome(&bin, debug, "off");
+            let rel = rel_from_programs(path);
+            let slot = build_cached(debug, Suite::Build, path);
+            let built = slot.get().unwrap();
+            verify_build_ok(built, path).unwrap_or_else(|e| panic!("{e}"));
+            let (off, off_err) = run_outcome(&built.bin, &run_cwd(run_root(), debug, &rel, "equiv", "off"), debug, "off");
             let off_stats = gc_stats(&off_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
             assert!(off_stats.is_none(), "{}: a disabled collector printed gc stats", path.display());
             let stats_required = off.signal.is_none(); // SIGABRT runs never reach `report_stats`
             let mut audits = Vec::new();
             for mode in ["pending", "eager"] {
-                let (on, on_err) = run_outcome(&bin, debug, mode);
+                let (on, on_err) = run_outcome(&built.bin, &run_cwd(run_root(), debug, &rel, "equiv", mode), debug, mode);
                 assert_eq!(off, on, "{}: termination or stdout differ between collection off and tracing ({mode})\noff stderr:\n{off_err}\non stderr:\n{on_err}", path.display());
                 let on_stats = gc_stats(&on_err).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                 match on_stats {
@@ -520,6 +645,7 @@ mod codegen {
                 }
                 audits.push((mode, on_err));
             }
+            seen.push(rel_repo_path(path));
             compared += 1;
             if !debug {
                 // Release runtime: no ledger, so no audit report. Expected aborts are still counted by signal.
@@ -547,9 +673,11 @@ mod codegen {
             }
             }
         }
-        println!("corpus equivalence (debug={debug}): {compared} programs compared, {with_stats} printed collector stats, {} expected aborts ({adaptive} adaptive fixtures skipped: see tests/adaptive_refs.rs)", aborted.len());
+        verify_exact_set("equivalence corpus", &recorded_legacy_paths(), &seen).unwrap();
+        println!("corpus equivalence (debug={debug}): {compared} programs compared, {with_stats} printed collector stats, {} expected aborts ({adaptive} adaptive fixtures skipped: see tests/adaptive_refs.rs); builds valid={}, build_fail={}", aborted.len(), BUILD_VALID_COUNT.load(Ordering::Relaxed), BUILD_FAIL_COUNT.load(Ordering::Relaxed));
         assert!(compared > 0 && with_stats > 0, "nothing was compared or the collector never reported: the check is dead");
         assert_eq!(compared, recorded_legacy_paths().len(), "every recorded legacy build fixture must be compared");
+        assert_build_budget();
     }
 
     #[test]
@@ -563,72 +691,110 @@ mod codegen {
     }
 
     fn run_build_corpus(debug: bool, collect: bool) {
-        let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(match (debug, collect) {
-            (true, false) => "bork-programs-debug",
-            (false, false) => "bork-programs",
-            (true, true) => "bork-programs-debug-gc",
-            (false, true) => "bork-programs-gc",
-        });
-        let _ = fs::remove_dir_all(&scratch);
-        fs::create_dir_all(&scratch).unwrap();
-
-        let mut files = Vec::new();
-        collect_bork_files(&programs_root(), &mut files);
-        let adaptive = files.iter().filter(|(_, p)| in_adaptive_dir(p)).count();
-        assert!(adaptive > 0, "programs/build/adaptive_refs must exist and be non-empty");
-        files.retain(|(_, p)| !in_adaptive_dir(p));
-        files.sort_by(|a, b| a.1.cmp(&b.1));
+        let (files, _adaptive) = corpus_files();
+        let mode = if collect { "eager" } else { "off" };
+        let mut seen_build = Vec::new();
+        let mut seen_fail = 0usize;
+        let expected_fail = files.iter().filter(|(s, _)| matches!(s, Suite::BuildFail)).count();
 
         for (suite, path) in files {
             match suite {
                 Suite::Build => {
                     let source = fs::read_to_string(&path).unwrap();
                     let expect = parse_directives(&source);
-                    let bin = scratch.join(path.file_stem().unwrap());
-                    let (run_code, build_stderr, stdout) = build_and_run(&path, &bin, debug, collect);
-                    assert!(
-                        bin.exists(),
-                        "{}: build failed:\n{build_stderr}",
-                        path.display()
-                    );
+                    let slot = build_cached(debug, Suite::Build, &path);
+                    let built = slot.get().unwrap();
+                    verify_build_ok(built, &path).unwrap_or_else(|e| panic!("{e}"));
+                    let cwd = run_cwd(run_root(), debug, &rel_from_programs(&path), "build", mode);
+                    let (run, run_stderr) = run_program(&built.bin, &cwd, false, mode, false);
+                    if run.signal.is_some() {
+                        assert_eq!(run.signal, Some(6), "{}: unexpected crash signal {:?}, stderr:\n{run_stderr}", path.display(), run.signal);
+                    }
+                    let run_code = run.code.unwrap_or(1);
                     let want_exit = expect.exit.unwrap_or(0);
                     assert_eq!(
                         run_code,
                         want_exit,
-                        "{}: exit {run_code}, want {want_exit}, stderr:\n{build_stderr}",
-                        path.display()
+                        "{}: exit {run_code} (signal={:?}), want {want_exit}, build stderr:\n{}\nrun stderr:\n{run_stderr}",
+                        path.display(),
+                        run.signal,
+                        built.stderr
                     );
                     if let Some(want_out) = &expect.stdout {
-                        assert_eq!(stdout, *want_out, "{}: stdout mismatch", path.display());
+                        assert_eq!(run.stdout, *want_out, "{}: stdout mismatch", path.display());
                     }
+                    seen_build.push(rel_repo_path(&path));
                 }
                 Suite::BuildFail => {
                     let source = fs::read_to_string(&path).unwrap();
                     let expect = parse_directives(&source);
-                    let bin = scratch.join(path.file_stem().unwrap());
-                    let build = build_command(debug)
-                        .arg(&bin)
-                        .arg(&path)
-                        .output()
-                        .expect("spawn bork build");
-                    assert_ne!(
-                        build.status.code(),
-                        Some(0),
-                        "{}: expected build failure",
-                        path.display()
-                    );
-                    let stderr = String::from_utf8_lossy(&build.stderr);
-                    for needle in &expect.diag {
-                        assert!(
-                            stderr.contains(needle),
-                            "{}: build stderr missing `{needle}`:\n{stderr}",
-                            path.display()
-                        );
-                    }
-                    assert!(!bin.exists(), "{}: binary should not exist", path.display());
+                    let slot = build_cached(debug, Suite::BuildFail, &path);
+                    let built = slot.get().unwrap();
+                    verify_build_failed(built, &path, &expect.diag).unwrap_or_else(|e| panic!("{e}"));
+                    seen_fail += 1;
                 }
                 Suite::Check | Suite::CheckFail => {}
             }
         }
+        verify_exact_set("build corpus", &recorded_legacy_paths(), &seen_build).unwrap();
+        assert!(expected_fail > 0 && seen_fail == expected_fail, "expected {expected_fail} build_fail programs, checked {seen_fail}");
+        println!("build corpus (debug={debug}, mode={mode}): {} build + {seen_fail} build_fail; builds valid={}, build_fail={}", seen_build.len(), BUILD_VALID_COUNT.load(Ordering::Relaxed), BUILD_FAIL_COUNT.load(Ordering::Relaxed));
+        assert_build_budget();
+    }
+
+    #[test]
+    fn build_paths_do_not_collide_for_same_stem() {
+        let root = Path::new("/tmp/fake-root");
+        for (a, b) in [
+            ("build/vec/methods.bork", "build/segvec/methods.bork"),
+            ("build/arena_refs/return_when_arms.bork", "build/enums/return_when_arms.bork"),
+        ] {
+            let (ra, rb) = (Path::new(a), Path::new(b));
+            assert_eq!(ra.file_stem(), rb.file_stem());
+            assert_ne!(program_dir(root, false, ra), program_dir(root, false, rb));
+            assert_ne!(program_dir(root, false, ra), program_dir(root, true, ra));
+            assert_ne!(run_cwd(root, true, ra, "audit", "off"), run_cwd(root, true, rb, "audit", "off"));
+            assert_ne!(run_cwd(root, true, ra, "audit", "off"), run_cwd(root, true, ra, "audit", "eager"));
+            assert_ne!(run_cwd(root, true, ra, "audit", "off"), run_cwd(root, true, ra, "equiv", "off"));
+        }
+    }
+
+    #[test]
+    fn harness_rejects_build_errors_timeouts_and_skipped_entries() {
+        let p = Path::new("programs/build/x.bork");
+        let ok = CachedBuild { bin: PathBuf::from("x"), code: Some(0), signal: None, stderr: String::new(), timed_out: false, exists: true };
+        assert!(verify_build_ok(&ok, p).is_ok());
+        assert!(verify_build_ok(&CachedBuild { code: Some(1), ..ok }, p).is_err());
+        let missing = CachedBuild { bin: PathBuf::from("x"), code: Some(0), signal: None, stderr: String::new(), timed_out: false, exists: false };
+        assert!(verify_build_ok(&missing, p).is_err());
+        let signaled = CachedBuild { bin: PathBuf::from("x"), code: None, signal: Some(11), stderr: String::new(), timed_out: false, exists: true };
+        assert!(verify_build_ok(&signaled, p).is_err());
+        let timeout = CachedBuild { bin: PathBuf::from("x"), code: None, signal: None, stderr: "timeout".into(), timed_out: true, exists: false };
+        assert!(verify_build_ok(&timeout, p).is_err());
+        assert!(verify_build_failed(&timeout, p, &[]).is_err());
+        let fail_ok = CachedBuild { bin: PathBuf::from("x"), code: Some(1), signal: None, stderr: "boom".into(), timed_out: false, exists: false };
+        assert!(verify_build_failed(&fail_ok, p, &["boom".into()]).is_ok());
+        assert!(verify_build_failed(&fail_ok, p, &["other".into()]).is_err());
+        let fail_zero = CachedBuild { bin: PathBuf::from("x"), code: Some(0), signal: None, stderr: "boom".into(), timed_out: false, exists: false };
+        assert!(verify_build_failed(&fail_zero, p, &["boom".into()]).is_err());
+        let fail_bin = CachedBuild { bin: PathBuf::from("x"), code: Some(1), signal: None, stderr: "boom".into(), timed_out: false, exists: true };
+        assert!(verify_build_failed(&fail_bin, p, &["boom".into()]).is_err());
+        let fail_sig = CachedBuild { bin: PathBuf::from("x"), code: None, signal: Some(11), stderr: "boom".into(), timed_out: false, exists: false };
+        assert!(verify_build_failed(&fail_sig, p, &["boom".into()]).is_err());
+
+        let exp = vec!["a".to_string(), "b".to_string()];
+        assert!(verify_exact_set("t", &exp, &["b".into(), "a".into()]).is_ok());
+        assert!(verify_exact_set("t", &exp, &["a".into()]).is_err(), "missing program/mode");
+        assert!(verify_exact_set("t", &exp, &["a".into(), "a".into()]).is_err(), "duplicate program/mode");
+        assert!(verify_exact_set("t", &exp, &["a".into(), "b".into(), "c".into()]).is_err(), "extra entry");
+
+        let modes: Vec<String> = crate::common::ALL_MODES.iter().map(|(t, ..)| (*t).to_string()).collect();
+        assert_eq!(modes.len(), 5);
+        assert!(verify_exact_set("modes", &modes, &modes[..4]).is_err(), "skipped runtime mode must fail");
+
+        let mut hang = Command::new("sh");
+        hang.args(["-c", "sleep 5"]);
+        let err = run_with_timeout(&mut hang, Duration::from_millis(100)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
     }
 }

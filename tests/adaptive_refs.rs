@@ -152,10 +152,12 @@ mod common;
 /// is set or removed explicitly.
 #[cfg(feature = "codegen")]
 mod cli {
-    use super::common::{gc_stats, parse_audit_report};
-    use std::collections::BTreeSet;
+    use super::common::{gc_stats, parse_audit_report, run_with_timeout, unique_scratch_dir};
+    use std::collections::{BTreeSet, HashMap};
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
 
     fn bork() -> PathBuf {
         PathBuf::from(env!("CARGO_BIN_EXE_bork"))
@@ -165,22 +167,61 @@ mod cli {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("programs/build/adaptive_refs").join(name)
     }
 
+    fn run_root() -> &'static Path {
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        ROOT.get_or_init(|| unique_scratch_dir("bork-adaptive-refs")).as_path()
+    }
+
     fn scratch(name: &str) -> PathBuf {
         // One directory per test invocation (test name + process id): parallel tests that build the same fixture never share a binary.
         let thread = std::thread::current();
-        let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-adaptive-refs").join(format!("{}-{}", thread.name().unwrap_or("t").replace("::", "-"), std::process::id()));
+        let dir = run_root().join(thread.name().unwrap_or("t").replace("::", "-"));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(name)
     }
 
-    fn build(name: &str, debug: bool) -> (std::process::Output, PathBuf) {
-        let bin = scratch(&format!("{name}{}", if debug { "-g" } else { "" }));
-        let mut command = Command::new(bork());
-        command.arg("build");
-        if debug {
-            command.arg("-g");
-        }
-        (command.arg("-o").arg(&bin).arg(fixture(name)).output().unwrap(), bin)
+    struct CachedBuild {
+        bin: PathBuf,
+        ok: bool,
+        code: Option<i32>,
+        stderr: String,
+        exists: bool,
+    }
+
+    /// Compiles each adaptive fixture once per `(debug, name)` in this test process.
+    fn build_cached(name: &str, debug: bool) -> Arc<OnceLock<CachedBuild>> {
+        static CACHE: OnceLock<Mutex<HashMap<(bool, String), Arc<OnceLock<CachedBuild>>>>> = OnceLock::new();
+        let slot = {
+            let mut map = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+            map.entry((debug, name.to_string())).or_insert_with(|| Arc::new(OnceLock::new())).clone()
+        };
+        slot.get_or_init(|| {
+            let dir = run_root().join(format!("{}_{}", if debug { "debug" } else { "release" }, name.trim_end_matches(".bork")));
+            std::fs::create_dir_all(&dir).unwrap();
+            let bin = dir.join("program");
+            let mut command = Command::new(bork());
+            command
+                .current_dir(&dir)
+                .env_remove("BORK_ADAPTIVE_GC")
+                .env_remove("BORK_ADAPTIVE_GC_EAGER")
+                .env_remove("BORK_ARENA_STATS")
+                .env_remove("BORK_LEASE_AUDIT")
+                .arg("build");
+            if debug {
+                command.arg("-g");
+            }
+            match run_with_timeout(command.arg("-o").arg(&bin).arg(fixture(name)), Duration::from_secs(120)) {
+                Ok(out) => CachedBuild {
+                    exists: bin.exists(),
+                    ok: out.status.success() && bin.exists(),
+                    code: out.status.code(),
+                    stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+                    bin,
+                },
+                Err(err) => CachedBuild { bin, ok: false, code: None, stderr: err, exists: false },
+            }
+        });
+        slot
     }
 
     struct Run {
@@ -200,8 +241,10 @@ mod cli {
 
     /// Runs `bin` with the collector state, the audit and the stats given explicitly, never inherited.
     fn run(bin: &Path, debug: bool, collector: Collector) -> Run {
+        let cwd = bin.parent().unwrap().join(format!("cwd_{}_{}", if debug { "d" } else { "r" }, match collector { Collector::Off => "off", Collector::Pending => "pending", Collector::Eager => "eager" }));
+        std::fs::create_dir_all(&cwd).unwrap();
         let mut command = Command::new(bin);
-        command.env("BORK_ARENA_STATS", "1");
+        command.current_dir(&cwd).env("BORK_ARENA_STATS", "1");
         match collector {
             Collector::Off => command.env_remove("BORK_ADAPTIVE_GC").env_remove("BORK_ADAPTIVE_GC_EAGER"),
             Collector::Pending => command.env("BORK_ADAPTIVE_GC", "tracing").env_remove("BORK_ADAPTIVE_GC_EAGER"),
@@ -212,7 +255,7 @@ mod cli {
         } else {
             command.env_remove("BORK_LEASE_AUDIT");
         }
-        let out = command.output().unwrap();
+        let out = run_with_timeout(&mut command, Duration::from_secs(60)).unwrap();
         Run { code: out.status.code(), stdout: String::from_utf8_lossy(&out.stdout).into_owned(), stderr: String::from_utf8_lossy(&out.stderr).into_owned() }
     }
 
@@ -414,17 +457,18 @@ mod cli {
         let mut seen: BTreeSet<(&'static str, bool, Collector)> = BTreeSet::new();
         for row in ROWS {
             for debug in [false, true] {
-                let (built, bin) = build(row.fixture, debug);
-                if !built.status.success() {
-                    failures.push(format!("{} (debug={debug}): build failed:\n{}", row.fixture, String::from_utf8_lossy(&built.stderr)));
+                let slot = build_cached(row.fixture, debug);
+                let built = slot.get().unwrap();
+                if !built.ok {
+                    failures.push(format!("{} (debug={debug}): build failed (code={:?}, exists={}):\n{}", row.fixture, built.code, built.exists, built.stderr));
                     continue;
                 }
                 for collector in [Collector::Off, Collector::Pending, Collector::Eager] {
                     assert!(seen.insert((row.fixture, debug, collector)), "duplicate configuration key: {} debug={debug} {collector:?}", row.fixture);
-                    let r = run(&bin, debug, collector);
+                    let r = run(&built.bin, debug, collector);
                     let gc = r.stderr.lines().find(|l| l.starts_with("bork gc stats:")).map_or("-".to_string(), |l| l.trim_start_matches("bork gc stats: ").to_string());
                     let audit = r.stderr.lines().find(|l| l.starts_with("BORK_LEASE_AUDIT ordered_leases=")).map_or("-".to_string(), |l| l.trim_start_matches("BORK_LEASE_AUDIT ").to_string());
-                    report.push(format!("| {} | {} | {:?} | {} | {} | {:?} | {} | {} |", row.fixture, if debug { "debug" } else { "release" }, collector, built.status.code().unwrap_or(-1), r.code.map_or("signal".to_string(), |c| c.to_string()), r.stdout, gc, audit));
+                    report.push(format!("| {} | {} | {:?} | {} | {} | {:?} | {} | {} |", row.fixture, if debug { "debug" } else { "release" }, collector, built.code.unwrap_or(-1), r.code.map_or("signal".to_string(), |c| c.to_string()), r.stdout, gc, audit));
                     if let Err(e) = verify(&row.expected(debug, collector), &r) {
                         failures.push(format!("ROW {} (debug={debug}, collector={collector:?}): {e}", row.fixture));
                     }
@@ -485,14 +529,16 @@ mod cli {
     #[test]
     fn a_swapped_lease_class_is_detected() {
         let adaptive = ROWS.iter().find(|r| r.fixture == "weak_live_to_ref.bork").unwrap();
-        let (_, bin) = build(adaptive.fixture, true);
-        let r = run(&bin, true, Collector::Pending);
+        let slot = build_cached(adaptive.fixture, true);
+        let built = slot.get().unwrap();
+        assert!(built.ok, "{}: {}", adaptive.fixture, built.stderr);
+        let r = run(&built.bin, true, Collector::Pending);
         verify(&adaptive.expected(true, Collector::Pending), &r).unwrap();
         let swapped = Row { adaptive: false, hidden: true, ..row(adaptive.fixture, adaptive.exit, adaptive.stdout, false) };
         let err = verify(&swapped.expected(true, Collector::Pending), &r).unwrap_err();
         assert!(err.contains("lease classes") && err.contains("adaptive_backward_leases"), "{err}");
         let undrained = Row { retained_off: true, ..row(adaptive.fixture, adaptive.exit, adaptive.stdout, true) };
-        assert!(verify(&undrained.expected(true, Collector::Off), &run(&bin, true, Collector::Off)).unwrap_err().contains("outstanding"));
+        assert!(verify(&undrained.expected(true, Collector::Off), &run(&built.bin, true, Collector::Off)).unwrap_err().contains("outstanding"));
     }
 
     /// The discriminating phase of `weak_live_to_ref`: the same program with a plain `ArenaRef` slot (no conversion, a Weak that
@@ -513,9 +559,9 @@ mod cli {
     #[test]
     fn every_fixture_builds_through_the_public_cli() {
         for row in ROWS {
-            let (out, bin) = build(row.fixture, false);
-            assert!(out.status.success(), "{}: public build failed:\n{}", row.fixture, String::from_utf8_lossy(&out.stderr));
-            assert!(bin.exists(), "{}: no binary produced", row.fixture);
+            let slot = build_cached(row.fixture, false);
+            let built = slot.get().unwrap();
+            assert!(built.ok, "{}: public build failed (code={:?}, exists={}):\n{}", row.fixture, built.code, built.exists, built.stderr);
         }
     }
 
