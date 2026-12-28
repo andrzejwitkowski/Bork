@@ -85,6 +85,24 @@ fn a_generic_parameter_is_called_many_times_and_moved_once() {
     refused("class Box<T> { v: T }\nfun take<T>(b: Box<T>): T { return b.v }\nfun main(): i32 {\n val b = Box(mk())\n val f = take(b)\n return f()\n}", "cannot take an `FnMut` out of field `v`");
 }
 
+/// The view is judged where its contract is known: on the generic body for a bound `F: FnMut`. A bare `T` cannot be called, and
+/// a view of it hands nobody a way to call it, so there is nothing for an instance to add.
+#[test]
+fn a_view_of_a_generic_parameter_gives_no_second_owner() {
+    let generic = |params: &str, body: &str| format!("fun go<{params}>({body}\n}}\nfun main(): i32 {{\n return go(mk())\n}}");
+    let bound = |body: &str| generic("F: FnMut() -> i32", &format!("f: F): i32 {{\n {body}"));
+    refused(&bound("val g = { -> f() }\n val u = f\n return g() + u()"), VIEWED);
+    refused(&bound("val g = { ->\n val h = { -> f() }\n h() }\n val u = f\n return g() + u()"), VIEWED);
+    refused(&bound("val g = { ->\n val h = { -> f() }\n val u = move f\n h() + u() }\n return g()"), VIEWED);
+    accepted(&bound("val g = { -> f() }\n return g() + g() + f()"));
+    // The binding, not the name: the inner `f` is another one.
+    accepted(&bound("if (true) {\n val f = mk()\n val g = { -> f() }\n val a = g()\n }\n val u = f\n return u()"));
+    // A bare `T`: the body cannot call it through a view, and moving it out of one is refused on the instance.
+    accepted("fun go<T>(x: T): i32 {\n val g = { -> val r = &x\n 1 }\n val y = x\n return g()\n}\nfun main(): i32 {\n return go(mk())\n}");
+    refused("fun go<T>(x: T, run: (&T) -> i32): i32 {\n val g = { -> run(&x) }\n val y = x\n return g()\n}\nfun main(): i32 {\n return go(mk(), { r -> r() })\n}", "not callable");
+    refused("fun go<T>(x: T, run: (T) -> i32): i32 {\n val g = { -> run(x) }\n return g()\n}\nfun main(): i32 {\n return go(mk(), { h -> h() })\n}", "may run again");
+}
+
 #[test]
 fn an_fnonce_contract_stays_one_call_for_a_literal_that_only_writes() {
     let literal = "{ -> n = n + 1\n n }";

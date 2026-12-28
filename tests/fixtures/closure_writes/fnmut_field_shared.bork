@@ -1,0 +1,24 @@
+// exit: 123
+// #583: aliases of an object call the one closure it owns, so they see one state
+class H { cb: FnMut() -> i32 }
+fun mk(): H {
+    var n = 0
+    return H(move (n) { ->
+        n = n + 1
+        n
+    })
+}
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    val h = mk()
+    val j = h
+    val a = h.cb()
+    val z = other(1)
+    val b = j.cb()
+    val c = h.cb()
+    return a * 100 + b * 10 + c
+}

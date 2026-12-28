@@ -50,21 +50,34 @@ impl HirExpr {
 /// What a rewrite collects of [`HirExpr::owner_takes`]. Children are visited before their parents, so the read of a field that
 /// a `Call` then turns out to call is withdrawn there: calling an `FnMut` leaves it where it is.
 #[derive(Default)]
-pub(crate) struct OwnerTakes(Vec<(*const HirExpr, String, Option<Span>)>);
+pub(crate) struct OwnerTakes {
+    /// In the order found; a withdrawn one leaves a hole.
+    found: Vec<Option<(String, Option<Span>)>>,
+    /// Where each `FnMut` field read stands in `found`, until the `Call` that calls it asks.
+    fields: std::collections::HashMap<*const HirExpr, usize>,
+}
 
 impl OwnerTakes {
     pub(crate) fn visit(&mut self, e: &HirExpr, owner: impl Fn(TyId) -> Option<&'static str>) {
         if let HirExprKind::Call { callee, .. } = &e.kind {
             if matches!(&callee.kind, HirExprKind::ObjectField { field_ty, .. } if owner(*field_ty) == Some("FnMut")) {
-                let callee: *const HirExpr = &**callee;
-                self.0.retain(|(read, ..)| *read != callee);
+                if let Some(at) = self.fields.remove(&(&**callee as *const HirExpr)) {
+                    #[cfg(test)]
+                    takes::touched(1);
+                    self.found[at] = None;
+                }
             }
         }
-        self.0.extend(e.owner_takes(owner).into_iter().map(|(message, span)| (e as *const HirExpr, message, span)));
+        for found in e.owner_takes(&owner) {
+            if matches!(e.kind, HirExprKind::ObjectField { .. }) {
+                self.fields.insert(e, self.found.len());
+            }
+            self.found.push(Some(found));
+        }
     }
 
     pub(crate) fn finish(self) -> impl Iterator<Item = (String, Option<Span>)> {
-        self.0.into_iter().map(|(_, message, span)| (message, span))
+        self.found.into_iter().flatten()
     }
 }
 
@@ -134,6 +147,13 @@ pub(crate) mod takes {
         pub(crate) static OFF: Cell<bool> = const { Cell::new(false) };
         /// Types asked about, and patterns looked into.
         pub(crate) static WORK: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    }
+    thread_local! {
+        /// Entries a withdrawal looked at.
+        pub(crate) static TOUCHED: Cell<usize> = const { Cell::new(0) };
+    }
+    pub(super) fn touched(entries: usize) {
+        TOUCHED.set(TOUCHED.get() + entries);
     }
     pub(super) fn count(types: usize, patterns: usize) {
         WORK.set((WORK.get().0 + types, WORK.get().1 + patterns));
@@ -332,6 +352,20 @@ mod tests {
 
     /// The rule for an `FnOnce` in a container asks one question for each read of a field, `!!`, `?:` and name in a pattern, looks into each pattern once, and asks nothing of a body that
     /// has none of these. No walk is added for it: `a_body_is_settled_in_one_walk_and_each_instance_in_one` counts those.
+    #[test]
+    fn withdrawing_a_called_field_costs_one_entry_and_keeps_the_order() {
+        for n in [10usize, 1000] {
+            let lines: String = (0..n).map(|i| format!("    val g{i} = h.cb\n    s = s + h.cb()\n")).collect();
+            let source = format!("class H {{ cb: FnMut() -> i32 }}\nfun main(): i32 {{\n    var n = 0\n    val h = H(move (n) {{ -> n = n + 1\n        n }})\n    var s = 0\n{lines}    return s\n}}\n");
+            takes::TOUCHED.set(0);
+            let checked = crate::typeck::check_with_members(&crate::parse(&source).unwrap());
+            assert_eq!(takes::TOUCHED.get(), n, "one entry for each call");
+            let at: Vec<usize> = checked.diagnostics.iter().filter(|d| d.message.contains("out of field `cb`")).filter_map(|d| d.span.map(|s| s.start)).collect();
+            assert_eq!(at.len(), n, "the reads stay, the calls go");
+            assert!(at.windows(2).all(|w| w[0] < w[1]), "in source order");
+        }
+    }
+
     #[test]
     fn the_rule_for_an_fnonce_asks_once_for_each_place() {
         use crate::hir::HirArm;
