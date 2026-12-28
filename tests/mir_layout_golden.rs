@@ -9,6 +9,8 @@ use bork::frontend::check;
 use bork::mir::layout::{DataLayout, Layouts};
 use bork::mono::monomorphize;
 
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -29,14 +31,13 @@ fn render() -> String {
     collect(&root().join("programs/build"), &mut files);
     let mut rels: Vec<String> = files.iter().map(|p| p.strip_prefix(root()).unwrap().to_string_lossy().replace('\\', "/")).collect();
     rels.sort();
-    let mut out = String::new();
-    for rel in rels {
-        let mut result = check(&fs::read_to_string(root().join(&rel)).unwrap());
+    common::parallel_map_sorted(&rels, 4, |rel| {
+        let mut result = check(&fs::read_to_string(root().join(rel)).unwrap());
         if !result.is_ok() {
-            continue;
+            return String::new();
         }
         let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
-        let Ok(mono) = monomorphize(&hir, &mut result.tcx, &report) else { continue };
+        let Ok(mono) = monomorphize(&hir, &mut result.tcx, &report) else { return String::new() };
         let ls = Layouts::new(&result.tcx, &mono.hir, DataLayout::default());
         let mut body = String::new();
         for c in &mono.hir.classes {
@@ -54,11 +55,9 @@ fn render() -> String {
                 None => body.push_str(&format!("enum {} unsupported\n", e.name)),
             }
         }
-        if !body.is_empty() {
-            out.push_str(&format!("== {rel}\n{body}"));
-        }
-    }
-    out
+        if body.is_empty() { String::new() } else { format!("== {rel}\n{body}") }
+    })
+    .concat()
 }
 
 #[test]

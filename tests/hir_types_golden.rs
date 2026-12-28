@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use bork::frontend::check;
 use bork::BindingKind;
 
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -36,12 +38,12 @@ fn render() -> String {
         .collect();
     rels.sort();
 
-    let mut out = String::new();
-    for rel in rels {
-        let source = fs::read_to_string(root().join(&rel)).unwrap();
+    common::parallel_map_sorted(&rels, 4, |rel| {
+        let source = fs::read_to_string(root().join(rel)).unwrap();
         let result = check(&source);
         assert!(result.is_ok(), "{rel}: frontend rejected a passing sample: {:?}", result.diagnostics);
         let tcx = &result.tcx;
+        let mut out = String::new();
         for f in &result.hir.as_ref().expect("hir present when ok").functions {
             let params: Vec<String> = f
                 .params
@@ -53,8 +55,9 @@ fn render() -> String {
                 .collect();
             out.push_str(&format!("{rel}::{}({}) -> {}\n", f.name, params.join(", "), tcx.display(f.return_ty)));
         }
-    }
-    out
+        out
+    })
+    .concat()
 }
 
 #[test]

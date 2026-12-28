@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use bork::frontend::check;
 
+mod common;
+
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -23,11 +25,11 @@ fn ast_and_hir_peel_counts_agree_on_the_corpus() {
     for suite in ["check", "build"] {
         collect(&programs.join(suite), &mut files);
     }
-    let mut compared = 0;
-    for file in files {
-        let source = fs::read_to_string(&file).unwrap();
+    let compared: usize = common::parallel_map_sorted(&files, 4, |file| {
+        let source = fs::read_to_string(file).unwrap();
         let ast = bork::parse(&source).expect("corpus sample parses");
         let hir = check(&source).hir.expect("passing sample has HIR");
+        let mut count = 0;
         let ast_bodies = ast
             .functions
             .iter()
@@ -42,8 +44,11 @@ fn ast_and_hir_peel_counts_agree_on_the_corpus() {
             let (_, ast_peeled) = bork::ast::peel_blocks(ast_body);
             let (_, hir_peeled) = bork::hir::peel_blocks(&hir_fn.body);
             assert_eq!(ast_peeled, hir_peeled, "{}: {name}", file.display());
-            compared += 1;
+            count += 1;
         }
-    }
+        count
+    })
+    .into_iter()
+    .sum();
     assert!(compared > 0, "no function bodies were compared");
 }

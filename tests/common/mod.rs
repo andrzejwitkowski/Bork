@@ -275,4 +275,33 @@ pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
     verify_exact_set(&format!("{name} modes"), &expected, &ran_modes).unwrap();
 }
 
+/// Maps `items` across up to `max_workers` threads while returning results in exact input order.
+pub fn parallel_map_sorted<T: Sync, R: Send>(items: &[T], max_workers: usize, f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).min(max_workers.max(1)).min(items.len());
+    let next = AtomicUsize::new(0);
+    let out = Mutex::new(Vec::with_capacity(items.len()));
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(idx) else { break };
+                    local.push((idx, f(item)));
+                }
+                out.lock().unwrap().extend(local);
+            });
+        }
+    });
+    let mut out = out.into_inner().unwrap();
+    out.sort_by_key(|(idx, _)| *idx);
+    out.into_iter().map(|(_, value)| value).collect()
+}
+
 pub mod gate_fixtures;

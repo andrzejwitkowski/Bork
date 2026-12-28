@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 
 use bork::lsp::{analyze_source, byte_offset_to_position, hover};
 
+mod common;
+
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
@@ -30,9 +32,6 @@ fn fnv(hash: &mut u64, bytes: &[u8]) {
 }
 
 fn render() -> String {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Mutex;
-
     let mut files = Vec::new();
     collect(&root().join("programs"), &mut files);
     let mut rels: Vec<String> = files
@@ -41,36 +40,21 @@ fn render() -> String {
         .collect();
     rels.sort();
 
-    let workers = std::thread::available_parallelism().map_or(2, |n| n.get().min(4)).min(rels.len().max(1));
-    let next = AtomicUsize::new(0);
-    let lines = Mutex::new(Vec::with_capacity(rels.len()));
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    let idx = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(rel) = rels.get(idx) else { break };
-                    let source = fs::read_to_string(root().join(rel)).unwrap();
-                    let analysis = analyze_source(&source);
-                    let (mut hits, mut hash) = (0, 0xcbf29ce484222325u64);
-                    for offset in (0..=source.len()).filter(|o| source.is_char_boundary(*o)) {
-                        let position = byte_offset_to_position(&source, offset);
-                        if let Some(text) = hover(&analysis, &source, position) {
-                            hits += 1;
-                            fnv(&mut hash, &(offset as u64).to_le_bytes()); // fixed width: same hash on 32-bit
-                            fnv(&mut hash, text.as_bytes());
-                        }
-                    }
-                    local.push((idx, format!("{rel}: hits={hits} hash={hash:016x}\n")));
-                }
-                lines.lock().unwrap().extend(local);
-            });
+    common::parallel_map_sorted(&rels, 4, |rel| {
+        let source = fs::read_to_string(root().join(rel)).unwrap();
+        let analysis = analyze_source(&source);
+        let (mut hits, mut hash) = (0, 0xcbf29ce484222325u64);
+        for offset in (0..=source.len()).filter(|o| source.is_char_boundary(*o)) {
+            let position = byte_offset_to_position(&source, offset);
+            if let Some(text) = hover(&analysis, &source, position) {
+                hits += 1;
+                fnv(&mut hash, &(offset as u64).to_le_bytes()); // fixed width: same hash on 32-bit
+                fnv(&mut hash, text.as_bytes());
+            }
         }
-    });
-    let mut lines = lines.into_inner().unwrap();
-    lines.sort_by_key(|(idx, _)| *idx);
-    lines.into_iter().map(|(_, line)| line).collect()
+        format!("{rel}: hits={hits} hash={hash:016x}\n")
+    })
+    .concat()
 }
 
 #[test]
