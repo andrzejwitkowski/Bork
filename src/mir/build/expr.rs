@@ -376,7 +376,7 @@ impl<'a> FnBuilder<'a> {
 
     /// Whether `l` is a captured variable this closure body holds by address or in its environment. The captures are the
     /// first parameters, right after the return local.
-    pub(super) fn holds_captured(&self, l: Local) -> bool {
+    fn holds_captured(&self, l: Local) -> bool {
         let k = (l.0 as usize).checked_sub(1);
         k.is_some_and(|k| self.function.env_modes.get(k).is_some_and(|m| *m != crate::hir::CaptureMode::ByValue))
     }

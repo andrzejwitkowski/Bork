@@ -166,13 +166,13 @@ impl<'a> FnBuilder<'a> {
     }
 
     /// Whether a handle made for `arena` is certainly made for a place that is not younger than the region around the block at `at`.
-    /// The home of a variable is what lowering makes it (`capture_homes`, `ref_homes`): the environment's arena for a capture,
-    /// else that of the region a reference or an array is declared in. An object's is read from its value, as `ObjectArena` is.
+    /// The home of a reference or an array is what lowering makes it: that of the region it is declared in (`ref_homes`), or the environment's for a capture,
+    /// a parameter of region 0 here and older than the body either way. An object's is read from its value, as `ObjectArena` is.
     fn stays(&self, arena: &ArenaTarget, at: &Leaf) -> bool {
         match arena {
             ArenaTarget::Home(l) => {
                 let d = &self.locals[l.0 as usize];
-                (self.tcx.is_managed_ref(d.ty) || self.tcx.is_array(d.ty)) && (self.holds_captured(*l) || self.is_around(&ArenaTarget::Region(d.region), at))
+                (self.tcx.is_managed_ref(d.ty) || self.tcx.is_array(d.ty)) && self.is_around(&ArenaTarget::Region(d.region), at)
             }
             a => self.is_around(a, at),
         }

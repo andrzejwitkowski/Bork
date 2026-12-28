@@ -30,6 +30,7 @@ def runs(names):
     return ["cargo", "test", "--features", "codegen", "--test", "block_values", "every_fixture"], {"BLOCK_VALUES": names}, "every_fixture_runs_clean_in_all_modes"
 
 
+UNKNOWN = "what_goes_to_a_place_of_unknown_age_is_not_handed_out"
 ONCE = "only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once"
 SLOT = "a_new_observation_in_the_slot_does_not_renew_what_the_old_one_kept"
 REACHED = "what_is_reached_from_an_observed_object_depends_on_the_observation_too"
@@ -150,7 +151,7 @@ runner.MUTATIONS = [
     ("a returned conversion is made for the loop", "src/mir/build/expr.rs", "if self.returned.contains(&e.id) { ArenaTarget::ResultSink } else { self.sink.clone() }", "self.sink.clone()", runs("returned_in_a_loop_as_the_other_kind")),
     ("a conversion is where the returned value begins", LEAVE, "            return self.note_returned(inner);\n", "            let _ = inner;\n", runs("returned_in_a_loop_and_converted")),
     ("a call is handed on for where the value goes", LEAVE, "                Some(given) => given.clone(),", "                Some(_) => at.into,", mir(FROZEN)),
-    ("a name from before the block is made anew", LEAVE, "if self.is_before(l, &at) || !self.in_if_val(", "if !self.in_if_val(", mir("a_name_from_before_an_if_val_is_handed_on_as_it_is")),
+    ("a name from before the block is made anew", LEAVE, "if self.is_before(l, &at) {", "if false {", mir("a_name_from_before_an_if_val_is_handed_on_as_it_is")),
     ("the left side of `?:` is always for the target", LEAVE, "Some(here) if self.younger(sink, here) =>", "Some(here) if false && self.younger(sink, here) =>", runs("left_of_elvis_for_a_younger_target")),
     ("the left side of `?:` is never for the target", LEAVE, "Some(here) if self.younger(sink, here) =>", "Some(here) if true || self.younger(sink, here) =>", runs("left_of_elvis_for_a_younger_target")),
     ("an arena of any region is younger", LEAVE, "self.made_with.get(&Local(*n)) == Some(&here)", "{ let _ = here; self.made_with.contains_key(&Local(*n)) }", mir("a_target_is_younger_only_than_the_region_it_was_made_in")),
@@ -176,6 +177,13 @@ runner.MUTATIONS = [
     ("a kept handle holds one lease more", REFOPS, "        let kept = self.builder.get_insert_block().expect(\"positioned in a block\");\n",
      "        let reference = { let more = self.ref_clone(f, reference)?; let _ = more; reference };\n        let kept = self.builder.get_insert_block().expect(\"positioned in a block\");\n", runs("kept_counts")),
     ("codegen forgets the flag", LOWER, "let r = if *keep {", "let r = if false && *keep {", runs("kept_from_calls")),
+    # --- #534: a plain block ---
+    ("a plain block hands on no call", LEAVE, "|| (r != at.region && self.stays(&target, at))", "", runs("issue_534")),
+    ("a call is handed on to a place of any age", LEAVE, "r != at.region && self.stays(&target, at)", "r != at.region", mir(UNKNOWN)),
+    ("a plain block hands on no name", LEAVE, "} else if self.ends_before(declared, &at) && self.stays(&self.sink, &at) {", "} else if false {", runs("name_of_the_block")),
+    ("a name is handed to a place of any age", LEAVE, " && self.stays(&self.sink, &at) {", " {", mir(UNKNOWN)),
+    ("a name is handed on whether an arena ends or not", LEAVE, "between.iter().any(|o| o.pushed)", "between.iter().any(|_| true) || true", mir(ONCE)),
+    ("the home of a variable is no place", LEAVE, "&& self.is_around(&ArenaTarget::Region(d.region), at)", "&& false", runs("call_out_of_a_block")),
 ]
 
 if __name__ == "__main__":

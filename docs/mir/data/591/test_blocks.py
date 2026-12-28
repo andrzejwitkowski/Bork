@@ -64,7 +64,7 @@ class Sets(unittest.TestCase):
         self.assertEqual(sum(n.startswith('elvis') for n in LIMITS), 8)
         self.assertLessEqual(LIMITS.keys(), set(self.names))
         self.assertTrue(all(LIMITS[n] != expected(n) for n in LIMITS))
-        self.assertEqual(sum(known_refusal(n) is not None for n in self.names), 126)
+        self.assertEqual(sum(known_refusal(n) is not None for n in self.names), 20)
         self.assertFalse(any(known_refusal(n) for n in self.names if n in LIMITS or n.endswith('|twin')))
 
     def test_a_missing_twin_and_an_empty_run_are_not_right(self):
