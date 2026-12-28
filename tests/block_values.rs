@@ -42,22 +42,14 @@ fn every_fixture_runs_clean_in_all_modes() {
             both(&src).map(|(kind, src)| (format!("{name}_{kind}"), src, want))
         })
         .collect();
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let failed = std::sync::Mutex::new(Vec::new());
-    std::thread::scope(|s| {
-        for _ in 0..2 {
-            s.spawn(|| {
-                while let Some((name, src, want)) = runs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
-                    if let Err(e) = std::panic::catch_unwind(|| common::run_all_modes(name, src, *want)) {
-                        let message = e.downcast_ref::<String>().cloned().unwrap_or_default();
-                        failed.lock().unwrap().push(format!("{name}: {}", message.lines().take(2).collect::<Vec<_>>().join(" ")));
-                    }
-                }
-            });
-        }
-    });
-    let mut failed = failed.into_inner().unwrap();
-    failed.sort();
+    let failed: Vec<String> = common::parallel_map_sorted(&runs, 2, |(name, src, want)| {
+        let e = std::panic::catch_unwind(|| common::run_all_modes(name, src, *want)).err()?;
+        let message = e.downcast_ref::<String>().cloned().unwrap_or_default();
+        Some(format!("{name}: {}", message.lines().take(2).collect::<Vec<_>>().join(" ")))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
     assert!(failed.is_empty(), "{} of {} programs fail:\n{}", failed.len(), runs.len(), failed.join("\n"));
 }
 
