@@ -1,0 +1,15 @@
+// exit: 7
+// An array literal is allocated where the value goes.
+class N { id: i32 }
+class K { id: i32
+ peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(k: K): K { return k }
+fun make(): ArenaRef<N> { return N(7) }
+fun main(): i32 {
+    val r: ArenaRef<N> = if (true) {
+        val v: [ArenaRef<N>; 2] = [make(), make()]
+        v[0]
+    } else { None }
+    return idOf(r)
+}

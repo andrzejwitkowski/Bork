@@ -92,6 +92,9 @@ impl<'a> FnBuilder<'a> {
                     index: None,
                 };
                 self.note_array_view(local, value, span)?;
+                if local_kind == LocalKind::Val {
+                    self.note_origin(local, value);
+                }
                 self.stmt_with(StmtKind::Assign(Place::local(local), Rvalue::Use(v)), span, Some(value.id), Some(label));
                 self.register_ref_local(local, *ty, span);
                 self.declare(name, local);

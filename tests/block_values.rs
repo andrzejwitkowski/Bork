@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use bork::frontend::{check, CheckResult};
 use bork::mir::body::*;
-use bork::mir::build::build_program;
+use bork::mir::build::{build_program, build_program_for_planner};
+use bork::mir::plan::derive_memory_plan;
 use bork::mir::safepoint::verify_executable_with;
 use bork::mir::Summaries;
 
@@ -58,6 +59,77 @@ fn every_fixture_runs_clean_in_all_modes() {
     let mut failed = failed.into_inner().unwrap();
     failed.sort();
     assert!(failed.is_empty(), "{} of {} programs fail:\n{}", failed.len(), runs.len(), failed.join("\n"));
+}
+
+/// The transfers out of an `if` or a `when`: rehomes made in a region of one, with the region they name. The arm of an `if val` has its own.
+fn transfers(body: &Body) -> Vec<(RegionId, RegionId)> {
+    let named = |s: &Statement| if let StmtKind::Ref(RefOp::Rehome { owner: ArenaTarget::Region(to), .. }) = &s.kind { Some((s.region, *to)) } else { None };
+    body.blocks.iter().flat_map(|x| &x.stmts).filter_map(named).filter(|(from, _)| is_arm(body, *from)).collect()
+}
+
+fn is_arm(body: &Body, r: RegionId) -> bool {
+    ["IfThen", "IfElse", "MatchArm"].contains(&format!("{:?}", body.regions[r.0 as usize].site).as_str())
+}
+
+/// The fixtures in which a block hands out a handle of its own, how often the MIR does it, and the region the outermost block stands in. In
+/// every other one the handle is good as it is: the object is from before the block, a borrow of such a one, a literal, or in an `if val`.
+const HANDED_OUT: &[(&str, usize, u32)] = &[
+    ("borrow_of_block_object", 1, 0),
+    ("both_arms", 2, 0),
+    ("counts_if", 1, 0),
+    ("elvis_left", 1, 0),
+    ("elvis_right", 1, 0),
+    ("field_of_a_temporary", 1, 0),
+    ("field_through_two_blocks", 1, 0),
+    ("if_field", 1, 0),
+    // The arm of the `if val`, which hands the value on.
+    ("if_in_ifval", 1, 1),
+    ("in_a_loop", 1, 1),
+    ("left_side_two_deep", 1, 0),
+    // Not the arena of the object the value is stored into.
+    ("nested_left_side", 1, 0),
+    ("nested_left_side_none", 1, 0),
+    ("object_moved_in", 1, 0),
+    ("outer_block_object", 1, 0),
+    ("when_field", 1, 0),
+];
+
+fn fixtures() -> Vec<(String, &'static str, String)> {
+    let mut names: Vec<PathBuf> = fs::read_dir(dir()).unwrap().map(|e| e.unwrap().path()).collect();
+    names.sort();
+    let name = |p: &PathBuf| p.file_stem().unwrap().to_string_lossy().into_owned();
+    names.iter().flat_map(|p| both(&fs::read_to_string(p).unwrap()).map(|(kind, src)| (name(p), kind, src))).collect()
+}
+
+#[test]
+fn only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once() {
+    for (name, kind, src) in fixtures() {
+        let (res, bodies) = front(&src);
+        let sums = Summaries::of(&bodies, &res.tcx);
+        let findings: Vec<String> = bodies.iter().flat_map(|b| verify_executable_with(b, &res.tcx, &sums)).map(|e| e.message).collect();
+        assert!(findings.is_empty(), "{name} ({kind}): {findings:?}");
+        let made: Vec<u32> = bodies.iter().flat_map(transfers).map(|(_, to)| to.0).collect();
+        let want = HANDED_OUT.iter().find(|(n, ..)| *n == name).map_or(vec![], |(_, n, to)| vec![*to; *n]);
+        assert_eq!(made, want, "{name} ({kind})");
+    }
+}
+
+/// The transfer is no reason to give an object a longer life: without it the planner decides the same.
+#[test]
+fn the_memory_plan_does_not_depend_on_the_transfer() {
+    for (name, kind, src) in fixtures() {
+        let mut res = check(&src);
+        let (hir, report) = (res.hir.take().unwrap(), res.report.take().unwrap());
+        let mono = bork::mono::monomorphize(&hir, &mut res.tcx, &report).expect("monomorphizes");
+        let mut bodies = build_program_for_planner(&mono, &res.tcx).expect("builds");
+        let with = derive_memory_plan(&bodies, &res.tcx);
+        assert_eq!(mono.memory_plan, with, "{name} ({kind}): the plan the program is built with");
+        for b in &mut bodies {
+            let before = b.clone();
+            without_rehome_if(b, |s| is_arm(&before, s.region));
+        }
+        assert_eq!(derive_memory_plan(&bodies, &res.tcx), with, "{name} ({kind})");
+    }
 }
 
 // --- the verifier on edited MIR ---
@@ -228,9 +300,13 @@ fn insert(b: &mut Body, (i, j): (usize, usize), kind: StmtKind) {
     b.blocks[i].stmts.insert(j, Statement { kind, debug: None, ..like });
 }
 
-/// Takes every rehome out: what was made from one is made from its source.
 fn without_rehome(b: &mut Body) {
-    while let Some((i, j)) = b.blocks.iter().enumerate().find_map(|(i, x)| x.stmts.iter().position(is_rehome).map(|j| (i, j))) {
+    without_rehome_if(b, |_| true);
+}
+
+/// Takes rehomes out: what was made from one is made from its source.
+fn without_rehome_if(b: &mut Body, pick: impl Fn(&Statement) -> bool) {
+    while let Some((i, j)) = b.blocks.iter().enumerate().find_map(|(i, x)| x.stmts.iter().position(|s| is_rehome(s) && pick(s)).map(|j| (i, j))) {
         let StmtKind::Ref(RefOp::Rehome { dst, value: Operand::Move(from), .. }) = b.blocks[i].stmts.remove(j).kind else { unreachable!() };
         for s in &mut b.blocks[i].stmts[j..] {
             if let StmtKind::Assign(_, Rvalue::Use(Operand::Move(p))) = &mut s.kind {

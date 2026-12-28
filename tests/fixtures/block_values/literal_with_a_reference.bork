@@ -1,0 +1,16 @@
+// exit: 7
+// A reference to the object does not change where it lives: nothing is added.
+class N { id: i32 }
+class K { id: i32
+ peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(k: K): K { return k }
+fun main(): i32 {
+    val n: ArenaRef<N> = N(7)
+    val r: ArenaRef<N> = if (true) {
+        val k = K(1, n)
+        val kr: ArenaRef<K> = k
+        k.peer
+    } else { None }
+    return idOf(r)
+}

@@ -1,0 +1,36 @@
+// exit: 51
+// The same with nothing on the left: the right side runs once.
+class Node { id: i32
+ me: ArenaRef<Node> }
+fun same(n: Node): Node { return n }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun churn(k: i32): i32 {
+    val a: ArenaRef<Node> = Node(k, None)
+    return idOf(a)
+}
+fun spin() {
+    var i = 0
+    while (i < 50) {
+        churn(i + 100)
+        i = i + 1
+    }
+}
+class Count { n: i32 }
+fun rhs(c: &rw Count): ArenaRef<Node> {
+    c.n = c.n + 1
+    return Node(5, None)
+}
+class Slot { at: ArenaRef<Node> }
+fun main(): i32 {
+    var c = Count(0)
+    val e: ArenaRef<Node> = None
+    var s = Slot(None)
+    s.at = (if (false) {
+        val o = same(Node(7, None))
+        val h: ArenaRef<Node> = o
+        o.me = h
+        o.me
+    } else { e }) ?: rhs(&rw c)
+    spin()
+    return idOf(s.at) * 10 + c.n
+}

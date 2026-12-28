@@ -1,0 +1,12 @@
+// exit: 7
+// The object has no name at all.
+class N { id: i32 }
+class K { id: i32
+ peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun same(k: K): K { return k }
+fun make(): K { return K(3, N(7)) }
+fun main(): i32 {
+    val r: ArenaRef<N> = if (true) { make().peer } else { None }
+    return idOf(r)
+}

@@ -7,6 +7,7 @@
 
 mod buf;
 mod expr;
+mod leave;
 mod own;
 mod place;
 mod refs;
@@ -227,6 +228,10 @@ pub(super) struct FnBuilder<'a> {
     pub(super) stored_arrays: HashSet<Local>,
     /// Declarations whose initialiser is allocated in an outer arena (`sinks::decl_sinks`).
     pub(super) planned_sinks: HashMap<NodeId, sinks::Sink>,
+    /// The expressions the value of a reference-typed `if` or `when` may come from, and where that block stands (`leave.rs`).
+    leaves: HashMap<NodeId, leave::Leaf>,
+    /// Where the object in a `val` comes from, if its initialiser shows it (`leave.rs`).
+    origins: HashMap<Local, leave::Origin>,
     mode: Mode,
 }
 
@@ -263,6 +268,8 @@ impl<'a> FnBuilder<'a> {
             viewed_arrays: HashSet::new(),
             stored_arrays: HashSet::new(),
             planned_sinks: sinks::decl_sinks(function, tcx),
+            leaves: HashMap::new(),
+            origins: HashMap::new(),
             mode,
         }
     }
