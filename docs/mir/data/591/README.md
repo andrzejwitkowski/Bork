@@ -13,7 +13,7 @@ the lost objects (`return`, `if val`, loops, `?:`), also those that PR A lost: t
 | `base.tsv` | what the compiler before this PR did with every program of `tests/fixtures/block_values`: `-g`, `BORK_ADAPTIVE_GC=off`, lease audit. The binary was built from `cafc8d5`; up to `4f1397e` only the PGO manifest changed in `src` and `crates` |
 | `programs.py`, `programs.tsv` | the compiler of `main` @ `bdea044` against this PR on 1536 generated programs; what each class means is at the head of the script |
 | `observed.tsv` | the same script and compilers on 1368 programs that take a handle out of an observed object and out of the `if val`: a search for wrong refusals |
-| `blocks.py`, `blocks.tsv` | PR B: 3624 programs with the value of a block and the same code without the block; `blocks.tsv` has how each ends with `main` and with this PR. Judged against ends that follow from the language, not from a compiler; `blocks.py --check blocks.tsv` judges the file again |
+| `blocks.py`, `blocks.tsv` | PR B, extended by #534: 4584 programs with the value of a block and the same code without the block; `blocks.tsv` has how each ends with `main` before and after #534. Judged against ends that follow from the language, not from a compiler; `blocks.py --check blocks.tsv` judges the file again |
 | `test_blocks.py` | what `blocks.py` takes for right, on made-up results |
 | `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red (the runner is that of `../565`) |
 
@@ -101,7 +101,7 @@ No change to Conf, T1, SP or I5', to the planner, the runtime, the ABI or the la
 ## Not in this PR
 
 A handle passed to a call through a `&rw` parameter and stored there (`b.n = same(Node(7, None))`) belongs to #578. A call as the value of
-an `if` or a `when` stays refused until #534. An object of the block put into a field of an object from before it (`z.n = same(Node(7, None))`)
+an `if` or a `when` was refused until #534 (`../534/`). An object of the block put into a field of an object from before it (`z.n = same(Node(7, None))`)
 is not noticed by the front end: #578, with or without a reference. These are the 28 programs above (`outer_set-*`); `mir/escape.rs` does not follow a value through the result of a call, their MIR is the same
 as on `main`, and with a literal in place of the call all 48 are right (`outer_set_lit-*`).
 
@@ -127,5 +127,5 @@ program is compiled.
 
 **What stays** (`LIMITS` in `blocks.py`): the target of `?:` comes from a call, a closure or a field, or is observed. The right side runs although the left one is there, as on `main` and
 before PR A. `docs/memory-model.md` says how to write it. Listed for the review after the
-refactoring in #568. A call or a `val` as the value of a plain `if` or `when` stays
-refused (#534). `m?.f` makes a handle of its own, as before; `if val x = m { x.f }` keeps the one that is there.
+refactoring in #568. A call or a `val` as the value of a plain `if` or `when` was
+refused then; #534 (`../534/`) says what still is. `m?.f` makes a handle of its own, as before; `if val x = m { x.f }` keeps the one that is there.

@@ -1,0 +1,37 @@
+// exit: 7
+// #534: a `var` of the arm is written for the arena of the arm, so the block ends as the statement with the same declaration
+// and the same writes does: an `ArenaRef` there is `Weak` and the object goes, a `Ref` keeps it (RFC 0008 §5.2).
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+fun take(k: &rw K): ArenaRef<N> {
+    val r: ArenaRef<N> = k.peer
+    k.peer = None
+    return r
+}
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun main(): i32 {
+    val c = 1
+    var k = K(None)
+    var j = K(None)
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        val m: ArenaRef<N> = N(7)
+        k.peer = n
+        j.peer = m
+    }
+    val block: ArenaRef<N> = if (c == 1) {
+        var t: ArenaRef<N> = None
+        t = take(&rw k)
+        t
+    } else { None }
+    var statement: ArenaRef<N> = None
+    if (c == 1) {
+        var t: ArenaRef<N> = None
+        t = take(&rw j)
+        statement = t
+    }
+    if (idOf(block) != idOf(statement) || strongCount(block) != strongCount(statement) || weakCount(block) != weakCount(statement)) {
+        return 1
+    }
+    return 7
+}

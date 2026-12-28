@@ -148,6 +148,8 @@ BLOCK = {
     'twin': '%s', 'if val': 'if val z = a {\n%s\n' + NONE, 'else of if val': 'if val z = e {\nNone\n} else {\n%s\n}', 'two bindings': 'if val (z = a, y = b) {\n%s\n' + NONE, 'if': 'if (c == 1) {\n%s\n' + NONE,
     'if in if val': 'if val z = a {\nif (c == 1) {\n%s\n' + NONE + '\n' + NONE, 'if val in if': 'if (c == 1) {\nif val z = a {\n%s\n' + NONE + '\n' + NONE,
     'if val in if val': 'if val z = a {\nif val y = b {\n%s\n' + NONE + '\n' + NONE, 'when in if val': 'if val z = a {\nwhen (c) {\n1 => {\n%s\n}\n_ => { None }\n}\n' + NONE,
+    'when': 'when (c) {\n1 => {\n%s\n}\n_ => { None }\n}', 'else': 'if (c == 2) {\nNone\n} else {\n%s\n}', 'else if': 'if (c == 2) { None } else if (c == 1) {\n%s\n' + NONE,
+    'if in if': 'if (c == 1) {\nval w: Ref<N> = N(3)\nif (c == 1) {\n%s\n' + NONE + '\n' + NONE, 'if in when': 'when (c) {\n1 => {\nval w: Ref<N> = N(3)\nif (c == 1) {\n%s\n' + NONE + '\n}\n_ => { None }\n}',
 }
 SINK = {
     'return': ('G<N>', 'PREreturn VAL'), 'val, return': ('G<N>', 'PREval r: G<N> = VAL\nPOSTreturn r'), 'val': ('i32', 'PREval r: G<N> = VAL\nPOSTreturn idOf(r)'), 'var': ('i32', 'PREvar r: G<N> = None\nr = VAL\nPOSTreturn idOf(r)'),
@@ -178,7 +180,9 @@ TARGETS = {
     'one from a call': ('', 'val y = dynY()\n', 'y.at = L ?: rhs(five)'), 'one from a closure': ('', 'val f = { -> dynY() }\nval y = f()\n', 'y.at = L ?: rhs(five)'), 'one in a field': ('', 'val b = YB(dynY())\n', 'b.y.at = L ?: rhs(five)'),
     'one observed': ('', OWN, 'if val q = yr { q.at = L ?: rhs(five) }'), 'a variable': ('', 'var r: ArenaRef<N> = None\n', 'r = L ?: rhs(five)'),
 }
-LEFT = {'the last handle': 'take(&rw k)', 'out of an if val': '(if val z = a { take(&rw k) } else { e })', 'nothing': 'e'}
+# A plain `if` whose arm has an arena of its own (#534).
+OWN_ARM = '(if (true) {\nval w: Ref<N> = N(3)\nval w2 = w\n%s\n} else { e })'
+LEFT = {'the last handle': 'take(&rw k)', 'out of an if val': '(if val z = a { take(&rw k) } else { e })', 'a call of an if': OWN_ARM % 'take(&rw k)', 'a val of an if': OWN_ARM % 'val t = take(&rw k)\nt', 'nothing': 'e'}
 
 
 def elvis():
@@ -221,15 +225,15 @@ def expected(name):
 LIMITS = {f'elvis|{t}|{l}|ArenaRef|?:': 'rhs 7' for t in ('one from a call', 'one from a closure', 'one in a field', 'one observed') for l in ('the last handle', 'out of an if val')}
 
 
+# #534: a call or a name of a plain block goes to a field only where that is known to be as old as the region around the block. These objects are not.
+UNKNOWN_AGE = ('an object of the region', 'one from a call', 'one from a closure', 'one in a field', 'one observed')
+
+
 def known_refusal(name):
-    """#534: a call or a `val` as the value of a plain `if` or `when` whose region ends."""
     group, *rest = name.split('|')
-    if group != 'handed': return None
-    leaf, sink, kinds, block = rest
-    if block not in ('if', 'if in if val', 'when in if val') or len(set(kinds.split('-'))) != 1: return None
-    named = leaf in ('inner val', 'inner call')
-    called = leaf in ('call', 'left of ?:', 'right of ?:') and sink in ('val', 'var', 'argument')
-    return 'verifier' if named or called else None
+    if group != 'elvis': return None
+    target, left, _, form = rest
+    return 'verifier' if form == '?:' and left.endswith('of an if') and target in UNKNOWN_AGE else None
 
 
 def kind_of(end):

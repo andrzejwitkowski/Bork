@@ -106,7 +106,9 @@ impl<'a> FnBuilder<'a> {
 
     /// The arena a call is given, and the one its result is handed on for. An object that a variable names is frozen first: the callee may replace it.
     pub(super) fn given(&mut self, e: &HirExpr, target: ArenaTarget, span: crate::span::Span) -> ArenaTarget {
-        let hands_on = self.leaves.contains_key(&e.id) && self.innermost_pushed().is_some_and(|r| self.in_if_val(r));
+        let hands_on = self.leaves.get(&e.id).is_some_and(|at| {
+            self.innermost_pushed().is_some_and(|r| self.in_if_val(r) || (r != at.region && self.stays(&target, at)))
+        });
         let given = match &target {
             ArenaTarget::ObjectArena(l) if hands_on && self.locals[l.0 as usize].kind != LocalKind::Temp => {
                 let object = self.temp(self.locals[l.0 as usize].ty);
@@ -138,10 +140,16 @@ impl<'a> FnBuilder<'a> {
             }
             HirExprKind::Ident { name, .. } => {
                 let l = self.lookup(name, span_of(e))?;
-                if self.is_before(l, &at) || !self.in_if_val(self.locals[l.0 as usize].region) {
+                let declared = self.locals[l.0 as usize].region;
+                if self.is_before(l, &at) {
+                    return Ok(op);
+                } else if self.in_if_val(declared) {
+                    at.into
+                } else if self.stays(&self.sink, &at) {
+                    ArenaTarget::Region(at.region)
+                } else {
                     return Ok(op);
                 }
-                at.into
             }
             HirExprKind::Call { .. } => match self.given.get(&e.id) {
                 Some(given) => given.clone(),
@@ -155,6 +163,19 @@ impl<'a> FnBuilder<'a> {
         let dst = self.temp(e.ty);
         self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner, value: op, adaptive, keep }), span_of(e), None);
         Ok(Operand::Move(Place::local(dst)))
+    }
+
+    /// Whether a handle made for `arena` is certainly made for a place that is not younger than the region around the block at `at`.
+    /// The home of a reference or an array is what lowering makes it: that of the region it is declared in (`ref_homes`), or the environment's for a capture,
+    /// a parameter of region 0 here and older than the body either way. An object's is read from its value, as `ObjectArena` is.
+    fn stays(&self, arena: &ArenaTarget, at: &Leaf) -> bool {
+        match arena {
+            ArenaTarget::Home(l) => {
+                let d = &self.locals[l.0 as usize];
+                (self.tcx.is_managed_ref(d.ty) || self.tcx.is_array(d.ty)) && self.is_around(&ArenaTarget::Region(d.region), at)
+            }
+            a => self.is_around(a, at),
+        }
     }
 
     fn is_before(&self, l: Local, at: &Leaf) -> bool {

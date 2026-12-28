@@ -80,3 +80,10 @@
 79	caught	a kept handle holds one lease more	--test block_values every_fixture
 80	caught	codegen forgets the flag	--test block_values every_fixture
 81 mutations: {'caught': 81}
+
+#534, run alone together with 56, 57 and 63, which touch the same code:
+81	caught	a plain block hands on no call	--test block_values every_fixture
+82	caught	a call is handed on to a place of any age	block_values what_goes_to_a_place_of_unknown_age_is_not_handed_out
+83	caught	a plain block hands on no name	--test block_values every_fixture
+84	caught	a name is handed to a place of any age	block_values what_goes_to_a_place_of_unknown_age_is_not_handed_out
+85	caught	the home of a variable is no place	--test block_values every_fixture

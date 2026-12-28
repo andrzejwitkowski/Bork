@@ -1,0 +1,105 @@
+set	program	why
+blocks.py	elvis|an object of the region|a call of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|an object of the region|a call of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|an object of the region|a val of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|an object of the region|a val of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a call|a call of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a call|a call of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a call|a val of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a call|a val of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a closure|a call of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a closure|a call of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a closure|a val of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one from a closure|a val of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one in a field|a call of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one in a field|a call of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one in a field|a val of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one in a field|a val of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one observed|a call of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one observed|a call of an if|Ref|?:	#534: the age of the object is not known
+blocks.py	elvis|one observed|a val of an if|ArenaRef|?:	#534: the age of the object is not known
+blocks.py	elvis|one observed|a val of an if|Ref|?:	#534: the age of the object is not known
+programs.py	named-if-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	named-if-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	named-when-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	named-when-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-if-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-if-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-if-store-AR	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-if-store-RA	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-when-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-when-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-when-store-AR	#534: the value goes to a field of an object of unknown age
+programs.py	named_ty-when-store-RA	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-if-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-if-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-if-store-AR	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-if-store-RA	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-when-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-when-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-when-store-AR	#534: the value goes to a field of an object of unknown age
+programs.py	named_var-when-store-RA	#534: the value goes to a field of an object of unknown age
+programs.py	handle-if-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	handle-if-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	handle-when-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	handle-when-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	elvis_named-if-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	elvis_named-if-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	elvis_named-when-store-AA	#534: the value goes to a field of an object of unknown age
+programs.py	elvis_named-when-store-RR	#534: the value goes to a field of an object of unknown age
+programs.py	call_inner-if-val-AA	SP, not #534
+programs.py	call_inner-if-val-RR	SP, not #534
+programs.py	call_inner-if-val-AR	SP, not #534
+programs.py	call_inner-if-val-RA	SP, not #534
+programs.py	call_inner-if-var-AA	SP, not #534
+programs.py	call_inner-if-var-RR	SP, not #534
+programs.py	call_inner-if-ret-AA	SP, not #534
+programs.py	call_inner-if-ret-RR	SP, not #534
+programs.py	call_inner-if-arg-AA	SP, not #534
+programs.py	call_inner-if-arg-RR	SP, not #534
+programs.py	call_inner-if-arg-AR	SP, not #534
+programs.py	call_inner-if-arg-RA	SP, not #534
+programs.py	call_inner-if-store-AA	SP, not #534
+programs.py	call_inner-if-store-RR	SP, not #534
+programs.py	call_inner-if-store-AR	SP, not #534
+programs.py	call_inner-if-store-RA	SP, not #534
+programs.py	call_inner-if-ctor-AA	SP, not #534
+programs.py	call_inner-if-ctor-RR	SP, not #534
+programs.py	call_inner-if-clos-AA	SP, not #534
+programs.py	call_inner-if-clos-RR	SP, not #534
+programs.py	call_inner-if-loop-AA	SP, not #534
+programs.py	call_inner-if-loop-RR	SP, not #534
+programs.py	call_inner-if-loop-AR	SP, not #534
+programs.py	call_inner-if-loop-RA	SP, not #534
+programs.py	call_inner-when-val-AA	SP, not #534
+programs.py	call_inner-when-val-RR	SP, not #534
+programs.py	call_inner-when-val-AR	SP, not #534
+programs.py	call_inner-when-val-RA	SP, not #534
+programs.py	call_inner-when-var-AA	SP, not #534
+programs.py	call_inner-when-var-RR	SP, not #534
+programs.py	call_inner-when-ret-AA	SP, not #534
+programs.py	call_inner-when-ret-RR	SP, not #534
+programs.py	call_inner-when-arg-AA	SP, not #534
+programs.py	call_inner-when-arg-RR	SP, not #534
+programs.py	call_inner-when-arg-AR	SP, not #534
+programs.py	call_inner-when-arg-RA	SP, not #534
+programs.py	call_inner-when-store-AA	SP, not #534
+programs.py	call_inner-when-store-RR	SP, not #534
+programs.py	call_inner-when-store-AR	SP, not #534
+programs.py	call_inner-when-store-RA	SP, not #534
+programs.py	call_inner-when-ctor-AA	SP, not #534
+programs.py	call_inner-when-ctor-RR	SP, not #534
+programs.py	call_inner-when-clos-AA	SP, not #534
+programs.py	call_inner-when-clos-RR	SP, not #534
+programs.py	call_inner-when-loop-AA	SP, not #534
+programs.py	call_inner-when-loop-RR	SP, not #534
+programs.py	call_inner-when-loop-AR	SP, not #534
+programs.py	call_inner-when-loop-RA	SP, not #534
+programs.py observed	array-enum-loop-direct-A	SP, not #534
+programs.py observed	array-enum-loop-direct-R	SP, not #534
+programs.py observed	safe-enum-loop-direct-A	SP, not #534
+programs.py observed	safe-enum-loop-direct-R	SP, not #534
+programs.py observed	elvis-enum-loop-direct-A	SP, not #534
+programs.py observed	elvis-enum-loop-direct-R	SP, not #534
+programs.py observed	viacall-enum-loop-direct-A	SP, not #534
+programs.py observed	viacall-enum-loop-direct-R	SP, not #534
