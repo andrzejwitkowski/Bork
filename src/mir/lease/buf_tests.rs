@@ -1173,7 +1173,7 @@ fn a_reallocation_clears_identity_derived_through_create_clone_rehome_and_observ
     // A `Rehome` of `parent` into a spare `Ref` temp, and a bare copy of the object into the pre-loop object temp.
     let rehomed = Local(lp.cloned.0 + 5);
     assert_eq!(body.locals[rehomed.0 as usize].ty, body.locals[lp.parent.0 as usize].ty, "a Ref<Parent> temp");
-    run(&cx, &mut st, &stmt_of(StmtKind::Ref(RefOp::Rehome { dst: Place::local(rehomed), owner: ArenaTarget::Current, value: Operand::Copy(Place::local(lp.parent)), adaptive: false })), 0);
+    run(&cx, &mut st, &stmt_of(StmtKind::Ref(RefOp::Rehome { dst: Place::local(rehomed), owner: ArenaTarget::Current, value: Operand::Copy(Place::local(lp.parent)), adaptive: false, keep: false })), 0);
     run(&cx, &mut st, &stmt_of(StmtKind::Assign(Place::local(lp.old), Rvalue::Use(Operand::Copy(Place::local(lp.obj))))), 0);
     let derived = [lp.obj, lp.created, lp.parent, lp.cloned, lp.observed, rehomed, lp.old];
     for l in derived {

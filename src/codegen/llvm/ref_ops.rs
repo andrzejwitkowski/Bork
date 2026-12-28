@@ -8,6 +8,9 @@ use inkwell::IntPredicate;
 use super::context::Codegen;
 use crate::diag::Diagnostic;
 
+/// `RefKind::Strong` of the runtime, in the third field of a handle.
+const REF_KIND_STRONG: u64 = 3;
+
 impl<'ctx> Codegen<'ctx> {
     /// Allocas go at the top of the entry block so each slot is allocated once per call.
     pub(super) fn entry_alloca_in(&self, f: FunctionValue<'ctx>, ty: impl BasicType<'ctx>, name: &str) -> Result<PointerValue<'ctx>, Diagnostic> {
@@ -69,6 +72,22 @@ impl<'ctx> Codegen<'ctx> {
         let rehomed = self.builder.build_load(self.ref_handle_type(), output, "ref.rehome")?;
         self.ref_drop(f, reference)?;
         Ok(rehomed)
+    }
+
+    /// A `Rehome` with `keep`: a `Strong` handle goes on as it is, with its lease. One of another kind is made anew.
+    pub(super) fn ref_rehome_keep(&self, f: FunctionValue<'ctx>, owner: PointerValue<'ctx>, reference: BasicValueEnum<'ctx>) -> Result<BasicValueEnum<'ctx>, Diagnostic> {
+        let kept = self.builder.get_insert_block().expect("positioned in a block");
+        let (make, done) = (self.context.append_basic_block(f, "ref.keep.make"), self.context.append_basic_block(f, "ref.keep.done"));
+        let kind = self.builder.build_extract_value(reference.into_struct_value(), 2, "ref.kind")?.into_int_value();
+        let strong = self.builder.build_int_compare(IntPredicate::EQ, kind, self.context.i8_type().const_int(REF_KIND_STRONG, false), "ref.is_strong")?;
+        self.builder.build_conditional_branch(strong, done, make)?;
+        self.position_at_end(make);
+        let made = self.ref_rehome(f, owner, reference, false)?;
+        self.builder.build_unconditional_branch(done)?;
+        self.position_at_end(done);
+        let value = self.builder.build_phi(self.ref_handle_type(), "ref.kept")?;
+        value.add_incoming(&[(&reference, kept), (&made, make)]);
+        Ok(value.as_basic_value())
     }
 
     /// `lhs == rhs`; both operands are released afterwards.
@@ -137,5 +156,29 @@ impl<'ctx> Codegen<'ctx> {
         let object = self.builder.build_extract_value(observation, 0, "ref.object")?.into_pointer_value();
         let is_absent = self.builder.build_int_compare(IntPredicate::EQ, object, object.get_type().const_null(), "ref.absent")?;
         Ok((observation, object, is_absent))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bork_runtime as _; // links the runtime symbols declared below
+    use std::{ffi::c_void, ptr::null_mut};
+
+    extern "C" {
+        fn bork_arena_create_dynamic(parent: *mut c_void, scoped: u8) -> *mut c_void;
+        fn bork_arena_release_strong(arena: *mut c_void);
+        fn bork_arena_classify(source: *mut c_void, target: *mut c_void) -> u8;
+    }
+
+    /// `ref_rehome_keep` compares the kind of a handle in the program itself, so its number is a part of the ABI.
+    #[test]
+    fn the_number_of_a_strong_handle_is_that_of_the_runtime() {
+        unsafe {
+            let (older, newer) = (bork_arena_create_dynamic(null_mut(), 0), bork_arena_create_dynamic(null_mut(), 0));
+            assert_eq!(u64::from(bork_arena_classify(older, newer)), super::REF_KIND_STRONG);
+            assert_ne!(u64::from(bork_arena_classify(newer, older)), super::REF_KIND_STRONG);
+            bork_arena_release_strong(older);
+            bork_arena_release_strong(newer);
+        }
     }
 }

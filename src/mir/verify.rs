@@ -820,6 +820,22 @@ impl Verifier<'_> {
         }
     }
 
+    /// What a `Rehome` with `keep` must show by itself: one `ArenaRef` type on both sides, a temporary that gives up its lease, and a region. That the region is
+    /// one around the statement with an arena of its own is `lease::check`.
+    fn kept_handle(&self, dst: &Place, owner: &ArenaTarget, value: &Operand, adaptive: bool) -> Option<String> {
+        let from = match value {
+            Operand::Move(p) if self.is_ref_local(p, &[LocalKind::Temp]) => p,
+            _ => return Some("a Rehome that keeps the handle takes it from something else than a moved Ref temporary".into()),
+        };
+        if !matches!(owner, ArenaTarget::Region(_)) {
+            return Some(format!("a Rehome that keeps the handle names {owner:?}, not a region"));
+        }
+        match (self.slot_ref_ty(dst), self.slot_ref_ty(from)) {
+            (Some(a), Some(b)) if a == b && !adaptive && !self.tcx.is_adap_ref(a) => None,
+            _ => Some(format!("a Rehome that keeps the handle goes from `{from:?}` to `{dst:?}`, which are not of one `ArenaRef` type")),
+        }
+    }
+
     /// RFC 0008 5.5 T1, as far as MIR can see it. A counted lease is written only as: a same-owner clone or a move
     /// into a bare Ref temporary (`Clone`, `MoveOut`, `SlotLoad`, `SlotTake`), through an owner-naming store
     /// (`Store`, `Rehome`, `SlotStore`: acquire, then release), or as the one bitwise relocation, `BufGrow`.
@@ -834,6 +850,7 @@ impl Verifier<'_> {
             StmtKind::Ref(RefOp::MoveOut { dst, .. } | RefOp::Rehome { dst, .. } | RefOp::Create { dst, .. }) if !self.is_ref_local(dst, &[LocalKind::Temp]) => {
                 problem = Some(format!("a transferred lease is written into `{dst:?}`, not a bare Ref temporary"));
             }
+            StmtKind::Ref(RefOp::Rehome { dst, owner, value, adaptive, keep: true }) => problem = self.kept_handle(dst, owner, value, *adaptive),
             // `adaptive` selects the classifier, so it must follow the slot's type; it never implies a Backward result.
             StmtKind::Ref(RefOp::Create { dst: slot, adaptive, .. } | RefOp::Rehome { dst: slot, adaptive, .. } | RefOp::Store { slot, adaptive, .. }) => {
                 problem = match self.slot_adaptive(slot) {

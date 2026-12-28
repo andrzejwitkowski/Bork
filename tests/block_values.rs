@@ -77,6 +77,13 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("if_field", 1, 0),
     ("if_in_ifval", 1, 0),
     ("in_a_loop", 1, 1),
+    ("kept_counts", 4, 0),
+    ("kept_from_calls", 13, 0),
+    ("kept_from_holders", 8, 0),
+    ("kept_in_a_cycle", 1, 0),
+    // The block inside the arm of an `if val`.
+    ("kept_out_of_an_if_val", 1, 0),
+    ("kept_through_three_blocks", 1, 0),
     ("left_side_two_deep", 1, 0),
     // In the home of the variable: the verifier cannot tell who ends that.
     ("literal_for_a_variable", 1, 0),
@@ -115,6 +122,26 @@ fn only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// `keep` is for the value of a block on its way to a region, and for an `ArenaRef`: not for a result, an object, a conversion or a `Ref`.
+#[test]
+fn a_handle_is_kept_on_the_way_to_a_region_only() {
+    let (mut kept, mut made) = (0, 0);
+    // `?.` makes a handle of its own, as it did.
+    for (name, kind, src) in fixtures().into_iter().filter(|(name, ..)| name != "safe_access") {
+        let (_, bodies) = front(&src);
+        for b in &bodies {
+            for s in b.blocks.iter().flat_map(|x| &x.stmts) {
+                let StmtKind::Ref(RefOp::Rehome { dst, owner, value, adaptive, keep }) = &s.kind else { continue };
+                let ty = |p: &Place| b.locals[p.local.0 as usize].ty;
+                let one_type = value.place().is_some_and(|p| p.is_bare() && ty(p) == ty(dst));
+                assert_eq!(*keep, !adaptive && one_type && matches!(owner, ArenaTarget::Region(_)), "{name} ({kind}): {:?}", s.kind);
+                if *keep { kept += 1 } else { made += 1 }
+            }
+        }
+    }
+    assert!(kept > 50 && made > 50, "{kept} {made}");
 }
 
 /// The transfer is no reason to give an object a longer life: without it the planner decides the same.
@@ -584,6 +611,179 @@ fn a_variable_is_observed_directly_only_while_its_observation_lasts() {
     let none = read_under(&format!("{HERE}        val u: ArenaRef<Node> = t ?: None"));
     accepted(&none, directly);
     accepted(&none, |b| (directly(b), ended(b)).1);
+}
+
+/// The value is read from an object that is older than the block, but nothing says so. Another block has been there before.
+const KEPT: &str = "    return idOf(f(1))
+}
+fun f(c: i32): ArenaRef<Node> {
+    val h = Node(7, None)
+    if (c == 0) {
+        val beside = Node(1, None)
+        beside.id = 2
+    }
+    val r: ArenaRef<Node> = if (c == 1) {
+        val own = Node(3, None)
+        own.id = 4
+        val o = same(move h)
+        o.me
+    } else { None }
+    return r
+}
+";
+
+/// What the verifier asks of a `Rehome` with `keep`, whoever wrote it (#591).
+#[test]
+fn a_kept_handle_goes_to_a_region_around_it_and_changes_nothing_else() {
+    let findings = |src: &str, edit: &dyn Fn(&mut CheckResult, &mut Body)| -> Vec<String> {
+        let (mut res, mut bodies) = front(src);
+        edit(&mut res, bodies.iter_mut().find(|b| b.name == "f").unwrap());
+        let sums = Summaries::of(&bodies, &res.tcx);
+        bodies.iter().flat_map(|b| verify_executable_with(b, &res.tcx, &sums)).map(|e| e.message).collect()
+    };
+    let src = format!("{HEAD}{KEPT}");
+    let kept = |b: &Body| at(b, |s| matches!(s.kind, StmtKind::Ref(RefOp::Rehome { keep: true, .. })));
+    let change = |edit: &dyn Fn(RegionId, &mut RefOp)| {
+        findings(&src, &|_, b| {
+            let (i, j) = kept(b);
+            let s = &mut b.blocks[i].stmts[j];
+            let StmtKind::Ref(op) = &mut s.kind else { unreachable!() };
+            edit(s.region, op)
+        })
+    };
+    assert_eq!(change(&|_, _| {}), Vec::<String>::new());
+    let refused = |what: &str, found: Vec<String>, needle: &str| assert!(found.iter().any(|m| m.contains(needle)), "{what}: no `{needle}` in {found:?}");
+    let owner = |to: &dyn Fn(RegionId) -> ArenaTarget| change(&|here, op| if let RefOp::Rehome { owner, .. } = op { *owner = to(here) });
+
+    // Only a region is named, whatever else would resolve to the same arena.
+    let (_, bodies) = front(&src);
+    let f = bodies.iter().find(|b| b.name == "f").unwrap();
+    for other in [ArenaTarget::Current, ArenaTarget::Home(named(f, "r")), ArenaTarget::ObjectArena(named(f, "h")), ArenaTarget::ResultSink, ArenaTarget::Root] {
+        refused(&format!("{other:?}"), owner(&|_| other.clone()), "not a region");
+    }
+    // The region it is in, and one beside it.
+    let around = "is not a region around the statement with an arena of its own";
+    refused("its own", owner(&ArenaTarget::Region), around);
+    let beside = f.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| if let StmtKind::RegionEnter(r) = s.kind { (r != RegionId(0)).then_some(r) } else { None }).unwrap();
+    refused("beside", owner(&|_| ArenaTarget::Region(beside)), "is not open here");
+    // It is no conversion, and it is not for a `Ref`.
+    let types = "which are not of one `ArenaRef` type";
+    for (what, adaptive) in [("to a Ref", true), ("to another target", false)] {
+        let found = findings(&src, &|res, b| {
+            let (i, j) = kept(b);
+            let StmtKind::Ref(RefOp::Rehome { dst, adaptive: flag, .. }) = &mut b.blocks[i].stmts[j].kind else { unreachable!() };
+            let ty = &mut b.locals[dst.local.0 as usize].ty;
+            let to = if adaptive { res.tcx.arena_ref_inner(*ty).unwrap() } else { *ty };
+            (*ty, *flag) = (if adaptive { res.tcx.adap_ref(to) } else { res.tcx.arena_ref(to) }, adaptive);
+        });
+        refused(what, found, types);
+    }
+    // Both sides are a `Ref`: the kind of that one is `Back`, which is made anew.
+    let both_ref = findings(&src.replace("ArenaRef<", "Ref<"), &|_, b| {
+        for s in stmts(b) {
+            if let StmtKind::Ref(RefOp::Rehome { keep, .. }) = &mut s.kind {
+                assert!(!std::mem::replace(keep, true));
+            }
+        }
+    });
+    refused("a Ref", both_ref, types);
+    // The lease comes from a temporary that gives it up.
+    refused("a copy", change(&|_, op| if let RefOp::Rehome { value, .. } = op { let Operand::Move(p) = value.clone() else { panic!() }; *value = Operand::Copy(p) }), "a moved Ref temporary");
+    // Without the flag, or without the statement, the other rules are what they were.
+    assert_eq!(change(&|_, op| if let RefOp::Rehome { keep, .. } = op { *keep = false }), Vec::<String>::new());
+    refused("nothing", findings(&src, &|_, b| without_rehome(b)), "whose kind it carries at the end of r");
+}
+
+/// What a name from before an `if val` holds is good for longer than the arm. It goes on as it is: no handle is made, so none is made too weak.
+#[test]
+fn a_name_from_before_an_if_val_is_handed_on_as_it_is() {
+    let src = "    val a: Ref<Node> = Node(1, None)\n    val t: ArenaRef<Node> = mk()\n    val r: ArenaRef<Node> = if val z = a { t } else { None }\n    return idOf(r)\n}\n";
+    accepted(src, |b| assert!(!stmts(b).any(|s| is_rehome(s)), "{b:?}"));
+}
+
+/// The left side of `?:` is made for the region of `?:` only if the target is certainly younger: its arena was made with that region innermost.
+#[test]
+fn a_target_is_younger_only_than_the_region_it_was_made_in() {
+    let src = |assign: &str| {
+        format!(
+            "    val c = 1\n    val y = K(None, 1)\n    val yr: Ref<K> = y\n    y.id = 2\n    if (c == 1) {{\n        val own = Node(3, None)\n        own.id = 4\n{assign}\n    }}\n    return idOf(y.at)\n}}\n\
+             class K {{ at: ArenaRef<Node>\n id: i32 }}\n"
+        )
+    };
+    let owners = |src: &str| {
+        let seen = std::cell::RefCell::new(Vec::new());
+        accepted(src, |b| {
+            seen.borrow_mut().clear();
+            for t in b.blocks.iter().filter_map(|x| x.term.as_ref()) {
+                if let TermKind::Call { callee, hidden, .. } = &t.kind {
+                    if callee == "mk" {
+                        seen.borrow_mut().push(hidden.last().unwrap().clone());
+                    }
+                }
+            }
+        });
+        seen.into_inner()
+    };
+    // `y` is older than the region of the block. Nothing is said about it there.
+    let older = owners(&src("        y.at = mk() ?: None"));
+    assert!(matches!(older[..], [ArenaTarget::ObjectArena(_)]), "{older:?}");
+    let younger = owners(&src("        val z = K(None, 1)\n        val zr: Ref<K> = z\n        z.id = 2\n        z.at = mk() ?: None"));
+    assert!(matches!(younger[..], [ArenaTarget::Region(_)]), "{younger:?}");
+}
+
+/// The closure puts another object into `k` while it makes the value for the arena of the old one.
+const REPLACED: &str = "    val a: Ref<Node> = Node(1, None)
+    var k = K(None)
+    val k0: Ref<K> = k
+    val f = { ->
+        k = K(None)
+        val k2: Ref<K> = k
+        mk()
+    }
+    k.peer = if val z = a { f() } else { None }
+    return idOf(k.peer)
+}
+class K { peer: ArenaRef<Node> }
+";
+
+/// The object whose arena a call is given and its result is handed on for is copied after the arguments and before the call, into a temporary that both name.
+#[test]
+fn the_object_a_result_is_made_for_is_frozen_before_the_call() {
+    // `k` was replaced by the call, so its name is no name for that arena any more.
+    let frozen = |b: &Body| {
+        let k = named(b, "k");
+        let given: Vec<(usize, Local)> = b.blocks.iter().enumerate().filter_map(|(i, x)| match x.term.as_ref().map(|t| &t.kind) {
+            Some(TermKind::CallClosure { hidden, .. }) => hidden.iter().find_map(|a| if let ArenaTarget::ObjectArena(l) = a { Some((i, *l)) } else { None }),
+            _ => None,
+        }).collect();
+        let [(at_call, object)] = given[..] else { panic!("one call for the arena of an object: {given:?}") };
+        assert_eq!(b.locals[object.0 as usize].kind, LocalKind::Temp);
+        // Nothing comes between the copy and the call, so no argument can replace `k` after it.
+        let last = b.blocks[at_call].stmts.last().unwrap();
+        assert_eq!(last.kind, StmtKind::Assign(Place::local(object), Rvalue::Use(Operand::Copy(Place::local(k)))));
+        let named: Vec<&ArenaTarget> = b.blocks.iter().flat_map(|x| &x.stmts).filter_map(|s| match &s.kind {
+            StmtKind::Ref(RefOp::Rehome { owner: owner @ ArenaTarget::ObjectArena(_), value: Operand::Move(_), .. }) => Some(owner),
+            _ => None,
+        }).collect();
+        assert_eq!(named, [&ArenaTarget::ObjectArena(object)]);
+        object
+    };
+    let object = std::cell::Cell::new(None);
+    accepted(REPLACED, |b| object.set(Some(frozen(b))));
+    // The copy takes no lease and roots nothing: that the old arena is there is for SP to prove, and it says so about that temporary.
+    let needle = format!("SP: _{} points into dynamic arena", object.get().unwrap().0);
+    let unrooted = |b: &mut Body| {
+        let arena = stmts(b).find_map(|s| match &s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { class }, arena: ArenaTarget::Fresh(n), .. } if class == "K" => Some(Local(*n)),
+            _ => None,
+        }).expect("k has an arena of its own");
+        for x in &mut b.blocks {
+            x.stmts.retain(|s| !matches!(&s.kind, StmtKind::RegisterStrongRoot { arena: a, .. } if *a == arena));
+        }
+    };
+    for f in findings(REPLACED, unrooted) {
+        assert!(f.iter().any(|m| m.contains(&needle) && m.contains("that has no protected strong root at the call")), "no `{needle}` in {f:?}");
+    }
 }
 
 /// The `Store` of the value that a call of the loop or of the block gave goes behind the end of that region.

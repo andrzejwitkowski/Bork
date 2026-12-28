@@ -1,0 +1,45 @@
+// exit: 7
+// Every iteration takes the first object off a list and holds the only handle of it, which leaves a block with an arena of its own. The arenas of the
+// iteration, of the block and of the call are new ones each time.
+class N { id: i32
+ next: ArenaRef<N> }
+class K { peer: ArenaRef<N> }
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(1, None)
+    val m: ArenaRef<N> = N(2, None)
+    val o: ArenaRef<N> = N(4, None)
+    if val x = n { x.next = m }
+    if val x = m { x.next = o }
+    k.peer = n
+}
+fun sum(k: &rw K): i32 {
+    var i = 0
+    var sum = 0
+    while (i < 3) {
+        val a: Ref<N> = k.peer
+        val r: ArenaRef<N> = if (i != 99) {
+            val own = N(i, None)
+            own.id = 3
+            if val z = a {
+                val t: ArenaRef<N> = k.peer
+                k.peer = z.next
+                t
+            } else { None }
+        } else { None }
+        sum = sum + idOf(r)
+        i = i + 1
+    }
+    return sum
+}
+fun main(): i32 {
+    var i = 0
+    while (i < 3) {
+        var k = K(None)
+        fill(&rw k)
+        val got = sum(&rw k)
+        if (got != 7) { return 100 + got }
+        i = i + 1
+    }
+    return 7
+}

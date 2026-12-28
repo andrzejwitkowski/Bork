@@ -128,7 +128,7 @@ impl<'a> FnBuilder<'a> {
                 if self.outlives_block(receiver, &at) {
                     return Ok(op);
                 }
-                if self.in_if_val(self.innermost_pushed().unwrap()) || at.into == ArenaTarget::ResultSink { at.into } else { ArenaTarget::Region(at.region) }
+                if at.into == ArenaTarget::ResultSink || self.innermost_pushed().is_some_and(|r| self.in_if_val(r)) { at.into } else { ArenaTarget::Region(at.region) }
             }
             HirExprKind::Ident { name, .. } => {
                 let l = self.lookup(name, span_of(e))?;
@@ -143,7 +143,12 @@ impl<'a> FnBuilder<'a> {
             },
             _ => return Ok(op),
         };
-        self.materialize(op, e.ty, &owner, span_of(e))
+        // To a region of this function the value goes as a copy does without the block: a lease that it has stays what it is.
+        let adaptive = self.tcx.is_adap_ref(e.ty);
+        let keep = !adaptive && matches!(owner, ArenaTarget::Region(_));
+        let dst = self.temp(e.ty);
+        self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner, value: op, adaptive, keep }), span_of(e), None);
+        Ok(Operand::Move(Place::local(dst)))
     }
 
     fn is_before(&self, l: Local, at: &Leaf) -> bool {

@@ -1,0 +1,79 @@
+// exit: 7
+// The handle goes on with the lease it has: the field and `r` hold one each, and nobody holds a weak one.
+class N { id: i32 }
+class K { peer: ArenaRef<N> }
+class Box { k: K }
+enum E {
+    P
+    Q(k: K)
+}
+fun idOf(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 0 } }
+fun clear(k: ArenaRef<K>) { if val x = k { x.peer = None } }
+fun fill(k: &rw K) {
+    val n: ArenaRef<N> = N(7)
+    k.peer = n
+}
+fun same(k: K): K { return k }
+fun g1(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val o = same(move h)
+        o.peer
+    } else { None }
+    return strongCount(r) * 10 + weakCount(r)
+}
+fun g2(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val b = Box(move h)
+        b.k.peer
+    } else { None }
+    return strongCount(r) * 10 + weakCount(r)
+}
+fun g3(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val o = if (c == 1) { move h } else { K(None) }
+        o.peer
+    } else { None }
+    return strongCount(r) * 10 + weakCount(r)
+}
+fun g4(h: K, hr: ArenaRef<K>, c: i32): i32 {
+    val r: ArenaRef<N> = if (c == 1) {
+        val e = E.Q(move h)
+        when (e) {
+            E.Q(o) => { o.peer }
+            E.P => { None }
+        }
+    } else { None }
+    return strongCount(r) * 10 + weakCount(r)
+}
+fun main(): i32 {
+    var got = 0
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g1(move h, hr, 1)
+    }
+    if (got != 20) { return 101 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g2(move h, hr, 1)
+    }
+    if (got != 20) { return 102 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g3(move h, hr, 1)
+    }
+    if (got != 20) { return 103 }
+    if (true) {
+        var h = K(None)
+        fill(&rw h)
+        val hr: ArenaRef<K> = h
+        got = g4(move h, hr, 1)
+    }
+    if (got != 20) { return 104 }
+    return 7
+}

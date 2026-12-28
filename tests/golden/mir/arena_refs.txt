@@ -489,18 +489,17 @@ fn main (parent=false, sink=false) {
   let _57: ArenaRef<Node> [Temp]
   let _58: unit [Hidden(DebugScope)]
   let _59: ArenaRef<Node> [Temp]
-  let _60: ArenaRef<Node> [Temp]
-  let _61: ArenaRef<Node> [Val] refs
-  let _62: ArenaRef<Node> [Temp]
-  let _63: unit [Temp]
-  let _64: &Node [Val]
-  let _65: bool [Temp]
-  let _66: unit [Hidden(DebugScope)]
-  let _67: ArenaRef<Node> [Temp]
-  let _68: unit [Temp]
-  let _69: &Node [Val]
-  let _70: bool [Temp]
-  let _71: i32 [Temp]
+  let _60: ArenaRef<Node> [Val] refs
+  let _61: ArenaRef<Node> [Temp]
+  let _62: unit [Temp]
+  let _63: &Node [Val]
+  let _64: bool [Temp]
+  let _65: unit [Hidden(DebugScope)]
+  let _66: ArenaRef<Node> [Temp]
+  let _67: unit [Temp]
+  let _68: &Node [Val]
+  let _69: bool [Temp]
+  let _70: i32 [Temp]
   region r0 Block
   region r1 PresenceSome in r0
   region r2 While in r0
@@ -642,17 +641,16 @@ fn main (parent=false, sink=false) {
     collection_safepoint
     goto bb15
   bb20:
-    _61 = move _46  // label "refs": ArenaRef<Node> decl
-    register_drop current _61 RefSlot
-    _62 = ref_clone copy _61
-    (_63, _64, _65) = observe copy _62
-    ref_drop move _62
-    switch copy _65 [ 1 -> bb26, else -> bb27]
+    _60 = move _46  // label "refs": ArenaRef<Node> decl
+    register_drop current _60 RefSlot
+    _61 = ref_clone copy _60
+    (_62, _63, _64) = observe copy _61
+    ref_drop move _61
+    switch copy _64 [ 1 -> bb26, else -> bb27]
   bb21:
     storage_live _58
     _59 = ref_clone copy _45
-    _60 = ref_rehome owner=r0 move _59
-    _46 = move _60
+    _46 = move _59
     storage_dead _58
     goto bb20
   bb22:
@@ -671,7 +669,7 @@ fn main (parent=false, sink=false) {
   bb24:
     observation_register current _53
     _56 = ref_clone copy _54.1
-    _57 = ref_rehome owner=r0 move _56
+    _57 = ref_rehome_keep owner=r0 move _56
     _46 = move _57
     storage_dead _51
     region_exit r7
@@ -687,22 +685,22 @@ fn main (parent=false, sink=false) {
     goto bb25
   bb27:
     region_enter r9
-    storage_live _66
-    observation_register current _63
-    _67 = ref_clone copy _64.1
-    (_68, _69, _70) = observe copy _67
-    ref_drop move _67
-    switch copy _70 [ 1 -> bb28, else -> bb29]
+    storage_live _65
+    observation_register current _62
+    _66 = ref_clone copy _63.1
+    (_67, _68, _69) = observe copy _66
+    ref_drop move _66
+    switch copy _69 [ 1 -> bb28, else -> bb29]
   bb28:
-    storage_dead _66
+    storage_dead _65
     region_exit r9
     collection_safepoint
     goto bb26
   bb29:
-    observation_register current _68
-    _71 = add(copy _14, 23)
-    _0 = copy _71
-    storage_dead _66
+    observation_register current _67
+    _70 = add(copy _14, 23)
+    _0 = copy _70
+    storage_dead _65
     storage_dead _1
     region_exit r9
     collection_safepoint

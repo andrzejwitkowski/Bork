@@ -1621,9 +1621,10 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                 }
                 cx.ref_store(f, ptr, owner, value, *adaptive)?;
             }
-            RefOp::Rehome { dst, owner, value, adaptive } => {
+            RefOp::Rehome { dst, owner, value, adaptive, keep } => {
                 let owner = self.arena_target_ptr(owner, region)?;
-                let r = cx.ref_rehome(f, owner, self.ref_operand(value)?, *adaptive)?;
+                let value = self.ref_operand(value)?;
+                let r = if *keep { cx.ref_rehome_keep(f, owner, value)? } else { cx.ref_rehome(f, owner, value, *adaptive)? };
                 self.store(dst, r)?;
             }
             RefOp::Drop(v) => cx.ref_drop(f, self.ref_operand(v)?)?,

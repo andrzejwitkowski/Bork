@@ -221,7 +221,7 @@ impl<'a> FnBuilder<'a> {
         let t = self.tcx;
         if t.is_managed_ref(ty) {
             let dst = self.temp(ty);
-            self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner: arena.clone(), value: op, adaptive: t.is_adap_ref(ty) }), span, None);
+            self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner: arena.clone(), value: op, adaptive: t.is_adap_ref(ty), keep: false }), span, None);
             return Ok(Operand::Move(Place::local(dst)));
         }
         if !(t.is_nullable(ty) || t.is_string(ty) || t.is_array(ty) || t.is_vec(ty)) {

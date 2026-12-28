@@ -2086,7 +2086,6 @@ fn peerOf (parent=true, sink=true) {
   let _10: Ref<Node> [Temp]
   let _11: unit [Hidden(DebugScope)]
   let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
   region r0 Block
   region r1 PresenceSome in r0
   region r2 PresenceNone in r0
@@ -2099,16 +2098,15 @@ fn peerOf (parent=true, sink=true) {
     ref_drop move _4
     switch copy _7 [ 1 -> bb2, else -> bb3]
   bb1:
-    _13 = ref_rehome_adaptive owner=result_sink move _3
-    _0 = move _13
+    _12 = ref_rehome_adaptive owner=result_sink move _3
+    _0 = move _12
     storage_dead _2
     region_exit r0
     collection_safepoint
     return
   bb2:
     storage_live _11
-    _12 = ref_rehome_adaptive owner=r0 none
-    _3 = move _12
+    _3 = none
     storage_dead _11
     goto bb1
   bb3:
@@ -2116,7 +2114,7 @@ fn peerOf (parent=true, sink=true) {
     storage_live _8
     observation_register current _5
     _9 = ref_clone copy _6.1
-    _10 = ref_rehome_adaptive owner=r0 move _9
+    _10 = ref_rehome_adaptive owner=result_sink move _9
     _3 = move _10
     storage_dead _8
     region_exit r1
@@ -15446,7 +15444,6 @@ fn peerOf (parent=true, sink=true) {
   let _10: Ref<Node> [Temp]
   let _11: unit [Hidden(DebugScope)]
   let _12: Ref<Node> [Temp]
-  let _13: Ref<Node> [Temp]
   region r0 Block
   region r1 PresenceSome in r0
   region r2 PresenceNone in r0
@@ -15459,16 +15456,15 @@ fn peerOf (parent=true, sink=true) {
     ref_drop move _4
     switch copy _7 [ 1 -> bb2, else -> bb3]
   bb1:
-    _13 = ref_rehome_adaptive owner=result_sink move _3
-    _0 = move _13
+    _12 = ref_rehome_adaptive owner=result_sink move _3
+    _0 = move _12
     storage_dead _2
     region_exit r0
     collection_safepoint
     return
   bb2:
     storage_live _11
-    _12 = ref_rehome_adaptive owner=r0 none
-    _3 = move _12
+    _3 = none
     storage_dead _11
     goto bb1
   bb3:
@@ -15476,7 +15472,7 @@ fn peerOf (parent=true, sink=true) {
     storage_live _8
     observation_register current _5
     _9 = ref_clone copy _6.1
-    _10 = ref_rehome_adaptive owner=r0 move _9
+    _10 = ref_rehome_adaptive owner=result_sink move _9
     _3 = move _10
     storage_dead _8
     region_exit r1
@@ -15757,7 +15753,7 @@ fn widen (parent=true, sink=true) {
     region_enter r0
     register_drop current _1 RefSlot
     _3 = ref_clone copy _1
-    _4 = ref_rehome_adaptive owner=current move _3
+    _4 = ref_rehome_adaptive owner=result_sink move _3
     _5 = ref_rehome_adaptive owner=result_sink move _4
     _0 = move _5
     storage_dead _2

@@ -77,7 +77,7 @@ impl<'a> FnBuilder<'a> {
                 let dst = self.temp(e.ty);
                 let owner = if self.returned.contains(&e.id) { ArenaTarget::ResultSink } else { self.sink.clone() };
                 let adaptive = self.tcx.is_adap_ref(e.ty);
-                self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner, value: src, adaptive }), span, Some(e.id));
+                self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner, value: src, adaptive, keep: false }), span, Some(e.id));
                 Ok(Operand::Move(Place::local(dst)))
             }
             HirExprKind::PresenceMatch { bindings, some_block, none_block } => self.presence(e, bindings, some_block, none_block.as_ref()),

@@ -880,7 +880,7 @@ fn an_owner_read_from_an_earlier_instance_does_not_use_the_order_of_the_current_
 /// `stale_ref`: `_1` points into the first `_2`, which is created again before `_8`. `_1` is the only `Ref` operand.
 fn rehome_after(stale_ref: bool) -> Vec<String> {
     let free = (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false });
-    let rehome = (R1, StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), adaptive: false }));
+    let rehome = (R1, StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), adaptive: false, keep: false }));
     let mut v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current))];
     if stale_ref {
         v.extend([create_into(1, 2), (R1, create_scoped(ArenaTarget::Current)), free, rehome]);
@@ -906,7 +906,7 @@ fn an_unknown_target_expands_to_arenas_none_of_which_is_proven_to_be_it() {
         (R0, StmtKind::RegionEnter(R1)),
         (R1, create_scoped(ArenaTarget::Current)),
         (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false }),
-        (R1, StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), adaptive: false })),
+        (R1, StmtKind::Ref(RefOp::Rehome { dst: p(1), owner: ArenaTarget::Fresh(8), value: Operand::Move(p(1)), adaptive: false, keep: false })),
         (R1, exit_r1()),
         (R0, StmtKind::RegionExit(R0)),
     ]);
@@ -1869,11 +1869,40 @@ fn store_into_4(owner: ArenaTarget) -> StmtKind {
 }
 
 fn rehome_1(owner: ArenaTarget) -> StmtKind {
-    StmtKind::Ref(RefOp::Rehome { dst: p(1), owner, value: Operand::Move(p(1)), adaptive: false })
+    StmtKind::Ref(RefOp::Rehome { dst: p(1), owner, value: Operand::Move(p(1)), adaptive: false, keep: false })
 }
 
 fn free8() -> (RegionId, StmtKind) {
     (R1, StmtKind::ArenaCreateDynamic { dst: Local(8), parent: ArenaTarget::Root, scoped: false })
+}
+
+/// #591: a kept handle has the class its source had, so its new owner gets no exemption for a `Weak` lease. (A dynamic arena is no owner for one at all.)
+#[test]
+fn a_kept_handle_is_judged_as_counted() {
+    let kept = |owner| StmtKind::Ref(RefOp::Rehome { dst: p(1), owner, value: Operand::Move(p(1)), adaptive: false, keep: true });
+    let after = |step: fn(ArenaTarget) -> StmtKind| {
+        let v = vec![(R0, StmtKind::RegionEnter(R0)), (R0, StmtKind::RegionEnter(R1)), (R1, create_scoped(ArenaTarget::Current)), free8(), create_into(1, 2), (R1, step(ArenaTarget::Fresh(8))), (R1, exit_r1()), (R0, StmtKind::RegionExit(R0))];
+        lease_only(&one(v))
+    };
+    assert_eq!(after(rehome_1).iter().filter(|m| m.contains("Conf:")).count(), 0);
+    has(&after(kept), "Conf: Rehome");
+    has(&after(kept), "T1: a Rehome that keeps the handle names Fresh(8)");
+    // A scoped target does not leave its parent either way.
+    has(&takeover(ArenaTarget::Region(R0), vec![], kept), "Conf: Rehome");
+}
+
+/// `Region` is no proof of an owner in this body: one that opens no arena stands for that of a region further out, or for that of the caller.
+#[test]
+fn a_kept_handle_names_a_region_with_an_arena() {
+    let kept = |owner| StmtKind::Ref(RefOp::Rehome { dst: p(1), owner, value: Operand::Move(p(1)), adaptive: false, keep: true });
+    let named = |open: &[RegionId], owner| {
+        let mut v: Vec<_> = open.iter().map(|r| (*r, StmtKind::RegionEnter(*r))).collect();
+        v.push((R1, kept(ArenaTarget::Region(owner))));
+        lease_only(&one(v)).into_iter().filter(|m| m.contains("T1: a Rehome that keeps")).count()
+    };
+    assert_eq!(named(&[R0, R1], R0), 0);
+    // Its own; one without an arena; the one whose arena the statement uses already; and one that a region without an arena would leave to the caller.
+    assert_eq!([named(&[R0, R1], R1), named(&[R0], R1), named(&[R0], R0), named(&[R1], R0)], [1; 4]);
 }
 
 #[test]
@@ -2531,7 +2560,7 @@ fn every_flow_of_a_value_that_holds_references_keeps_its_type() {
         ("Slice", Box::new(|s| StmtKind::Assign(w(0), Rvalue::Slice { base: copy(s(0)), lo: zero(), hi: zero() }))),
         ("Observe", Box::new(|s| observe(s(1)))),
         ("Create", Box::new(|s| StmtKind::Ref(RefOp::Create { dst: w(1), source: ArenaTarget::Current, target: ArenaTarget::Root, object: copy(s(0)), adaptive: true }))),
-        ("Rehome target", Box::new(|s| StmtKind::Ref(RefOp::Rehome { dst: w(1), owner: ArenaTarget::Current, value: copy(s(1)), adaptive: true }))),
+        ("Rehome target", Box::new(|s| StmtKind::Ref(RefOp::Rehome { dst: w(1), owner: ArenaTarget::Current, value: copy(s(1)), adaptive: true, keep: false }))),
         ("slot read", Box::new(|s| intrinsic(IntrinsicOp::SlotLoad, Some(w(0)), vec![copy(s(2)), zero()], None))),
         ("slot read", Box::new(|s| intrinsic(IntrinsicOp::SlotTake, Some(w(0)), vec![copy(s(3)), zero()], None))),
         ("slot read", Box::new(|s| intrinsic(IntrinsicOp::SlotViewRw, Some(w(4)), vec![copy(w(0)), copy(s(2)), zero()], None))),
