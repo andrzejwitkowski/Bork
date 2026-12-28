@@ -85,6 +85,19 @@ fn a_generic_parameter_is_called_many_times_and_moved_once() {
     refused("class Box<T> { v: T }\nfun take<T>(b: Box<T>): T { return b.v }\nfun main(): i32 {\n val b = Box(mk())\n val f = take(b)\n return f()\n}", "cannot take an `FnMut` out of field `v`");
 }
 
+/// PR 601: the closure is `FnOnce` for another reason, so it runs once, but its `x: T` is still only borrowed.
+#[test]
+fn a_generic_closure_hands_an_fnmut_on_only_when_it_owns_it() {
+    let wrap = |head: &str, after: &str| format!("fun wrap<T>(x: T, run: (T) -> i32): i32 {{\n val s = \"a\"\n val h = {head}\n val t = move s\n run(x) }}\n val a = h()\n {after}\n}}\nfun main(): i32 {{\n return wrap(mk(), {{ g -> g() }})\n}}");
+    refused(&wrap("{ ->", "return a * 10 + run(x)"), "only borrows it");
+    refused(&wrap("{ ->", "return a"), "only borrows it");
+    refused(&wrap("move (s, x, run) { ->", "return a"), "already moved into this region as a capture");
+    // Handed in as a parameter it is the closure's own, and the outer name is gone.
+    let param = |after: &str| format!("fun wrap<T>(x: T, run: (T) -> i32): i32 {{\n val h = {{ y -> run(y) }}\n val a = h(x)\n {after}\n}}\nfun main(): i32 {{\n return wrap(mk(), {{ g -> g() }})\n}}");
+    accepted(&param("return a"));
+    refused(&param("return a * 10 + run(x)"), "after move");
+}
+
 /// The view is judged where its contract is known: on the generic body for a bound `F: FnMut`. A bare `T` cannot be called, and
 /// a view of it hands nobody a way to call it, so there is nothing for an instance to add.
 #[test]

@@ -759,7 +759,7 @@ impl<'a> AffinityChecker<'a> {
                 if self.bindings[id.0 as usize].call_consumes {
                     format!("cannot consume `FnOnce` `{name}` inside a loop in `{}`", self.fn_name)
                 } else {
-                    format!("cannot move `FnMut` `{name}` in `{}`: this code may run again (a loop, or the body of a closure that is not `FnOnce`)", self.fn_name)
+                    format!("cannot move `FnMut` `{name}` in `{}`: this code may run again, or only borrows it (a loop, or a closure that captured it); hand it in as a parameter instead", self.fn_name)
                 },
                 span,
             ));
@@ -1013,17 +1013,18 @@ impl<'a> AffinityChecker<'a> {
                         // 2. Push isolated child closure frame onto explicit heap stack (zero recursion, `P0-3`).
                         let inner_ft = compute_falls_through(body);
                         let mut inner = AffinityChecker::new(self.tcx, self.fn_name, inner_ft);
-                        // A closure that may run again is a loop around its body for the `FnMut` it captured, which stays with it
-                        // (RFC 0007 3.5): before mono a `T` capture is an `Fn`'s by value, so the kind cannot say this on its own.
-                        // A captured `FnOnce` is declared inside: its rule is the error above and has not changed.
-                        let (once, others): (Vec<_>, Vec<_>) = captures.iter().partition(|c| self.tcx.is_fnonce(c.ty));
-                        for cap in others {
+                        // An `FnMut` a closure borrows, or holds while it may run again, stays with it: around those the body is a
+                        // loop (RFC 0007 3.5). Before mono a `T` capture is by value and not consumed above, so without this the
+                        // instance would hand it on while the outer name lives. A captured `FnOnce` is declared inside: its rule
+                        // is the error above and has not changed.
+                        let (held, own): (Vec<_>, Vec<_>) = captures
+                            .iter()
+                            .partition(|c| !self.tcx.is_fnonce(c.ty) && (kind < ClosureKind::FnOnce || (!*is_move && c.mode != CaptureMode::InPlace)));
+                        for cap in held {
                             inner.declare(&cap.name, cap.ty);
                         }
-                        if kind < ClosureKind::FnOnce {
-                            inner.cur_loop_depth += 1;
-                        }
-                        for cap in once {
+                        inner.cur_loop_depth += 1;
+                        for cap in own {
                             inner.declare(&cap.name, cap.ty);
                         }
                         for p in params {
@@ -1671,7 +1672,8 @@ mod oracle_tests {
                 let mut inner = RefState::new();
                 for c in captures {
                     inner.declare(&c.name, owner_of(tcx, c.ty));
-                    if let (true, Some(id)) = (kind < ClosureKind::FnOnce, inner.lookup(&c.name)) {
+                    let borrows = !*is_move && c.mode != CaptureMode::InPlace;
+                    if let (true, Some(id)) = (kind < ClosureKind::FnOnce || borrows, inner.lookup(&c.name)) {
                         if inner.fn_mut.contains(&id) {
                             inner.held.insert(id);
                         }
@@ -2148,7 +2150,8 @@ mod oracle_tests {
                 let mut inner = RefState::new();
                 for c in captures {
                     inner.declare(&c.name, owner_of(tcx, c.ty));
-                    if let (true, Some(id)) = (kind < ClosureKind::FnOnce, inner.lookup(&c.name)) {
+                    let borrows = !*is_move && c.mode != CaptureMode::InPlace;
+                    if let (true, Some(id)) = (kind < ClosureKind::FnOnce || borrows, inner.lookup(&c.name)) {
                         if inner.fn_mut.contains(&id) {
                             inner.held.insert(id);
                         }
@@ -2941,9 +2944,9 @@ mod oracle_tests {
         let moved = |at: usize, ty: TyId| HirStmt::Expr(HirExpr::spanned(HirExprKind::Ident { name: "f".into(), use_kind: UseKind::Move }, ty, span(at)));
         let block = |stmts: Vec<HirStmt>| HirBlock { stmts, ..HirBlock::default() };
         let looped = |stmts: Vec<HirStmt>| HirStmt::While { cond: HirExpr::new(HirExprKind::Bool { value: true }, bool_ty), body: block(stmts) };
-        let mut closure = |at: usize, kind: ClosureKind, ty: TyId, stmts: Vec<HirStmt>| {
+        let mut closure = |at: usize, kind: ClosureKind, ty: TyId, mode: CaptureMode, stmts: Vec<HirStmt>| {
             let own = tcx.closure(vec![], int_ty, kind, false, vec![ty]);
-            let captures = vec![crate::hir::HirCapture { name: "f".into(), ty, mode: CaptureMode::ByValue }];
+            let captures = vec![crate::hir::HirCapture { name: "f".into(), ty, mode }];
             HirStmt::Expr(HirExpr::spanned(HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: Vec::new(), body: block(stmts), is_move: false, captures }, own, span(at)))
         };
         use Decision::{AlreadyMoved, FnClosureCapturesFnOnce, InLoop};
@@ -2951,9 +2954,10 @@ mod oracle_tests {
             ("calls", fnmut_ty, vec![call(1, fnmut_ty), call(2, fnmut_ty), looped(vec![call(3, fnmut_ty)])], vec![]),
             ("call_after_move", fnmut_ty, vec![moved(1, fnmut_ty), call(2, fnmut_ty)], vec![(2, AlreadyMoved)]),
             ("move_in_loop", fnmut_ty, vec![looped(vec![moved(1, fnmut_ty)])], vec![(1, InLoop)]),
-            ("fn_closure_calls_and_moves", fnmut_ty, vec![closure(9, ClosureKind::Fn, fnmut_ty, vec![call(1, fnmut_ty), moved(2, fnmut_ty)])], vec![(2, InLoop)]),
-            ("once_closure_moves", fnmut_ty, vec![closure(9, ClosureKind::FnOnce, fnmut_ty, vec![moved(1, fnmut_ty), call(2, fnmut_ty)])], vec![(2, AlreadyMoved)]),
-            ("fn_closure_captures_fnonce", fnonce_ty, vec![closure(9, ClosureKind::Fn, fnonce_ty, vec![moved(1, fnonce_ty)])], vec![(9, FnClosureCapturesFnOnce)]),
+            ("fn_closure_calls_and_moves", fnmut_ty, vec![closure(9, ClosureKind::Fn, fnmut_ty, CaptureMode::ByValue, vec![call(1, fnmut_ty), moved(2, fnmut_ty)])], vec![(2, InLoop)]),
+            ("once_closure_moves", fnmut_ty, vec![closure(9, ClosureKind::FnOnce, fnmut_ty, CaptureMode::InPlace, vec![moved(1, fnmut_ty), call(2, fnmut_ty)])], vec![(2, AlreadyMoved)]),
+            ("once_closure_that_borrows", fnmut_ty, vec![closure(9, ClosureKind::FnOnce, fnmut_ty, CaptureMode::ByValue, vec![call(1, fnmut_ty), moved(2, fnmut_ty)])], vec![(2, InLoop)]),
+            ("fn_closure_captures_fnonce", fnonce_ty, vec![closure(9, ClosureKind::Fn, fnonce_ty, CaptureMode::ByValue, vec![moved(1, fnonce_ty)])], vec![(9, FnClosureCapturesFnOnce)]),
         ];
         for (name, ty, stmts, want) in cases {
             let func = HirFunction { name: name.into(), generics: Vec::new(), name_span: Span::default(), source: None, params: vec![HirParam { kind: BindingKind::Val, name: "f".into(), ty }], env_params: None, env_modes: Vec::new(), return_ty: int_ty, callable_rets: Vec::new(), body: block(stmts) };

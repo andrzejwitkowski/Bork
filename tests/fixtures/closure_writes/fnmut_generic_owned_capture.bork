@@ -1,0 +1,16 @@
+// exit: 1
+// PR 601: a generic closure hands on the `FnMut` it is given, not one it only borrows
+fun mk(): FnMut() -> i32 {
+    var n = 0
+    return move (n) { ->
+        n = n + 1
+        n
+    }
+}
+fun wrap<T>(x: T, run: (T) -> i32): i32 {
+    val h = { y -> run(y) }
+    return h(x)
+}
+fun main(): i32 {
+    return wrap(mk(), { g -> g() })
+}

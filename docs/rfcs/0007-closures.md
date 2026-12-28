@@ -38,7 +38,7 @@ A `Ref` or `ArenaRef` that the closure opens itself is different: `if val x = r 
 - A `Func` value has the kind written in its type (`Fn` for a plain `(A) -> R`).
 - A parameter `f: F` with `F: Fn(A) -> R` is callable, also with a trailing closure; the signature is read from the bound.
 - Matching is by trait name. A program's own trait called `Fn` would get the built-in rules (the prelude chunk is skipped then); give it a prelude-origin check if that ever happens.
-- Handing a captured `FnMut` on (`apply(f)`, `val g = f`) moves it out, so the closure that does it is `FnOnce`; one that only calls it is `FnMut`. A generic closure that captured a `T` by value may run again, so on the instance where `T` is an `FnMut` its body must not move it (`mono::affinity`).
+- Handing a captured `FnMut` on (`apply(f)`, `val g = f`) moves it out, so the closure that does it is `FnOnce`; one that only calls it is `FnMut`. A generic closure that captured a `T` by value may run again, so on the instance where `T` is an `FnMut` its body must not move it (`mono::affinity`). The same holds for any closure without `move (..)` that only borrows the capture, also an `FnOnce`: hand the value in as a parameter of the closure instead.
 
 **3.4 Copy and drop (RFC 0002 section 3).** A closure is never Copy. A `move` closure owns its captures: it needs drop exactly when one of them does. A plain closure owns nothing. There is no drop-glue pointer in the environment (an earlier draft had one): an owned capture is copied into the environment's arena, which frees it with the arena, and what needs more than that is in 6.5.
 
