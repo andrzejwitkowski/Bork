@@ -1149,11 +1149,82 @@ fn a_home_that_comes_round_a_loop_is_kept() {
     refused_for_the_home(&looped(B));
 }
 
+/// Every `CopyInto` of the program, edited.
+fn with_copies(name: &str, edit: impl Fn(&mut bork::mir::StmtKind)) -> Vec<String> {
+    verify_mutated(&closure_writes(name), |bodies| {
+        for s in bodies.iter_mut().flat_map(|b| &mut b.blocks).flat_map(|b| &mut b.stmts) {
+            if matches!(s.kind, bork::mir::StmtKind::CopyInto { .. }) {
+                edit(&mut s.kind);
+            }
+        }
+    })
+}
+
 #[test]
-fn an_environment_moved_into_a_variable_that_outlives_its_home_is_refused() {
-    // `a = { k }; b = move a` with `a` in an inner block: the store takes `a`'s environment, and `b` keeps it.
-    let src = fs::read_to_string(format!("{}/tests/fixtures/closure_writes_refused/inner_to_outer.bork", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    refused_for_the_home(&verify_mutated(&src, |_| {}));
+fn an_environment_copied_into_the_wrong_arena_is_refused() {
+    use bork::mir::{ArenaTarget, StmtKind};
+    // `move_mv_outer_value`'s writer makes no literal: the copy alone says where the environment goes (#583).
+    for name in ["move_mv_outer_value", "move_mv_both"] {
+        assert_eq!(with_copies(name, |_| {}), Vec::<String>::new(), "{name}");
+        refused_for_the_home(&with_copies(name, |k| {
+            let StmtKind::CopyInto { arena, .. } = k else { unreachable!() };
+            *arena = ArenaTarget::Current;
+        }));
+    }
+}
+
+#[test]
+fn a_promote_does_not_prove_that_an_environment_moved() {
+    use bork::mir::StmtKind;
+    refused_for_the_home(&with_copies("move_mv_both", |k| {
+        let StmtKind::CopyInto { dst, src, arena } = k.clone() else { unreachable!() };
+        *k = StmtKind::Promote { dst, src, arena };
+    }));
+}
+
+#[test]
+fn a_borrowing_environment_is_not_moved_by_a_copy() {
+    use bork::mir::{Operand, Rvalue, StmtKind};
+    // Codegen gives no copy glue to an environment with `ByAddress`, so `CopyInto` hands the same one on. The source
+    // program cannot store it; an edited plan that does is refused.
+    let source = "fun main(): i32 {\n    var b: () -> i32 = { -> 2 }\n    var a: () -> i32 = { -> 1 }\n    val k = 5\n    val g = { ->\n        var n = 5\n        val t = { ->\n            n = n + 1\n            n\n        }\n        val r = t()\n        a = move (k) { -> k }\n        b = move a\n    }\n    g()\n    return b()\n}\n";
+    assert_eq!(verify_mutated(source, |_| {}), Vec::<String>::new());
+    let errors = verify_mutated(source, |bodies| {
+        for body in bodies.iter_mut() {
+            let literal = body.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match &s.kind {
+                StmtKind::Assign(d, Rvalue::Closure { modes, .. }) if modes.contains(&bork::hir::CaptureMode::ByAddress) => Some(d.local),
+                _ => None,
+            });
+            let Some(literal) = literal else { continue };
+            let bound = body.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match &s.kind {
+                StmtKind::Assign(d, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if src.local == literal && d.is_bare() => Some(d.local),
+                _ => None,
+            });
+            for b in &mut body.blocks {
+                let Some(at) = b.stmts.iter().position(|s| matches!(s.kind, StmtKind::CopyInto { .. })) else { continue };
+                if let StmtKind::Move { src, .. } = &mut b.stmts[at - 1].kind {
+                    src.local = bound.unwrap_or(literal);
+                }
+            }
+        }
+    });
+    refused_for_the_home(&errors);
+}
+
+#[test]
+fn a_move_that_cannot_outlive_its_source_copies_nothing() {
+    let source = "fun main(): i32 {\n    var cb: () -> i32 = { -> 1 }\n    val k = 5\n    val t: () -> i32 = move (k) { -> k }\n    if (true) {\n        val u: () -> i32 = move t\n        cb = { -> 3 }\n        val n = u()\n    }\n    return cb()\n}\n";
+    assert_eq!(verify_mutated(source, |bodies| assert!(!bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| matches!(s.kind, bork::mir::StmtKind::CopyInto { .. })))), Vec::<String>::new());
+}
+
+/// An object is no destination of a copy: `mir::escape` still sees the handle and refuses it (#583, #589).
+#[test]
+fn a_closure_moved_into_an_object_of_an_outer_block_stays_refused() {
+    for store in ["h.cb = move t", "h = H(move t)"] {
+        let src = format!("class H {{ cb: () -> i32 }}\nfun main(): i32 {{\n    var h = H({{ -> 1 }})\n    if (true) {{\n        val k = 5\n        val t: () -> i32 = move (k) {{ -> k }}\n        {store}\n    }}\n    return h.cb()\n}}\n");
+        let messages: Vec<_> = bork::frontend::check(&src).diagnostics.into_iter().map(|d| d.message).collect();
+        assert!(messages.iter().any(|m| m.contains("is freed before the value that stores it")), "{store}: {messages:?}");
+    }
 }
 
 #[test]

@@ -72,6 +72,25 @@ impl<'a> FnBuilder<'a> {
         }
     }
 
+    /// Where `move` of a closure has to leave its environment; `None`: the destination takes the handle, as before (#583).
+    /// An object is not a destination: a copy would hide from `mir::escape` what the environment holds (#589). A raw
+    /// `ResultSink` is `materialize_returned_local`'s.
+    fn move_env_arena(&self) -> Option<ArenaTarget> {
+        match &self.sink {
+            ArenaTarget::ObjectArena(_) | ArenaTarget::ResultSink => None,
+            ArenaTarget::Home(h) if self.moves_handle(self.locals[h.0 as usize].ty) => None,
+            _ => Some(self.env_arena()),
+        }
+    }
+
+    /// Whether the environment a local declared in `src`'s region holds is shown to live as long as `arena`.
+    fn env_stays(&self, src: Local, arena: &ArenaTarget) -> bool {
+        let dest = self.sink_key(arena);
+        // The arena of another parameter or captured variable is not ordered with this one, though both sit in the root region.
+        let foreign_home = matches!(&dest, SinkKey::Other(ArenaTarget::Home(h)) if *h != src && self.locals[h.0 as usize].kind == LocalKind::Arg);
+        !foreign_home && self.outlives(&SinkKey::Region(self.locals[src.0 as usize].region), &dest)
+    }
+
     fn move_handle(&mut self, place: Place, span: Span) -> Res<Operand> {
         let ok = self.handle_move_ok(&place, &self.sink.clone());
         if !ok {
@@ -99,6 +118,16 @@ impl<'a> FnBuilder<'a> {
                 // so `mir::verify`'s per-operation duplicate-move check applies strictly to consuming values.
                 if t.is_trivially_copy(e.ty) {
                     return Ok(Operand::Copy(place));
+                }
+                // A closure is a handle to its environment: copied when the destination may outlive it (#583).
+                // Not an `FnMut`: until it has one owner, an alias would observe the copy.
+                if t.is_callable(e.ty) && !t.is_nullable(e.ty) && t.closure_kind(e.ty) != Some(crate::ty::ClosureKind::FnMut) {
+                    if let Some(arena) = self.move_env_arena().filter(|a| !place.is_bare() || !self.env_stays(place.local, a)) {
+                        let moved = self.temp(e.ty);
+                        self.stmt(StmtKind::Move { dst: Place::local(moved), src: place }, span, Some(e.id));
+                        return Ok(self.copy_into(Operand::Move(Place::local(moved)), e.ty, &arena, span));
+                    }
+                    return Ok(Operand::Move(place));
                 }
                 // A `Vec` that cannot be passed on as a handle (it would die before its new owner) is copied instead.
                 if self.moves_handle(e.ty) && !(t.is_vec(e.ty) && !self.handle_move_ok(&place, &self.sink.clone())) {

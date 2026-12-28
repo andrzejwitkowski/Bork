@@ -1,0 +1,21 @@
+// exit: 5
+// #583: from a captured variable of an inner block
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    var b: () -> i32 = { -> 2 }
+    val k = 5
+    if (true) {
+        var a: () -> i32 = { -> 1 }
+        val g = { ->
+            a = move (k) { -> k }
+            b = move a
+        }
+        g()
+    }
+    return b()
+}
+

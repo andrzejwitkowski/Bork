@@ -381,27 +381,27 @@ impl<'a> FnBuilder<'a> {
         k.is_some_and(|k| self.function.env_modes.get(k).is_some_and(|m| *m != crate::hir::CaptureMode::ByValue))
     }
 
+    /// Where an environment goes for the surrounding expression: the result sink for a returned closure (`return`, or a `val`
+    /// that is returned: `sinks::result_hoists`), the current region otherwise.
+    pub(super) fn env_arena(&self) -> ArenaTarget {
+        match &self.sink {
+            // A closure value does not name its variable's arena (as an object handle does): use the region the variable was declared in,
+            // or `ResultSink` when the owner binding was itself placed in `ResultSink` (e.g. a returned `Vec<()->T>`).
+            // A `&rw Vec` parameter's arena is the caller's: read it from the object at run time.
+            ArenaTarget::Home(h) if matches!(self.decl_sinks.get(h), Some(super::SinkKey::Other(ArenaTarget::ResultSink))) => ArenaTarget::ResultSink,
+            ArenaTarget::Home(h) if self.is_vec_class_ty(self.locals[h.0 as usize].ty) && (self.locals[h.0 as usize].kind == LocalKind::Arg || self.tcx.is_ref(self.locals[h.0 as usize].ty)) => ArenaTarget::ObjectArena(*h),
+            // A captured variable's arena is its owner's, not a region of this body (#565): lowering reads it from the environment.
+            ArenaTarget::Home(h) if self.holds_captured(*h) => ArenaTarget::Home(*h),
+            ArenaTarget::Home(h) => ArenaTarget::Region(self.locals[h.0 as usize].region),
+            other => other.clone(),
+        }
+    }
+
     /// A closure value (RFC 0007): each capture enters the environment according to its own [`CaptureMode`] (D1).
     fn make_closure(&mut self, e: &HirExpr, function: &str, captures: &[HirExpr], modes: &[crate::hir::CaptureMode], is_move: bool) -> Res<Operand> {
         use crate::hir::CaptureMode;
         let has_in_place = modes.contains(&CaptureMode::InPlace);
-        // The environment goes where the surrounding expression allocates: the result sink for a returned closure
-        // (`return`, or a `val` that is returned: `sinks::result_hoists`), the current region otherwise.
-        let arena = if (is_move || has_in_place) && !captures.is_empty() {
-            match &self.sink {
-                // A closure value does not name its variable's arena (as an object handle does): use the region the variable was declared in,
-                // or `ResultSink` when the owner binding was itself placed in `ResultSink` (e.g. a returned `Vec<()->T>`).
-                // A `&rw Vec` parameter's arena is the caller's: read it from the object at run time.
-                ArenaTarget::Home(h) if matches!(self.decl_sinks.get(h), Some(super::SinkKey::Other(ArenaTarget::ResultSink))) => ArenaTarget::ResultSink,
-                ArenaTarget::Home(h) if self.is_vec_class_ty(self.locals[h.0 as usize].ty) && (self.locals[h.0 as usize].kind == LocalKind::Arg || self.tcx.is_ref(self.locals[h.0 as usize].ty)) => ArenaTarget::ObjectArena(*h),
-                // A captured variable's arena is its owner's, not a region of this body (#565): lowering reads it from the environment.
-                ArenaTarget::Home(h) if self.holds_captured(*h) => ArenaTarget::Home(*h),
-                ArenaTarget::Home(h) => ArenaTarget::Region(self.locals[h.0 as usize].region),
-                other => other.clone(),
-            }
-        } else {
-            ArenaTarget::Current
-        };
+        let arena = if (is_move || has_in_place) && !captures.is_empty() { self.env_arena() } else { ArenaTarget::Current };
         let mut operands = Vec::with_capacity(captures.len());
         for (c, &mode) in captures.iter().zip(modes) {
             if mode == CaptureMode::ByAddress {
