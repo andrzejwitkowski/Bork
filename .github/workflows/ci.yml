@@ -4,56 +4,294 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
-
-# Jobs below build without the `codegen` feature. `--features codegen` needs
-# LLVM 23 from apt.llvm.org (`llvm-23-dev`) and `clang`. Inkwell links
-# libLLVM via `llvm23-1-force-dynamic`.
+  # Disjoint, complete partition of tests/*.rs (verified by `classify`).
+  TESTS_FRONTEND: "arrays generic_ownership node_ids parser pgo_profile restriction_sites result_origin"
+  TESTS_MIR_GOLDEN: "adaptive_analyses adaptive_publication arena_report_golden executable_gate hir_adaptive_refs_golden hir_types_golden hover_golden memory_plan_golden mir_borrows mir_build mir_escape mir_golden mir_layout_golden mir_plan mono_instances_golden peel_agreement"
+  TESTS_CODEGEN_RELEASE: "adaptive_mutations adaptive_shapes adaptive_storage_calls adaptive_timing build call_targets clone_ownership debug_build executable_gate_emission gate_lowering_agreement generated_safepoint late_types layout safe_ref_managed_field safepoint_gate store_registration trigger_safepoint"
+  TESTS_CODEGEN_DEBUG: "adaptive_refs closure_captures closure_writes fnonce_fields m3_fnonce_call_effects"
+  # Disjoint, complete partition of tests/programs.rs (verified inside `codegen-corpus`).
+  PROGRAMS_RELEASE_TESTS: "adaptive_fixtures_partition_the_build_corpus programs_corpus_check_and_check_fail codegen::audit_report_cannot_be_skipped_by_aborting codegen::build_paths_do_not_collide_for_same_stem codegen::gc_stats_distinguishes_missing_from_malformed codegen::generic_vec_closure_check_fail_also_fails_build codegen::harness_rejects_build_errors_timeouts_and_skipped_entries codegen::programs_corpus_build_and_build_fail codegen::programs_corpus_build_tracing_eager codegen::programs_corpus_equivalence_between_off_pending_and_eager"
+  PROGRAMS_DEBUG_TESTS: "codegen::programs_corpus_debug_build_and_build_fail codegen::programs_corpus_debug_build_tracing_eager codegen::programs_corpus_lease_audit codegen::programs_corpus_lease_audit_tracing_eager codegen::programs_corpus_debug_equivalence_between_off_pending_and_eager"
 
 jobs:
-  build-and-test:
-    name: Build and test
+  classify:
+    name: Classify changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+      run_tools: ${{ steps.plan.outputs.run_tools }}
+      run_code: ${{ steps.plan.outputs.run_code }}
+      run_runtime: ${{ steps.plan.outputs.run_runtime }}
+      run_packaging: ${{ steps.plan.outputs.run_packaging }}
+      reason: ${{ steps.plan.outputs.reason }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Verify test target partition is complete and disjoint
+        run: |
+          python3 - <<'PY'
+          import os, pathlib
+          groups = {
+              "frontend": os.environ["TESTS_FRONTEND"].split(),
+              "mir_golden": os.environ["TESTS_MIR_GOLDEN"].split(),
+              "codegen_release": os.environ["TESTS_CODEGEN_RELEASE"].split(),
+              "codegen_debug": os.environ["TESTS_CODEGEN_DEBUG"].split(),
+              "special": ["programs", "pgo_qualification"],
+          }
+          seen = {}
+          dups = []
+          for g, names in groups.items():
+              for n in names:
+                  if n in seen:
+                      dups.append((n, seen[n], g))
+                  seen[n] = g
+          if dups:
+              raise SystemExit(f"duplicate test targets in CI partition: {dups}")
+          on_disk = sorted(p.stem for p in pathlib.Path("tests").glob("*.rs"))
+          listed = sorted(seen)
+          if on_disk != listed:
+              missing = sorted(set(on_disk) - set(listed))
+              extra = sorted(set(listed) - set(on_disk))
+              raise SystemExit(f"CI test partition drift: missing={missing}, extra={extra}")
+          print(f"test partition verified: {len(listed)} unique integration test targets")
+          PY
+
+      - name: Classify diff conservatively (fail-closed)
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          event = os.environ["EVENT"]
+          base = os.environ.get("BASE", "")
+
+          def emit(full, tools, code, runtime, packaging, reason):
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write(f"full={'true' if full else 'false'}\n")
+                  out.write(f"run_tools={'true' if tools else 'false'}\n")
+                  out.write(f"run_code={'true' if code else 'false'}\n")
+                  out.write(f"run_runtime={'true' if runtime else 'false'}\n")
+                  out.write(f"run_packaging={'true' if packaging else 'false'}\n")
+                  out.write(f"reason={reason}\n")
+              print(f"classify: full={full} tools={tools} code={code} runtime={runtime} packaging={packaging} ({reason})")
+
+          if event != "pull_request" or not base:
+              emit(True, True, True, True, True, f"event={event}")
+              raise SystemExit(0)
+
+          diff = subprocess.run(["git", "diff", "--name-only", f"{base}...HEAD"], capture_output=True, text=True)
+          files = [l.strip() for l in diff.stdout.splitlines() if l.strip()]
+          if diff.returncode != 0 or not files:
+              emit(True, True, True, True, True, "empty or unreadable diff")
+              raise SystemExit(0)
+
+          docs_re = re.compile(r'^(docs/|[^/]+\.md$)')
+          tools_re = re.compile(r'^(scripts/(ocr_review\.py|test_ocr_review\.py|setup-review-runner\.sh)|tools/(bench_adaptive.*|test_bench_adaptive_helper\.py))$')
+
+          # Rust comments can move spans and snapshot diagnostics, so any .rs or unknown path forces full validation.
+          if all(docs_re.match(f) for f in files):
+              emit(False, False, False, False, False, "docs-only")
+          elif all(docs_re.match(f) or tools_re.match(f) for f in files):
+              emit(False, True, False, False, False, "docs/helper-tools-only")
+          else:
+              emit(True, True, True, True, True, f"production or unclassified change ({len(files)} files)")
+          PY
+
+  checks-and-frontend:
+    name: Checks and frontend
+    needs: classify
+    if: needs.classify.outputs.run_tools == 'true' || needs.classify.outputs.run_code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - name: Check review installer and strict gate
+        if: needs.classify.outputs.run_tools == 'true'
         run: |
           bash -n scripts/setup-review-runner.sh
           python3 -m unittest discover -s scripts -p test_ocr_review.py -v
 
       - name: Self-test of the benchmark harness
+        if: needs.classify.outputs.run_tools == 'true'
         run: python3 tools/test_bench_adaptive_helper.py
 
       - name: Install Rust toolchain
+        if: needs.classify.outputs.run_code == 'true'
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        if: needs.classify.outputs.run_code == 'true'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check without LSP feature
+        if: needs.classify.outputs.run_code == 'true'
+        run: cargo check --workspace --no-default-features --all-targets
+
+      - name: Frontend, parser, and policy tests
+        if: needs.classify.outputs.run_code == 'true'
+        run: |
+          args=()
+          for t in $TESTS_FRONTEND; do args+=(--test "$t"); done
+          cargo test --profile ci "${args[@]}"
+
+      - name: Compiler library tests without LSP feature (full runs)
+        if: needs.classify.outputs.full == 'true'
+        run: cargo test --profile ci --lib --no-default-features
+
+      - name: Doctests
+        if: needs.classify.outputs.run_code == 'true'
+        run: cargo test --profile ci --doc
+
+  mir-and-golden:
+    name: MIR, LSP, and goldens
+    needs: classify
+    if: needs.classify.outputs.run_code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Build
-        run: cargo build --profile ci --verbose
+      - name: Build bork-lsp
+        run: cargo build --profile ci --bin bork-lsp
 
-      - name: Test
-        run: cargo test --profile ci --workspace --verbose
+      - name: MIR, verifier, and golden tests
+        run: |
+          args=()
+          for t in $TESTS_MIR_GOLDEN; do args+=(--test "$t"); done
+          cargo test --profile ci "${args[@]}"
+
+  runtime:
+    name: Runtime and debug-runtime
+    needs: classify
+    if: needs.classify.outputs.run_runtime == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Runtime tests (default)
+        run: cargo test --profile ci -p bork_runtime
 
       - name: Runtime tests with the lease ledger (debug-runtime)
-        run: cargo test --profile ci -p bork_runtime --features debug-runtime --verbose
+        run: cargo test --profile ci -p bork_runtime --features debug-runtime
 
       - name: Runtime tests in release (production trace enumeration, no ledger)
-        run: cargo test -p bork_runtime --release --verbose
+        run: cargo test -p bork_runtime --release
 
-      - name: Test without LSP feature
-        run: cargo test --profile ci --workspace --no-default-features --verbose
-
-      - name: Build bork-lsp
-        run: cargo build --profile ci --bin bork-lsp --verbose
-
-  codegen:
-    name: Test LLVM codegen
+  codegen-corpus:
+    name: Codegen and corpus (${{ matrix.shard }})
+    needs: classify
+    if: needs.classify.outputs.run_code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [release, debug]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        # The version of the PGO profile of the runtime (crates/bork_runtime/pgo). Raise both together.
+        uses: dtolnay/rust-toolchain@1.97.1
+
+      - name: Install LLVM 23 and clang
+        run: |
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc >/dev/null
+          source /etc/os-release
+          echo "deb http://apt.llvm.org/${VERSION_CODENAME}/ llvm-toolchain-${VERSION_CODENAME}-23 main" | sudo tee /etc/apt/sources.list.d/llvm-23.list
+          sudo apt-get update
+          sudo apt-get install --yes llvm-23-dev clang gdb
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify programs.rs shard partition is complete and disjoint
+        if: matrix.shard == 'release'
+        run: |
+          cargo test --profile ci --features codegen --test programs -- --list > programs.list
+          python3 - <<'PY'
+          import os, pathlib
+          rel = os.environ["PROGRAMS_RELEASE_TESTS"].split()
+          dbg = os.environ["PROGRAMS_DEBUG_TESTS"].split()
+          if set(rel) & set(dbg):
+              raise SystemExit(f"overlapping programs.rs shards: {sorted(set(rel) & set(dbg))}")
+          actual = sorted(
+              l.split(": test")[0].strip()
+              for l in pathlib.Path("programs.list").read_text().splitlines()
+              if l.endswith(": test")
+          )
+          listed = sorted(rel + dbg)
+          if actual != listed:
+              missing = sorted(set(actual) - set(listed))
+              extra = sorted(set(listed) - set(actual))
+              raise SystemExit(f"programs.rs shard drift: missing={missing}, extra={extra}")
+          print(f"programs.rs shards verified: {len(rel)} release + {len(dbg)} debug = {len(listed)}")
+          PY
+
+      - name: Compiler unit tests and release codegen tests
+        if: matrix.shard == 'release'
+        run: |
+          args=(--lib)
+          for t in $TESTS_CODEGEN_RELEASE; do args+=(--test "$t"); done
+          cargo test --profile ci --features codegen "${args[@]}"
+
+      - name: Programs corpus shard (release)
+        if: matrix.shard == 'release'
+        run: |
+          read -r -a names <<< "$PROGRAMS_RELEASE_TESTS"
+          cargo test --profile ci --features codegen --test programs -- --exact "${names[@]}"
+
+      - name: Debug harness and codegen matrix tests
+        if: matrix.shard == 'debug'
+        run: |
+          args=()
+          for t in $TESTS_CODEGEN_DEBUG; do args+=(--test "$t"); done
+          cargo test --profile ci --features codegen "${args[@]}"
+
+      - name: Programs corpus shard (debug and lease audit)
+        if: matrix.shard == 'debug'
+        run: |
+          read -r -a names <<< "$PROGRAMS_DEBUG_TESTS"
+          cargo test --profile ci --features codegen --test programs -- --exact "${names[@]}"
+
+  packaging-and-pgo:
+    name: Packaging and PGO check
+    needs: classify
+    if: needs.classify.outputs.run_packaging == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
     outputs:
@@ -78,8 +316,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Test with codegen
-        run: cargo test --profile ci --workspace --features codegen --verbose
+      - name: Build CI compiler for PGO status check
+        run: cargo build --profile ci --features codegen --bin bork
 
       # A stale profile does not fail a change that has nothing to do with PGO, but it does not count as tested either.
       - name: State of the PGO profile
@@ -115,9 +353,10 @@ jobs:
   # Skipped, not green, when the profile is stale. When it runs, it passes only if `pgo` was really applied.
   pgo:
     name: PGO qualification (real profile)
-    needs: codegen
-    if: needs.codegen.outputs.qualify == 'true'
+    needs: [classify, packaging-and-pgo]
+    if: needs.classify.outputs.run_packaging == 'true' && needs.packaging-and-pgo.outputs.qualify == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       LLVM_SYS_231_PREFIX: /usr/lib/llvm-23
     steps:
@@ -143,3 +382,64 @@ jobs:
           set -o pipefail
           cargo test --features codegen --test pgo_qualification -- --include-ignored | tee pgo.log
           grep -q '^test result: ok. 2 passed; 0 failed; 0 ignored' pgo.log
+
+  # Stable mandatory merge gate bound to HEAD: never treats a skipped required job as passing.
+  ci-required:
+    name: ci-required
+    if: always()
+    needs: [classify, checks-and-frontend, mir-and-golden, runtime, codegen-corpus, packaging-and-pgo, pgo]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required CI results for HEAD
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          R_CLASSIFY: ${{ needs.classify.result }}
+          RUN_TOOLS: ${{ needs.classify.outputs.run_tools }}
+          RUN_CODE: ${{ needs.classify.outputs.run_code }}
+          RUN_RUNTIME: ${{ needs.classify.outputs.run_runtime }}
+          RUN_PACKAGING: ${{ needs.classify.outputs.run_packaging }}
+          REASON: ${{ needs.classify.outputs.reason }}
+          R_FRONTEND: ${{ needs.checks-and-frontend.result }}
+          R_MIR: ${{ needs.mir-and-golden.result }}
+          R_RUNTIME: ${{ needs.runtime.result }}
+          R_CODEGEN: ${{ needs.codegen-corpus.result }}
+          R_PACKAGING: ${{ needs.packaging-and-pgo.result }}
+          QUALIFY_PGO: ${{ needs.packaging-and-pgo.outputs.qualify }}
+          R_PGO: ${{ needs.pgo.result }}
+        run: |
+          python3 - <<'PY'
+          import os, sys
+
+          e = os.environ
+          print(f"HEAD={e['HEAD_SHA']} reason={e['REASON']}")
+          for k in ["R_CLASSIFY", "R_FRONTEND", "R_MIR", "R_RUNTIME", "R_CODEGEN", "R_PACKAGING", "R_PGO"]:
+              print(f"  {k}={e[k]}")
+
+          errors = []
+          if e["R_CLASSIFY"] != "success":
+              errors.append(f"classify={e['R_CLASSIFY']}")
+          if (e["RUN_TOOLS"] == "true" or e["RUN_CODE"] == "true") and e["R_FRONTEND"] != "success":
+              errors.append(f"checks-and-frontend={e['R_FRONTEND']} (required)")
+          if e["RUN_CODE"] == "true":
+              for label, key in [("mir-and-golden", "R_MIR"), ("codegen-corpus", "R_CODEGEN")]:
+                  if e[key] != "success":
+                      errors.append(f"{label}={e[key]} (required)")
+          if e["RUN_RUNTIME"] == "true" and e["R_RUNTIME"] != "success":
+              errors.append(f"runtime={e['R_RUNTIME']} (required)")
+          if e["RUN_PACKAGING"] == "true":
+              if e["R_PACKAGING"] != "success":
+                  errors.append(f"packaging-and-pgo={e['R_PACKAGING']} (required)")
+              if e["QUALIFY_PGO"] == "false":
+                  if e["R_PGO"] != "skipped":
+                      errors.append(f"pgo={e['R_PGO']} (expected skipped when qualify=false)")
+                  else:
+                      print("NOTE: pgo skipped because profile is STALE on unrelated change (NOT validated).")
+              elif e["R_PGO"] != "success":
+                  errors.append(f"pgo={e['R_PGO']} (required when qualify={e['QUALIFY_PGO']!r})")
+
+          if errors:
+              print("FAILED ci-required: " + ", ".join(errors), file=sys.stderr)
+              raise SystemExit(1)
+          print("PASSED ci-required")
+          PY
