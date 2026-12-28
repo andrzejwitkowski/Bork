@@ -421,20 +421,76 @@ fn a_new_observation_in_the_slot_does_not_renew_what_the_old_one_kept() {
         insert(b, read, StmtKind::ObservationRelease(obs));
     };
     refused(HELD, release, "is read after observation");
-    // The slot is taken again, by an observation that does hold its pin: `t` is still from the first one.
+    // The slot is taken again, by an observation that does hold its pin: `t` is still from the first one, released or not.
+    let take_again = |b: &mut Body| {
+        let mut again = stmts(b).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone();
+        if let StmtKind::Observe { value, .. } = &mut again {
+            *value = Operand::Copy(Place::local(named(b, "m")));
+        }
+        let read = read_of_t(b);
+        insert(b, read, again);
+    };
+    refused(HELD, |b| (release(b), take_again(b)).1, "is read after observation");
+    refused(HELD, take_again, "is read after observation");
+}
+
+#[test]
+fn what_is_reached_from_an_observed_object_depends_on_the_observation_too() {
+    let through = |read: &str| {
+        format!(
+            "    var m: ArenaRef<Hold> = hold()\n    val r: ArenaRef<Node> = if val x = m {{\n{read}\n    }} else {{ None }}\n    return idOf(r)\n}}\n\
+             class Hold {{ n: Node\n e: E }}\nenum E {{\n    P\n    Q(k: Node)\n}}\n\
+             fun hold(): ArenaRef<Hold> {{ return Hold(Node(7, None), E.Q(Node(7, None))) }}\n"
+        )
+    };
+    let released = |b: &mut Body| {
+        let (obs, rehome) = (observation(b), at(b, is_rehome));
+        insert(b, rehome, StmtKind::ObservationRelease(obs));
+    };
+    for read in [
+        "        val q = x.n\n        q.me",
+        "        when (x.e) {\n            E.Q(k) => { k.me }\n            E.P => { None }\n        }",
+    ] {
+        accepted(&through(read), |_| {});
+        refused(&through(read), released, "and outlives its release");
+    }
+    // A call may hand back its argument.
+    let call = "    var m: ArenaRef<Node> = mk()\n    val r: ArenaRef<Node> = if val x = m {\n        val q = same(Node(9, None))\n        q.me\n    } else { None }\n    return idOf(r)\n}\n";
+    accepted(call, |_| {});
     refused(
-        HELD,
+        call,
         |b| {
-            release(b);
-            let mut again = stmts(b).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone();
-            if let StmtKind::Observe { value, .. } = &mut again {
-                *value = Operand::Copy(Place::local(named(b, "m")));
+            let x = observed_object(b);
+            for t in b.blocks.iter_mut().filter_map(|x| x.term.as_mut()) {
+                if let TermKind::Call { callee, args, .. } = &mut t.kind {
+                    if callee == "same" {
+                        args[0] = Operand::Copy(Place::local(x));
+                    }
+                }
             }
-            let read = read_of_t(b);
-            insert(b, read, again);
+            released(b);
         },
-        "is read after observation",
+        "and outlives its release",
     );
+}
+
+/// The object of the observation.
+fn observed_object(b: &mut Body) -> Local {
+    stmts(b).find_map(|s| if let StmtKind::Observe { object, .. } = &s.kind { Some(*object) } else { None }).expect("an observation")
+}
+
+#[test]
+fn a_side_of_elvis_is_picked_before_its_handle_is_made() {
+    let src = fs::read_to_string(dir().join("elvis_left.bork")).unwrap();
+    for (kind, src) in both(&src) {
+        let (_, bodies) = front(&src);
+        let main = bodies.iter().find(|b| b.name == "main").unwrap();
+        let block = |pick: &dyn Fn(&Statement) -> bool| main.blocks.iter().position(|x| x.stmts.iter().any(pick)).unwrap();
+        let asks = block(&|s| matches!(s.kind, StmtKind::Ref(RefOp::IsNone { .. })));
+        let makes = block(&|s| is_arm(main, s.region) && is_rehome(s));
+        let Some(TermKind::Switch { otherwise, .. }) = main.blocks[asks].term.as_ref().map(|t| &t.kind) else { panic!("{kind}: no choice after the question") };
+        assert_eq!(makes, otherwise.0 as usize, "{kind}: the handle is made on the side that was picked");
+    }
 }
 
 #[test]

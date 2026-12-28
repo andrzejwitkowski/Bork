@@ -3965,23 +3965,22 @@ impl Ctx<'_> {
         c
     }
 
-    /// Whose end may end the object in `b` (#591). A root that keeps a dynamic arena now is no promise for later: what counts is who
-    /// ends the chain of roots, and only of the instance the object is in. Without a proof it is what the object was made or read from,
-    /// and with nothing known the region of the variable, as for a `Ref` variable. An object in a field is taken to live as long as the
-    /// object that holds it, which is the front end's rule (`mir::escape`, #578).
+    /// Whose end may end the object in `b` (#591): what it was made or read from, and its arena. A root that keeps a dynamic arena now is no
+    /// promise for later: what counts is who ends the chain of roots, and only of the instance the object is in. The owner is no reason to
+    /// leave the rest out: for a payload it is the region of the `when`. With nothing proven or known it is the region of the variable, as for
+    /// a `Ref` variable. An object in a field is taken to live as long as the one that holds it, the front end's rule (`mir::escape`, #578).
     fn object_ends(&self, st: &S, b: Local) -> Ends {
-        let ended = |o: &Own| matches!(o, Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_));
-        match self.proven_place_owner(st, &Place::local(b)) {
-            Some(o) if ended(&o) => return ends::arena(o),
-            Some(o @ Own::Dyn(n)) => {
-                if let Some(last) = Self::chain(st, n, &mut BTreeSet::new()).filter(|last| last.iter().all(ended)) {
-                    return ends::arenas(last.into_iter().chain([o]));
-                }
-            }
-            _ => {}
-        }
-        let mut c = st.carrier.get(&b).cloned().unwrap_or_else(unknown_end);
-        if ends::is_unknown(&c) {
+        // Arenas whose end `outlives` looks for, or that the body cannot see end.
+        let named = |o: &Own| matches!(o, Own::Lex(_) | Own::Root | Own::Sink | Own::CallerParent | Own::Param(_));
+        let kept: Option<Tg> = match self.proven_place_owner(st, &Place::local(b)) {
+            Some(o @ Own::Dyn(n)) => Self::chain(st, n, &mut BTreeSet::new()).filter(|last| last.iter().all(named)).map(|last| last.into_iter().chain([o]).collect()),
+            owner => owner.filter(named).map(|o| Tg::from([o])),
+        };
+        let made_from = st.carrier.get(&b);
+        let mut c = ends::arenas(kept.iter().flatten().copied());
+        c.extend(made_from.into_iter().flatten());
+        if kept.is_none() && made_from.is_none_or(ends::is_unknown) {
+            c.extend(unknown_end());
             c.extend(self.body.local(b).map(|d| End::Arena(self.eff(d.region))));
         }
         c
