@@ -143,6 +143,8 @@ struct BindingState {
     moved_in: Option<ArmId>,
     saved_at_div: Option<ArmId>,
     loop_depth: u32,
+    /// The binding's contract: `FnOnce` is used up by a call, `FnMut` only by a use as a value.
+    call_consumes: bool,
 }
 
 struct ArmUf {
@@ -545,6 +547,8 @@ enum WorkItem<'a> {
     Expr(&'a HirExpr),
     /// Consumes a named binding at `span` if it is a live `FnOnce` local.
     ConsumeIdent(&'a str, Option<Span>),
+    /// The callee of a call by name: see [`AffinityChecker::call`].
+    CallIdent(&'a str, Option<Span>),
     /// Creates a fresh inner `FnOnce` binding for a `MoveBlock` capture (`move (f) { ... }`).
     EnterMoveBlock,
     RebindCapture(&'a str),
@@ -665,7 +669,7 @@ impl<'a> AffinityChecker<'a> {
     }
 
     fn declare(&mut self, name: &'a str, ty: TyId) {
-        if !self.tcx.is_fnonce(ty) {
+        if !self.tcx.is_single_owner(ty) {
             if let Some(prev) = self.name_to_id.remove(name) {
                 push_tracked(&mut self.shadow_undo, (name, Some(prev)));
                 aff_add!(undo_entries_pushed, 1);
@@ -679,6 +683,7 @@ impl<'a> AffinityChecker<'a> {
                 moved_in: None,
                 saved_at_div: None,
                 loop_depth: self.cur_loop_depth,
+                call_consumes: self.tcx.is_fnonce(ty),
             },
         );
         let prev = self.name_to_id.insert(name, id);
@@ -714,21 +719,48 @@ impl<'a> AffinityChecker<'a> {
         }
     }
 
+    fn kind_of(&self, id: BindingId) -> &'static str {
+        if self.bindings[id.0 as usize].call_consumes { "FnOnce" } else { "FnMut" }
+    }
+
+    fn check_live(&mut self, id: BindingId, name: &str, span: Option<Span>, diagnostics: &mut Vec<Diagnostic>) -> bool {
+        let moved = self.is_moved(id);
+        if moved {
+            diagnostics.push(super::error(
+                format!("use of `{}` `{name}` after move in `{}`", self.kind_of(id), self.fn_name),
+                span,
+            ));
+        }
+        !moved
+    }
+
+    /// A call of the binding `name`: it uses up an `FnOnce` and only asks an `FnMut` to be still there.
+    fn call(&mut self, name: &'a str, span: Option<Span>, diagnostics: &mut Vec<Diagnostic>) {
+        match self.name_to_id.get(name) {
+            Some(&id) if !self.bindings[id.0 as usize].call_consumes => {
+                if !self.unreachable {
+                    self.check_live(id, name, span, diagnostics);
+                }
+            }
+            _ => self.consume(name, span, diagnostics),
+        }
+    }
+
     fn consume(&mut self, name: &'a str, span: Option<Span>, diagnostics: &mut Vec<Diagnostic>) {
         if self.unreachable {
             return;
         }
         let Some(&id) = self.name_to_id.get(name) else { return };
-        if self.is_moved(id) {
-            diagnostics.push(super::error(
-                format!("use of `FnOnce` `{name}` after move in `{}`", self.fn_name),
-                span,
-            ));
+        if !self.check_live(id, name, span, diagnostics) {
             return;
         }
         if self.bindings[id.0 as usize].loop_depth < self.cur_loop_depth {
             diagnostics.push(super::error(
-                format!("cannot consume `FnOnce` `{name}` inside a loop in `{}`", self.fn_name),
+                if self.bindings[id.0 as usize].call_consumes {
+                    format!("cannot consume `FnOnce` `{name}` inside a loop in `{}`", self.fn_name)
+                } else {
+                    format!("cannot move `FnMut` `{name}` in `{}`: this code may run again, or only borrows it (a loop, or a closure that captured it); hand it in as a parameter instead", self.fn_name)
+                },
                 span,
             ));
             return;
@@ -901,7 +933,10 @@ impl<'a> AffinityChecker<'a> {
                             push_tracked(work, WorkItem::Expr(a));
                         }
                         if callee.direct_callee().is_none() {
-                            push_tracked(work, WorkItem::Expr(callee));
+                            push_tracked(work, match &callee.kind {
+                                HirExprKind::Ident { name, .. } => WorkItem::CallIdent(name, callee.span),
+                                _ => WorkItem::Expr(callee),
+                            });
                         }
                     }
                     HirExprKind::If { cond, then_block, else_block } => {
@@ -961,8 +996,8 @@ impl<'a> AffinityChecker<'a> {
                         let kind = self.tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
                         // 1. Check outer captures consumed by creating this closure & detect Fn/FnMut capturing FnOnce (`repro12`).
                         for cap in captures {
-                            if self.tcx.is_fnonce(cap.ty) {
-                                if kind < ClosureKind::FnOnce {
+                            if self.tcx.is_single_owner(cap.ty) {
+                                if self.tcx.is_fnonce(cap.ty) && kind < ClosureKind::FnOnce {
                                     diagnostics.push(super::error(
                                         format!(
                                             "`{kind:?}` closure cannot capture `FnOnce` `{}` in `{}` (would allow calling or copying it more than once)",
@@ -978,7 +1013,18 @@ impl<'a> AffinityChecker<'a> {
                         // 2. Push isolated child closure frame onto explicit heap stack (zero recursion, `P0-3`).
                         let inner_ft = compute_falls_through(body);
                         let mut inner = AffinityChecker::new(self.tcx, self.fn_name, inner_ft);
-                        for cap in captures {
+                        // An `FnMut` a closure borrows, or holds while it may run again, stays with it: around those the body is a
+                        // loop (RFC 0007 3.5). Before mono a `T` capture is by value and not consumed above, so without this the
+                        // instance would hand it on while the outer name lives. A captured `FnOnce` is declared inside: its rule
+                        // is the error above and has not changed.
+                        let (held, own): (Vec<_>, Vec<_>) = captures
+                            .iter()
+                            .partition(|c| !self.tcx.is_fnonce(c.ty) && (kind < ClosureKind::FnOnce || (!*is_move && c.mode != CaptureMode::InPlace)));
+                        for cap in held {
+                            inner.declare(&cap.name, cap.ty);
+                        }
+                        inner.cur_loop_depth += 1;
+                        for cap in own {
                             inner.declare(&cap.name, cap.ty);
                         }
                         for p in params {
@@ -995,18 +1041,21 @@ impl<'a> AffinityChecker<'a> {
                 }
             }
             WorkItem::ConsumeIdent(name, span) => self.consume(name, span, diagnostics),
+            WorkItem::CallIdent(name, span) => self.call(name, span, diagnostics),
             WorkItem::EnterMoveBlock => {
                 push_tracked(&mut self.move_block_marks, self.shadow_undo.len());
             }
             WorkItem::RebindCapture(name) => {
                 if let Some(&old) = self.name_to_id.get(name) {
                     let id = BindingId(self.bindings.len() as u32);
+                    let call_consumes = self.bindings[old.0 as usize].call_consumes;
                     push_tracked(
                         &mut self.bindings,
                         BindingState {
                             moved_in: None,
                             saved_at_div: None,
                             loop_depth: self.cur_loop_depth,
+                            call_consumes,
                         },
                     );
                     self.name_to_id.insert(name, id);
@@ -1245,6 +1294,15 @@ mod oracle_tests {
         scopes: Vec<BTreeMap<String, Option<usize>>>,
         cur_loop_depth: u32,
         reachable: bool,
+        /// Ids of `FnMut` bindings: a call asks only that they are still there.
+        fn_mut: BTreeSet<usize>,
+        /// Ids of `FnMut` captures of a closure that may run again: it may call them, never move them.
+        held: BTreeSet<usize>,
+    }
+
+    /// Which single-owner contract a type has: `None` for a value that may be shared.
+    fn owner_of(tcx: &TyCtx, ty: TyId) -> Option<ClosureKind> {
+        tcx.closure_kind(ty).filter(|k| *k != ClosureKind::Fn)
     }
 
     impl RefState {
@@ -1256,6 +1314,8 @@ mod oracle_tests {
                 scopes: vec![BTreeMap::new()],
                 cur_loop_depth: 0,
                 reachable: true,
+                fn_mut: BTreeSet::new(),
+                held: BTreeSet::new(),
             }
         }
 
@@ -1268,10 +1328,13 @@ mod oracle_tests {
             None
         }
 
-        fn declare(&mut self, name: &str, is_fnonce: bool) {
-            if is_fnonce {
+        fn declare(&mut self, name: &str, owner: Option<ClosureKind>) {
+            if let Some(kind) = owner {
                 let id = self.next_id;
                 self.next_id += 1;
+                if kind == ClosureKind::FnMut {
+                    self.fn_mut.insert(id);
+                }
                 self.moved.insert(id, false);
                 self.loop_depth_of.insert(id, self.cur_loop_depth);
                 self.scopes.last_mut().unwrap().insert(name.to_string(), Some(id));
@@ -1280,19 +1343,36 @@ mod oracle_tests {
             }
         }
 
+        /// A use of `name` as a value: the move of a single owner.
+        fn take(&mut self, id: usize) -> Decision {
+            if *self.moved.get(&id).unwrap_or(&false) {
+                Decision::AlreadyMoved
+            } else if self.held.contains(&id) || *self.loop_depth_of.get(&id).unwrap_or(&0) < self.cur_loop_depth {
+                Decision::InLoop
+            } else {
+                self.moved.insert(id, true);
+                Decision::Ok
+            }
+        }
+
+        /// A call of `name`: it uses up an `FnOnce` and leaves an `FnMut`.
+        fn call(&mut self, id: usize) -> Decision {
+            if !self.fn_mut.contains(&id) {
+                self.take(id)
+            } else if *self.moved.get(&id).unwrap_or(&false) {
+                Decision::AlreadyMoved
+            } else {
+                Decision::Ok
+            }
+        }
+
         fn consume(&mut self, name: &str, site: usize, trace: &mut Vec<(usize, Decision)>) {
             if !self.reachable {
                 return;
             }
             let Some(id) = self.lookup(name) else { return };
-            if *self.moved.get(&id).unwrap_or(&false) {
-                trace.push((site, Decision::AlreadyMoved));
-            } else if *self.loop_depth_of.get(&id).unwrap_or(&0) < self.cur_loop_depth {
-                trace.push((site, Decision::InLoop));
-            } else {
-                self.moved.insert(id, true);
-                trace.push((site, Decision::Ok));
-            }
+            let decision = self.take(id);
+            trace.push((site, decision));
         }
     }
 
@@ -1434,13 +1514,14 @@ mod oracle_tests {
                 for name in &caps {
                     if let Some(id) = st.lookup(name) {
                         st.consume(name, body.span.map_or(0, |s| s.start), trace);
-                        live_caps.push((name.clone(), id));
+                        let kind = if st.fn_mut.contains(&id) { ClosureKind::FnMut } else { ClosureKind::FnOnce };
+                        live_caps.push((name.clone(), kind));
                     }
                 }
                 if !live_caps.is_empty() {
                     st.scopes.push(BTreeMap::new());
-                    for (name, _) in live_caps {
-                        st.declare(&name, true);
+                    for (name, kind) in live_caps {
+                        st.declare(&name, Some(kind));
                     }
                     oracle_block(tcx, body, st, trace);
                     st.scopes.pop();
@@ -1450,7 +1531,7 @@ mod oracle_tests {
             }
             HirStmt::VarDecl { name, ty, value, .. } => {
                 oracle_expr(tcx, value, st, trace);
-                st.declare(name, tcx.is_fnonce(*ty));
+                st.declare(name, owner_of(tcx, *ty));
             }
             HirStmt::Expr(e) => oracle_expr(tcx, e, st, trace),
             HirStmt::Assign { value, .. } => oracle_expr(tcx, value, st, trace),
@@ -1460,7 +1541,7 @@ mod oracle_tests {
                 let mut inner = st.clone();
                 inner.cur_loop_depth += 1;
                 inner.scopes.push(BTreeMap::new());
-                inner.declare(name, false);
+                inner.declare(name, None);
                 oracle_block(tcx, body, &mut inner, trace);
                 // Any outer binding cannot legally move in loop; `st` retains outer state.
                 st.reachable = saved_reach;
@@ -1517,8 +1598,15 @@ mod oracle_tests {
                 oracle_expr(tcx, rhs, st, trace);
             }
             HirExprKind::Call { callee, args } => {
-                if callee.direct_callee().is_none() {
-                    oracle_expr(tcx, callee, st, trace);
+                match &callee.kind {
+                    HirExprKind::Ident { name, .. } if callee.direct_callee().is_none() => {
+                        if let (true, Some(id)) = (st.reachable, st.lookup(name)) {
+                            let decision = st.call(id);
+                            trace.push((callee.span.map_or(0, |s| s.start), decision));
+                        }
+                    }
+                    _ if callee.direct_callee().is_none() => oracle_expr(tcx, callee, st, trace),
+                    _ => {}
                 }
                 for a in args {
                     oracle_expr(tcx, a, st, trace);
@@ -1549,19 +1637,19 @@ mod oracle_tests {
                 if !bindings.tail.is_empty() {
                     let saved_reach = st.reachable;
                     st.scopes.push(BTreeMap::new());
-                    st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                    st.declare(&bindings.head.name.name, owner_of(tcx, bindings.head.binding_ty));
                     for b in &bindings.tail {
                         oracle_expr(tcx, &b.value, st, trace);
-                        st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                        st.declare(&b.name.name, owner_of(tcx, b.binding_ty));
                     }
                     st.scopes.pop();
                     st.reachable = saved_reach;
                 }
                 let mut s_st = st.clone();
                 s_st.scopes.push(BTreeMap::new());
-                s_st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                s_st.declare(&bindings.head.name.name, owner_of(tcx, bindings.head.binding_ty));
                 for b in &bindings.tail {
-                    s_st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                    s_st.declare(&b.name.name, owner_of(tcx, b.binding_ty));
                 }
                 oracle_block(tcx, some_block, &mut s_st, trace);
                 s_st.scopes.pop();
@@ -1575,20 +1663,24 @@ mod oracle_tests {
                 let kind = tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
                 let site = e.span.map_or(0, |s| s.start);
                 for c in captures {
-                    if tcx.is_fnonce(c.ty) {
-                        if kind < ClosureKind::FnOnce {
-                            trace.push((site, Decision::FnClosureCapturesFnOnce));
-                        } else if *is_move || c.mode == CaptureMode::InPlace {
-                            st.consume(&c.name, site, trace);
-                        }
+                    match owner_of(tcx, c.ty) {
+                        Some(ClosureKind::FnOnce) if kind < ClosureKind::FnOnce => trace.push((site, Decision::FnClosureCapturesFnOnce)),
+                        Some(_) if *is_move || c.mode == CaptureMode::InPlace => st.consume(&c.name, site, trace),
+                        _ => {}
                     }
                 }
                 let mut inner = RefState::new();
                 for c in captures {
-                    inner.declare(&c.name, tcx.is_fnonce(c.ty));
+                    inner.declare(&c.name, owner_of(tcx, c.ty));
+                    let borrows = !*is_move && c.mode != CaptureMode::InPlace;
+                    if let (true, Some(id)) = (kind < ClosureKind::FnOnce || borrows, inner.lookup(&c.name)) {
+                        if inner.fn_mut.contains(&id) {
+                            inner.held.insert(id);
+                        }
+                    }
                 }
                 for p in params {
-                    inner.declare(&p.name, tcx.is_fnonce(p.ty));
+                    inner.declare(&p.name, owner_of(tcx, p.ty));
                 }
                 oracle_block(tcx, body, &mut inner, trace);
             }
@@ -1610,7 +1702,7 @@ mod oracle_tests {
             let site = d.span.map_or(0, |s| s.start);
             let dec = if d.message.contains("after move") {
                 Decision::AlreadyMoved
-            } else if d.message.contains("inside a loop") {
+            } else if d.message.contains("inside a loop") || d.message.contains("may run again") {
                 Decision::InLoop
             } else {
                 Decision::FnClosureCapturesFnOnce
@@ -1634,7 +1726,7 @@ mod oracle_tests {
         let mut st = RefState::new();
         let mut trace = Vec::new();
         for p in &func.params {
-            st.declare(&p.name, tcx.is_fnonce(p.ty));
+            st.declare(&p.name, owner_of(tcx, p.ty));
         }
         oracle_block(tcx, &func.body, &mut st, &mut trace);
         let mut moved_exit = BTreeSet::new();
@@ -1955,14 +2047,7 @@ mod oracle_tests {
                     let site = e.span.map_or(0, |s| s.start);
                     if let Some(id) = st.lookup(name) {
                         let snap = snapshot_oracle(st);
-                        let dec = if *st.moved.get(&id).unwrap_or(&false) {
-                            Decision::AlreadyMoved
-                        } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
-                            Decision::InLoop
-                        } else {
-                            st.moved.insert(id, true);
-                            Decision::Ok
-                        };
+                        let dec = st.take(id);
                         cps.push((site, dec, snap));
                     }
                 }
@@ -1984,8 +2069,16 @@ mod oracle_tests {
                 oracle_cp_expr(tcx, rhs, st, cps);
             }
             HirExprKind::Call { callee, args } => {
-                if callee.direct_callee().is_none() {
-                    oracle_cp_expr(tcx, callee, st, cps);
+                match &callee.kind {
+                    HirExprKind::Ident { name, .. } if callee.direct_callee().is_none() => {
+                        if let (true, Some(id)) = (st.reachable, st.lookup(name)) {
+                            let snap = snapshot_oracle(st);
+                            let decision = st.call(id);
+                            cps.push((callee.span.map_or(0, |s| s.start), decision, snap));
+                        }
+                    }
+                    _ if callee.direct_callee().is_none() => oracle_cp_expr(tcx, callee, st, cps),
+                    _ => {}
                 }
                 for a in args {
                     oracle_cp_expr(tcx, a, st, cps);
@@ -2006,19 +2099,19 @@ mod oracle_tests {
                 if !bindings.tail.is_empty() {
                     let saved_reach = st.reachable;
                     st.scopes.push(BTreeMap::new());
-                    st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                    st.declare(&bindings.head.name.name, owner_of(tcx, bindings.head.binding_ty));
                     for b in &bindings.tail {
                         oracle_cp_expr(tcx, &b.value, st, cps);
-                        st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                        st.declare(&b.name.name, owner_of(tcx, b.binding_ty));
                     }
                     st.scopes.pop();
                     st.reachable = saved_reach;
                 }
                 let mut s_st = st.clone();
                 s_st.scopes.push(BTreeMap::new());
-                s_st.declare(&bindings.head.name.name, tcx.is_fnonce(bindings.head.binding_ty));
+                s_st.declare(&bindings.head.name.name, owner_of(tcx, bindings.head.binding_ty));
                 for b in &bindings.tail {
-                    s_st.declare(&b.name.name, tcx.is_fnonce(b.binding_ty));
+                    s_st.declare(&b.name.name, owner_of(tcx, b.binding_ty));
                 }
                 oracle_cp_block(tcx, some_block, &mut s_st, cps);
                 s_st.scopes.pop();
@@ -2042,20 +2135,13 @@ mod oracle_tests {
                 let kind = tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
                 let site = e.span.map_or(0, |s| s.start);
                 for c in captures {
-                    if tcx.is_fnonce(c.ty) {
-                        if kind < ClosureKind::FnOnce {
+                    if owner_of(tcx, c.ty).is_some() {
+                        if tcx.is_fnonce(c.ty) && kind < ClosureKind::FnOnce {
                             cps.push((site, Decision::FnClosureCapturesFnOnce, snapshot_oracle(st)));
                         } else if (*is_move || c.mode == CaptureMode::InPlace) && st.reachable {
                             if let Some(id) = st.lookup(&c.name) {
                                 let snap = snapshot_oracle(st);
-                                let dec = if *st.moved.get(&id).unwrap_or(&false) {
-                                    Decision::AlreadyMoved
-                                } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
-                                    Decision::InLoop
-                                } else {
-                                    st.moved.insert(id, true);
-                                    Decision::Ok
-                                };
+                                let dec = st.take(id);
                                 cps.push((site, dec, snap));
                             }
                         }
@@ -2063,10 +2149,16 @@ mod oracle_tests {
                 }
                 let mut inner = RefState::new();
                 for c in captures {
-                    inner.declare(&c.name, tcx.is_fnonce(c.ty));
+                    inner.declare(&c.name, owner_of(tcx, c.ty));
+                    let borrows = !*is_move && c.mode != CaptureMode::InPlace;
+                    if let (true, Some(id)) = (kind < ClosureKind::FnOnce || borrows, inner.lookup(&c.name)) {
+                        if inner.fn_mut.contains(&id) {
+                            inner.held.insert(id);
+                        }
+                    }
                 }
                 for p in params {
-                    inner.declare(&p.name, tcx.is_fnonce(p.ty));
+                    inner.declare(&p.name, owner_of(tcx, p.ty));
                 }
                 oracle_cp_block(tcx, body, &mut inner, cps);
             }
@@ -2102,23 +2194,17 @@ mod oracle_tests {
                             if let Some(id) = st.lookup(name) {
                                 let site = body.span.map_or(0, |s| s.start);
                                 let snap = snapshot_oracle(st);
-                                let dec = if *st.moved.get(&id).unwrap_or(&false) {
-                                    Decision::AlreadyMoved
-                                } else if *st.loop_depth_of.get(&id).unwrap_or(&0) < st.cur_loop_depth {
-                                    Decision::InLoop
-                                } else {
-                                    st.moved.insert(id, true);
-                                    Decision::Ok
-                                };
+                                let dec = st.take(id);
                                 cps.push((site, dec, snap));
-                                live_caps.push(name.clone());
+                                let kind = if st.fn_mut.contains(&id) { ClosureKind::FnMut } else { ClosureKind::FnOnce };
+                                live_caps.push((name.clone(), kind));
                             }
                         }
                     }
                     if !live_caps.is_empty() {
                         st.scopes.push(BTreeMap::new());
-                        for name in live_caps {
-                            st.declare(&name, true);
+                        for (name, kind) in live_caps {
+                            st.declare(&name, Some(kind));
                         }
                         oracle_cp_block(tcx, body, st, cps);
                         st.scopes.pop();
@@ -2128,7 +2214,7 @@ mod oracle_tests {
                 }
                 HirStmt::VarDecl { name, ty, value, .. } => {
                     oracle_cp_expr(tcx, value, st, cps);
-                    st.declare(name, tcx.is_fnonce(*ty));
+                    st.declare(name, owner_of(tcx, *ty));
                 }
                 HirStmt::Expr(e) => oracle_cp_expr(tcx, e, st, cps),
                 HirStmt::Assign { value, .. } => oracle_cp_expr(tcx, value, st, cps),
@@ -2138,7 +2224,7 @@ mod oracle_tests {
                     let mut inner = st.clone();
                     inner.cur_loop_depth += 1;
                     inner.scopes.push(BTreeMap::new());
-                    inner.declare(name, false);
+                    inner.declare(name, None);
                     oracle_cp_block(tcx, body, &mut inner, cps);
                     st.reachable = saved_reach;
                 }
@@ -2193,8 +2279,8 @@ mod oracle_tests {
                         let kind = tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
                         let site = e.span.map_or(0, |s| s.start);
                         for c in captures {
-                            if tcx.is_fnonce(c.ty) {
-                                if kind < ClosureKind::FnOnce
+                            if tcx.is_single_owner(c.ty) {
+                                if (tcx.is_fnonce(c.ty) && kind < ClosureKind::FnOnce)
                                     || ((*is_move || c.mode == CaptureMode::InPlace)
                                         && !top.checker.unreachable
                                         && top.checker.name_to_id.contains_key(c.name.as_str()))
@@ -2210,6 +2296,12 @@ mod oracle_tests {
                     _ => {}
                 }
             }
+            if let WorkItem::CallIdent(name, span) = &item {
+                if !top.checker.unreachable && top.checker.name_to_id.contains_key(*name) {
+                    cp_site = Some(span.map_or(0, |s| s.start));
+                    pre_snap = Some(snapshot_prod(&mut top.checker));
+                }
+            }
             let prev_diags = diagnostics.len();
             let spawned = top.checker.step_work(item, &mut top.work, &mut diagnostics);
             if let (Some(site), Some(snap)) = (cp_site, pre_snap) {
@@ -2217,7 +2309,7 @@ mod oracle_tests {
                     let msg = &diagnostics[prev_diags].message;
                     if msg.contains("after move") {
                         Decision::AlreadyMoved
-                    } else if msg.contains("inside a loop") {
+                    } else if msg.contains("inside a loop") || msg.contains("may run again") {
                         Decision::InLoop
                     } else {
                         Decision::FnClosureCapturesFnOnce
@@ -2231,7 +2323,7 @@ mod oracle_tests {
                     let dec = if let Some(d) = diagnostics.get(prev_diags + k) {
                         if d.message.contains("after move") {
                             Decision::AlreadyMoved
-                        } else if d.message.contains("inside a loop") {
+                        } else if d.message.contains("inside a loop") || d.message.contains("may run again") {
                             Decision::InLoop
                         } else {
                             Decision::FnClosureCapturesFnOnce
@@ -2254,7 +2346,7 @@ mod oracle_tests {
         let prod = run_prod_checkpoints(tcx, func);
         let mut st = RefState::new();
         for p in &func.params {
-            st.declare(&p.name, tcx.is_fnonce(p.ty));
+            st.declare(&p.name, owner_of(tcx, p.ty));
         }
         let mut oracle = Vec::new();
         oracle_cp_block(tcx, &func.body, &mut st, &mut oracle);
@@ -2835,6 +2927,51 @@ mod oracle_tests {
             let mut site = 0usize;
             let body = gen_block(&mut rng, 4, false, fnonce_ty, int_ty, bool_ty, &mut site);
             verify_checkpoints(&tcx, &mk_fn(&format!("cp_{seed}"), vec![("f0", fnonce_ty), ("f1", fnonce_ty), ("f2", fnonce_ty)], body), &format!("cp_{seed}"));
+        }
+    }
+
+    #[test]
+    fn oracle_agrees_on_fnmut_calls_moves_and_closures_that_may_run_again() {
+        let mut tcx = TyCtx::new(&Default::default());
+        let (int_ty, bool_ty) = (tcx.prim_id(crate::hir::Prim::I32), tcx.prim_id(crate::hir::Prim::Bool));
+        let fnmut_ty = tcx.func_of(ClosureKind::FnMut, vec![], int_ty);
+        let fnonce_ty = tcx.func_of(ClosureKind::FnOnce, vec![], int_ty);
+        let span = |at: usize| Span { start: at, end: at + 1 };
+        let call = |at: usize, ty: TyId| {
+            let callee = HirExpr::spanned(HirExprKind::Ident { name: "f".into(), use_kind: UseKind::Copy }, ty, span(at));
+            HirStmt::Expr(HirExpr::new(HirExprKind::Call { callee: Box::new(callee), args: Vec::new() }, int_ty))
+        };
+        let moved = |at: usize, ty: TyId| HirStmt::Expr(HirExpr::spanned(HirExprKind::Ident { name: "f".into(), use_kind: UseKind::Move }, ty, span(at)));
+        let block = |stmts: Vec<HirStmt>| HirBlock { stmts, ..HirBlock::default() };
+        let looped = |stmts: Vec<HirStmt>| HirStmt::While { cond: HirExpr::new(HirExprKind::Bool { value: true }, bool_ty), body: block(stmts) };
+        let mut closure = |at: usize, kind: ClosureKind, ty: TyId, mode: CaptureMode, stmts: Vec<HirStmt>| {
+            let own = tcx.closure(vec![], int_ty, kind, false, vec![ty]);
+            let captures = vec![crate::hir::HirCapture { name: "f".into(), ty, mode }];
+            HirStmt::Expr(HirExpr::spanned(HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: Vec::new(), body: block(stmts), is_move: false, captures }, own, span(at)))
+        };
+        use Decision::{AlreadyMoved, FnClosureCapturesFnOnce, InLoop};
+        let cases = [
+            ("calls", fnmut_ty, vec![call(1, fnmut_ty), call(2, fnmut_ty), looped(vec![call(3, fnmut_ty)])], vec![]),
+            ("call_after_move", fnmut_ty, vec![moved(1, fnmut_ty), call(2, fnmut_ty)], vec![(2, AlreadyMoved)]),
+            ("move_in_loop", fnmut_ty, vec![looped(vec![moved(1, fnmut_ty)])], vec![(1, InLoop)]),
+            ("fn_closure_calls_and_moves", fnmut_ty, vec![closure(9, ClosureKind::Fn, fnmut_ty, CaptureMode::ByValue, vec![call(1, fnmut_ty), moved(2, fnmut_ty)])], vec![(2, InLoop)]),
+            ("once_closure_moves", fnmut_ty, vec![closure(9, ClosureKind::FnOnce, fnmut_ty, CaptureMode::InPlace, vec![moved(1, fnmut_ty), call(2, fnmut_ty)])], vec![(2, AlreadyMoved)]),
+            ("once_closure_that_borrows", fnmut_ty, vec![closure(9, ClosureKind::FnOnce, fnmut_ty, CaptureMode::ByValue, vec![call(1, fnmut_ty), moved(2, fnmut_ty)])], vec![(2, InLoop)]),
+            ("fn_closure_captures_fnonce", fnonce_ty, vec![closure(9, ClosureKind::Fn, fnonce_ty, CaptureMode::ByValue, vec![moved(1, fnonce_ty)])], vec![(9, FnClosureCapturesFnOnce)]),
+        ];
+        for (name, ty, stmts, want) in cases {
+            let func = HirFunction { name: name.into(), generics: Vec::new(), name_span: Span::default(), source: None, params: vec![HirParam { kind: BindingKind::Val, name: "f".into(), ty }], env_params: None, env_modes: Vec::new(), return_ty: int_ty, callable_rets: Vec::new(), body: block(stmts) };
+            assert_eq!(run_oracle(&tcx, &func).0, want, "{name}: oracle");
+            assert_eq!(run_prod(&tcx, &func).0, want, "{name}: production");
+            verify_checkpoints(&tcx, &func, name);
+        }
+        // The random programs of the `FnOnce` run, over an `FnMut`.
+        for seed in 0..2_000 {
+            let (mut rng, mut site) = (SplitMix64(seed), 0);
+            let body = gen_block(&mut rng, 3, false, fnmut_ty, int_ty, bool_ty, &mut site);
+            let params = ["f0", "f1", "f2"].map(|n| HirParam { kind: BindingKind::Val, name: n.into(), ty: fnmut_ty });
+            let func = HirFunction { name: "g".into(), generics: Vec::new(), name_span: Span::default(), source: None, params: params.to_vec(), env_params: None, env_modes: Vec::new(), return_ty: int_ty, callable_rets: Vec::new(), body };
+            assert_eq!(run_prod(&tcx, &func), run_oracle(&tcx, &func), "seed {seed}");
         }
     }
 }

@@ -1,0 +1,22 @@
+// exit: 5
+// #583: two copies of an environment whose literal the writer does not see
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    var b: () -> i32 = { -> 2 }
+    var c: () -> i32 = { -> 3 }
+    val k = 5
+    if (true) {
+        var a: () -> i32 = move (k) { -> k }
+        val g = { ->
+            b = move a
+            c = move b
+        }
+        g()
+    }
+    val z = other(1)
+    return c()
+}

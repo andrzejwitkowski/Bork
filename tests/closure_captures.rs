@@ -734,7 +734,6 @@ fun main(): i32 {{
     for (name, items, body) in [
         ("ref", String::new(), format!("    val k: Ref<Q> = Q(f)\n    return fn2({{ -> {opened} }})")),
         ("arena_ref", String::new(), format!("    val k: ArenaRef<Q> = Q(f)\n    return fn2({{ -> {opened} }})")),
-        ("alias_inside", String::new(), "    val k: Ref<Q> = Q(f)\n    return fn2({ -> if val x = k {\n        val g = x.on\n        g(1)\n    } else { 0 } })".into()),
         ("parameter", format!("fun run(k: Ref<Q>): i32 {{ return fn2({{ -> {opened} }}) }}"), "    return run(Q(f))".into()),
         ("generic", format!("fun run<F: FnMut(i32) -> i32>(k: Ref<G<F>>): i32 {{ return fn2({{ -> {opened} }}) }}"), "    return run(G(f))".into()),
         ("direct_fnmut_bound", String::new(), "    return mut2({ -> f(1) })".into()),
@@ -744,16 +743,24 @@ fun main(): i32 {{
     }
     for (name, items, body) in [
         ("direct", "", "    return fn2({ -> f(1) })"),
-        ("alias", "", "    return fn2({ ->\n        val g = f\n        g(1)\n    })"),
         ("object", "", "    val k = Q(f)\n    return fn2({ -> k.on(1) })"),
         ("object_alias", "", "    val k = Q(f)\n    val j = k\n    return fn2({ -> j.on(1) })"),
-        ("field_alias", "", "    val k = Q(f)\n    return fn2({ ->\n        val g = k.on\n        g(1)\n    })"),
         ("generic", "fun via<F: FnMut(i32) -> i32>(g: F): i32 { return fn2({ -> g(1) }) }", "    return via(f)"),
         ("view_from_outside", "", "    val k: Ref<Q> = Q(f)\n    return if val x = k { fn2({ -> x.on(1) }) } else { 0 }"),
-        ("read_out_of_the_ref", "", "    val k: Ref<Q> = Q(f)\n    return if val x = k {\n        val g = x.on\n        fn2({ -> g(1) })\n    } else { 0 }"),
     ] {
         let said = build_fails(&format!("fnmut_bad_{name}"), &src(items, body));
         assert!(said.contains("the closure is `FnMut`"), "{name}: {said}");
+    }
+    // A second name for the closure: an `FnMut` has one owner, so it is moved, or refused where it sits in an object.
+    let said = build_fails("fnmut_bad_alias", &src("", "    return fn2({ ->\n        val g = f\n        g(1)\n    })"));
+    assert!(said.contains("the closure is `FnOnce`"), "alias: {said}");
+    for (name, body) in [
+        ("alias_inside", "    val k: Ref<Q> = Q(f)\n    return fn2({ -> if val x = k {\n        val g = x.on\n        g(1)\n    } else { 0 } })"),
+        ("field_alias", "    val k = Q(f)\n    return fn2({ ->\n        val g = k.on\n        g(1)\n    })"),
+        ("read_out_of_the_ref", "    val k: Ref<Q> = Q(f)\n    return if val x = k {\n        val g = x.on\n        fn2({ -> g(1) })\n    } else { 0 }"),
+    ] {
+        let said = build_fails(&format!("fnmut_bad_{name}"), &src("", body));
+        assert!(said.contains("cannot take an `FnMut` out of field `on`"), "{name}: {said}");
     }
     for (name, body) in [
         ("inside", "    return fn2({ -> if val x = k { x.o() } else { 0 } })"),
@@ -1149,11 +1156,82 @@ fn a_home_that_comes_round_a_loop_is_kept() {
     refused_for_the_home(&looped(B));
 }
 
+/// Every `CopyInto` of the program, edited.
+fn with_copies(name: &str, edit: impl Fn(&mut bork::mir::StmtKind)) -> Vec<String> {
+    verify_mutated(&closure_writes(name), |bodies| {
+        for s in bodies.iter_mut().flat_map(|b| &mut b.blocks).flat_map(|b| &mut b.stmts) {
+            if matches!(s.kind, bork::mir::StmtKind::CopyInto { .. }) {
+                edit(&mut s.kind);
+            }
+        }
+    })
+}
+
 #[test]
-fn an_environment_moved_into_a_variable_that_outlives_its_home_is_refused() {
-    // `a = { k }; b = move a` with `a` in an inner block: the store takes `a`'s environment, and `b` keeps it.
-    let src = fs::read_to_string(format!("{}/tests/fixtures/closure_writes_refused/inner_to_outer.bork", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    refused_for_the_home(&verify_mutated(&src, |_| {}));
+fn an_environment_copied_into_the_wrong_arena_is_refused() {
+    use bork::mir::{ArenaTarget, StmtKind};
+    // `move_mv_outer_value`'s writer makes no literal: the copy alone says where the environment goes (#583).
+    for name in ["move_mv_outer_value", "move_mv_both"] {
+        assert_eq!(with_copies(name, |_| {}), Vec::<String>::new(), "{name}");
+        refused_for_the_home(&with_copies(name, |k| {
+            let StmtKind::CopyInto { arena, .. } = k else { unreachable!() };
+            *arena = ArenaTarget::Current;
+        }));
+    }
+}
+
+#[test]
+fn a_promote_does_not_prove_that_an_environment_moved() {
+    use bork::mir::StmtKind;
+    refused_for_the_home(&with_copies("move_mv_both", |k| {
+        let StmtKind::CopyInto { dst, src, arena } = k.clone() else { unreachable!() };
+        *k = StmtKind::Promote { dst, src, arena };
+    }));
+}
+
+#[test]
+fn a_borrowing_environment_is_not_moved_by_a_copy() {
+    use bork::mir::{Operand, Rvalue, StmtKind};
+    // Codegen gives no copy glue to an environment with `ByAddress`, so `CopyInto` hands the same one on. The source
+    // program cannot store it; an edited plan that does is refused.
+    let source = "fun main(): i32 {\n    var b: () -> i32 = { -> 2 }\n    var a: () -> i32 = { -> 1 }\n    val k = 5\n    val g = { ->\n        var n = 5\n        val t = { ->\n            n = n + 1\n            n\n        }\n        val r = t()\n        a = move (k) { -> k }\n        b = move a\n    }\n    g()\n    return b()\n}\n";
+    assert_eq!(verify_mutated(source, |_| {}), Vec::<String>::new());
+    let errors = verify_mutated(source, |bodies| {
+        for body in bodies.iter_mut() {
+            let literal = body.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match &s.kind {
+                StmtKind::Assign(d, Rvalue::Closure { modes, .. }) if modes.contains(&bork::hir::CaptureMode::ByAddress) => Some(d.local),
+                _ => None,
+            });
+            let Some(literal) = literal else { continue };
+            let bound = body.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match &s.kind {
+                StmtKind::Assign(d, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) if src.local == literal && d.is_bare() => Some(d.local),
+                _ => None,
+            });
+            for b in &mut body.blocks {
+                let Some(at) = b.stmts.iter().position(|s| matches!(s.kind, StmtKind::CopyInto { .. })) else { continue };
+                if let StmtKind::Move { src, .. } = &mut b.stmts[at - 1].kind {
+                    src.local = bound.unwrap_or(literal);
+                }
+            }
+        }
+    });
+    refused_for_the_home(&errors);
+}
+
+#[test]
+fn a_move_that_cannot_outlive_its_source_copies_nothing() {
+    let source = "fun main(): i32 {\n    var cb: () -> i32 = { -> 1 }\n    val k = 5\n    val t: () -> i32 = move (k) { -> k }\n    if (true) {\n        val u: () -> i32 = move t\n        cb = { -> 3 }\n        val n = u()\n    }\n    return cb()\n}\n";
+    assert_eq!(verify_mutated(source, |bodies| assert!(!bodies.iter().flat_map(|b| &b.blocks).flat_map(|b| &b.stmts).any(|s| matches!(s.kind, bork::mir::StmtKind::CopyInto { .. })))), Vec::<String>::new());
+}
+
+/// An object is no destination of a copy: `mir::escape` still sees the handle and refuses it (#583, #589).
+#[test]
+fn a_closure_moved_into_an_object_of_an_outer_block_stays_refused() {
+    for store in ["h.cb = move t", "h = H(move t)"] {
+        let src = format!("class H {{ cb: () -> i32 }}\nfun main(): i32 {{\n    var h = H({{ -> 1 }})\n    if (true) {{\n        val k = 5\n        val t: () -> i32 = move (k) {{ -> k }}\n        {store}\n    }}\n    return h.cb()\n}}\n");
+        let messages: Vec<_> = bork::frontend::check(&src).diagnostics.into_iter().map(|d| d.message).collect();
+        assert!(messages.iter().any(|m| m.contains("is freed before the value that stores it")), "{store}: {messages:?}");
+    }
 }
 
 #[test]
@@ -1202,4 +1280,31 @@ fn a_borrowed_object_keeps_its_home() {
     for arena in wrong_arenas() {
         refused_for_the_home(&borrowed(&arena));
     }
+}
+
+/// The bytes live at the peak of a loop that puts a new closure into an outer variable each time.
+#[cfg(feature = "codegen")]
+fn peak_of(name: &str, store: &str, rounds: u32) -> i64 {
+    let src = format!("fun main(): i32 {{\n    var cb: () -> i32 = {{ -> 1 }}\n    var i = 0\n    while (i < {rounds}) {{\n        val k = 5\n        {store}\n        i = i + 1\n    }}\n    return cb()\n}}\n");
+    let dir = scratch_dir(name);
+    let (input, output) = (dir.join("main.bork"), dir.join("main"));
+    std::fs::write(&input, src).unwrap();
+    let built = std::process::Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-o"]).arg(&output).arg(&input).status().unwrap();
+    assert!(built.success(), "{name}");
+    let run = std::process::Command::new(&output).env("BORK_ARENA_STATS", "1").output().unwrap();
+    assert_eq!(run.status.code(), Some(5), "{name}");
+    let stats = String::from_utf8_lossy(&run.stderr).into_owned();
+    stats.split_whitespace().find_map(|w| w.strip_prefix("peak_live_bytes=")).unwrap_or_else(|| panic!("{stats}")).parse().unwrap()
+}
+
+/// A moved environment costs a copy, but leaves no more behind in the outer arena than the literal written there (#583).
+#[cfg(feature = "codegen")]
+#[test]
+fn a_move_in_a_loop_retains_no_more_than_the_literal() {
+    let moved = "val t: () -> i32 = move (k) { -> k }\n        cb = move t";
+    let literal = "cb = move (k) { -> k }";
+    let growth = |tag: &str, store: &str| peak_of(&format!("{tag}_many"), store, 2000) - peak_of(&format!("{tag}_few"), store, 1000);
+    let (moved, literal) = (growth("retain_moved", moved), growth("retain_literal", literal));
+    assert!(literal > 0, "the literal's environments stay in the outer arena: {literal}");
+    assert_eq!(moved, literal);
 }

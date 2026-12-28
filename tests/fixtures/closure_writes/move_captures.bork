@@ -1,0 +1,85 @@
+// exit: 5
+// #583: what a moved environment holds, a nested block, a loop, two moves, `promote` and `FnOnce` all survive the block
+class Node { id: i32 }
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun text(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    if (true) {
+        val s = "abcde"
+        val t: () -> i32 = move (s) { -> if (s == "abcde") { 5 } else { 2 } }
+        cb = move t
+    }
+    val z = other(1)
+    return cb()
+}
+fun vector(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    if (true) {
+        var v: Vec<i32> = vecNew()
+        v.push(5)
+        val t: () -> i32 = move (v) { -> v[0] }
+        cb = move t
+    }
+    val z = other(1)
+    return cb()
+}
+fun reference(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    if (true) {
+        val n: ArenaRef<Node> = Node(5)
+        val t: () -> i32 = move (n) { -> if val x = n { x.id } else { 2 } }
+        cb = move t
+    }
+    val z = other(1)
+    return cb()
+}
+fun nested(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val k = 5
+    if (true) {
+        if (true) {
+            val t: () -> i32 = move (k) { -> k }
+            val u: () -> i32 = move t
+            val before = u()
+            cb = move u
+        }
+    }
+    val z = other(1)
+    return cb()
+}
+fun looped(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    var i = 0
+    while (i < 1000) {
+        val k = i - 994
+        val t: () -> i32 = move (k) { -> k }
+        cb = promote t
+        i = i + 1
+    }
+    val z = other(1)
+    return cb()
+}
+fun once(): i32 {
+    val j = 1
+    val k = 5
+    var cb: FnOnce() -> i32 = move (j) { -> j }
+    if (true) {
+        val t: FnOnce() -> i32 = move (k) { -> k }
+        cb = move t
+    }
+    val z = other(1)
+    return cb()
+}
+fun main(): i32 {
+    if (text() != 5) { return 101 }
+    if (vector() != 5) { return 102 }
+    if (reference() != 5) { return 103 }
+    if (nested() != 5) { return 104 }
+    if (looped() != 5) { return 105 }
+    if (once() != 5) { return 106 }
+    return 5
+}

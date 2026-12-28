@@ -309,9 +309,9 @@ fn a_trailing_closure_that_borrows_is_a_view_when_returned() {
 }
 
 #[test]
-fn calling_an_alias_of_a_captured_fn_mut_is_fn_mut() {
+fn aliasing_a_captured_fn_mut_moves_it_so_the_closure_is_fn_once() {
     let src = "fun apply<F: Fn() -> i32>(f: F): i32 {\n    return f()\n}\nfun main(): i32 {\n    var n = 0\n    val inner = { -> n = n + 1\n n }\n    return apply({ -> val alias = inner\n alias() })\n}";
-    assert!(diags_of(src).iter().any(|d| d.message.contains("FnMut")), "{:?}", diags_of(src));
+    assert!(diags_of(src).iter().any(|d| d.message.contains("`FnOnce`")), "{:?}", diags_of(src));
 }
 
 #[test]
@@ -329,7 +329,7 @@ fn an_annotated_callable_keeps_its_kind() {
 #[test]
 fn an_alias_shadowed_in_a_nested_block_is_back_after_it() {
     let src = "fun apply<F: Fn() -> i32>(f: F): i32 {\n    return f()\n}\nfun main(): i32 {\n    var n = 0\n    val inner = { -> n = n + 1\n n }\n    return apply({ -> val alias = inner\n if (true) {\n val alias = 0\n }\n alias() })\n}";
-    assert!(diags_of(src).iter().any(|d| d.message.contains("FnMut")), "{:?}", diags_of(src));
+    assert!(diags_of(src).iter().any(|d| d.message.contains("`FnOnce`")), "{:?}", diags_of(src));
 }
 
 #[test]
@@ -395,7 +395,7 @@ fn a_nested_move_closure_that_writes_its_copy_leaves_the_outer_closure_fn() {
 
 #[test]
 fn a_nested_closure_parameter_shadows_an_outer_alias() {
-    let src = "fun once<F: Fn() -> i32>(f: F): i32 {\n    return f()\n}\nfun main(): i32 {\n    var n = 0\n    val f = { -> n = n + 1\n        n }\n    return once({ ->\n        val h = f\n        val g: (() -> i32) -> i32 = { h -> h() }\n        0 })\n}";
+    let src = "fun once<F: FnOnce() -> i32>(f: F): i32 {\n    return f()\n}\nfun main(): i32 {\n    var n = 0\n    val f = { -> n = n + 1\n        n }\n    return once({ ->\n        val h = f\n        val g: (() -> i32) -> i32 = { h -> h() }\n        0 })\n}";
     hir_of(src);
 }
 
@@ -693,8 +693,8 @@ fun main(): i32 {
     crate::prelude::add_prelude(&mut prog, src_repro, idx.len() as u32);
     let tc = crate::typeck::check_with_members(&prog);
     assert!(
-        tc.diagnostics.iter().any(|d| d.message.contains("FnMut") && d.message.contains("Fn")),
-        "CodeRabbit reproducer must reject outer as FnMut (not Fn) in typeck: {:?}",
+        tc.diagnostics.iter().any(|d| d.message.contains("`FnOnce`") && d.message.contains("`Fn`")),
+        "CodeRabbit reproducer must reject outer (not Fn) in typeck: {:?}",
         tc.diagnostics
     );
 
@@ -726,7 +726,7 @@ fun main(): i32 {
         HirStmt::Block(blk(vec![HirStmt::Block(blk(vec![assign("g", ident("mutator", fnmut_ty))]))])),
         HirStmt::Expr(call_val("g", fnmut_ty)),
     ]);
-    assert_eq!(analyze(false, &[], &nested, outer_ty, |t| t == int, kind_of, |_| false).1, ClosureKind::FnMut);
+    assert_eq!(analyze(false, &[], &nested, outer_ty, |t| t == int, kind_of, |_| false).1, ClosureKind::FnOnce); // reading an `FnMut` moves it
 
     let nested_once = blk(vec![
         decl("g", fnonce_ty, ident("pure", fn_ty)),
@@ -741,7 +741,7 @@ fun main(): i32 {
         HirStmt::Block(blk(vec![decl("g", fnmut_ty, ident("mutator", fnmut_ty))])),
         HirStmt::Expr(call_val("g", fn_ty)),
     ]);
-    assert_eq!(analyze(false, &[], &shadowed, outer_ty, |t| t == int, kind_of, |_| false).1, ClosureKind::Fn);
+    assert_eq!(analyze(false, &[], &shadowed, outer_ty, |t| t == int, kind_of, |_| false).1, ClosureKind::FnOnce); // reading an `FnMut` moves it
 
     // Fresh closure reassignment clears old alias without triggering Ambiguous.
     let fresh_clo = HirExpr::new(
@@ -899,7 +899,7 @@ fn p0_1_nested_closure_alias_isolation_and_edge_cases() {
         ("pure", fn_ty, "once_fn", fnonce_ty, true, ClosureKind::Fn),
         ("once_fn", fnonce_ty, "pure", fn_ty, true, ClosureKind::Fn),
         ("mutator", fnmut_ty, "once_fn", fnonce_ty, true, ClosureKind::Fn),
-        ("mutator", fnmut_ty, "mutator", fnmut_ty, false, ClosureKind::FnMut),
+        ("mutator", fnmut_ty, "mutator", fnmut_ty, false, ClosureKind::FnOnce),
         ("pure", fn_ty, "pure", fn_ty, false, ClosureKind::Fn),
         ("once_fn", fnonce_ty, "once_fn", fnonce_ty, false, ClosureKind::FnOnce),
     ] {
@@ -940,7 +940,7 @@ fn p0_1_nested_closure_alias_isolation_and_edge_cases() {
     ]);
     let rs = run(&shadowed);
     assert!(rs.ambiguous_errors.is_empty(), "shadowing inside nested closure must not trigger Ambiguous: {:?}", rs.ambiguous_errors);
-    assert_eq!(rs.kind, ClosureKind::FnMut);
+    assert_eq!(rs.kind, ClosureKind::FnOnce); // reading an `FnMut` moves it
 
     // 9. Plain block reassignment still persists (Fn -> FnMut, FnMut -> Fn).
     let plain_to_mut = blk(vec![
@@ -948,7 +948,7 @@ fn p0_1_nested_closure_alias_isolation_and_edge_cases() {
         HirStmt::Block(blk(vec![assign("g", ident("mutator", fnmut_ty))])),
         HirStmt::Expr(call_val("g", fnmut_ty)),
     ]);
-    assert_eq!(run(&plain_to_mut).kind, ClosureKind::FnMut);
+    assert_eq!(run(&plain_to_mut).kind, ClosureKind::FnOnce); // reading an `FnMut` moves it
     let plain_to_pure = blk(vec![
         decl("g", fnmut_ty, ident("mutator", fnmut_ty)),
         HirStmt::Block(blk(vec![assign("g", ident("pure", fn_ty))])),
@@ -956,7 +956,7 @@ fn p0_1_nested_closure_alias_isolation_and_edge_cases() {
     ]);
     let rp = run(&plain_to_pure);
     assert!(rp.ambiguous_errors.is_empty());
-    assert_eq!(rp.kind, ClosureKind::Fn);
+    assert_eq!(rp.kind, ClosureKind::FnOnce); // reading an `FnMut` moves it
 
     // 10. Short-circuit RHS (&&, ||, ?:) with nested closure / conditional assignment.
     for op in [BinOp::And, BinOp::Or, BinOp::Elvis] {

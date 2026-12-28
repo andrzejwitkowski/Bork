@@ -1,0 +1,18 @@
+// exit: 5
+// #583: the same inside a writing closure
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val k = 5
+    val g = { ->
+        val f: () -> i32 = move (k) { -> k }
+        cb = move (f) { -> f() }
+    }
+    g()
+    return cb()
+}
+

@@ -42,6 +42,9 @@ pub(super) struct EnvBinding {
     pub(super) ty: Ty,
     pub(super) kind: BindingKind,
     pub(super) moved: bool,
+    /// A closure that borrows its captures holds this `FnMut`: a move would leave it as a second owner.
+    /// Set on the binding, never cleared, so it also holds after a branch or a block that made the closure.
+    pub(super) viewed: bool,
     pub(super) origin: BindingOrigin,
     /// Direct slot in the owning `ArenaNode::bindings` (`None` if not tracked there), avoiding `O(N)` scans (`P0-1`).
     pub(super) binding_index: Option<usize>,
@@ -213,6 +216,7 @@ pub(super) fn bind_with(
             ty,
             kind,
             moved: false,
+            viewed: false,
             origin,
             binding_index,
             loop_depth,

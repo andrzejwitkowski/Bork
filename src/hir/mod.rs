@@ -9,6 +9,7 @@ mod resolve;
 mod ty;
 pub use children::ChildMut;
 pub use number::number_nodes;
+pub(crate) use resolve::OwnerTakes;
 pub use resolve::{resolve_types, rewrite};
 #[cfg(test)]
 pub(crate) use resolve::takes;

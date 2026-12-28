@@ -97,7 +97,7 @@ fn lift_one(outer_span: crate::span::Span, outer_source: Option<&'static str>, n
     };
     let use_kind = |c: &crate::hir::HirCapture| {
         if (is_move && tcx.is_move_only(c.ty))
-            || (c.mode == crate::hir::CaptureMode::InPlace && tcx.is_fnonce(c.ty))
+            || (c.mode == crate::hir::CaptureMode::InPlace && tcx.is_single_owner(c.ty))
         {
             UseKind::Move
         } else {

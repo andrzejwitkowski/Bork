@@ -121,7 +121,7 @@ impl ClosureSummary {
                     }
                 }
             }
-            if c.read_value && call_kind(c.ty) == ClosureKind::FnOnce {
+            if c.read_value && call_kind(c.ty) != ClosureKind::Fn {
                 used_up[i] = true;
                 moved_non_copy[i] = true;
             }
@@ -562,7 +562,7 @@ impl Scan<'_> {
                     if matches!(use_kind, UseKind::Move | UseKind::Promote | UseKind::RefMove) {
                         self.moved_explicit.insert(name.clone());
                     } else if !matches!(use_kind, UseKind::Borrow) {
-                        // A non-borrow value read of an outer binding: if it is `FnOnce` (now or after
+                        // A non-borrow value read of an outer binding: if it is `FnOnce` or `FnMut` (now or after
                         // late inference), this consumes the capture (`repro6c`, `repro11`).
                         self.read_value.insert(name.clone());
                     }

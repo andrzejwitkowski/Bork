@@ -65,6 +65,7 @@ fun main(): i32 {
         calls: Default::default(),
         fn_once_idents: effects.fn_once_idents,
         closure_consumed_captures: effects.closure_consumed_captures,
+        closure_viewed_captures: effects.closure_viewed_captures,
     };
     let (_report, errors) =
         crate::sema::analyze_with_effects(&program, node_tys, members, option_if_vals, stripped, &tcx);

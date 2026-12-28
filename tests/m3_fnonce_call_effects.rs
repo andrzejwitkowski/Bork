@@ -187,7 +187,7 @@ fun main(): i32 {
     return fn2(c)
 }
 "#;
-    check_err("repro6b", src, "FnMut");
+    check_err("repro6b", src, "FnOnce");
 }
 
 #[test]
@@ -563,11 +563,11 @@ fun main(): i32 {
 
     let ok_shadowed_inner = r#"
 class H {
-    a: FnMut() -> i32
-    b: FnMut() -> i32
+    a: () -> i32
+    b: () -> i32
     fun run(): i32 {
         val c = { ->
-            var g: FnMut() -> i32 = this.a
+            var g: () -> i32 = this.a
             if (true) {
                 g = this.b
             }

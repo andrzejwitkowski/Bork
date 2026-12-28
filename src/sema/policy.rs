@@ -102,6 +102,7 @@ pub(super) fn bare_ident_move_message(
 pub(super) enum MoveSourceErr {
     Unknown,
     AlreadyMoved { from: String },
+    Viewed,
     InLoop,
 }
 
@@ -113,6 +114,9 @@ pub(super) fn move_source(az: &Analyzer<'_>, name: &str) -> Result<EnvBinding, M
         return Err(MoveSourceErr::AlreadyMoved {
             from: binding.arena_label,
         });
+    }
+    if binding.viewed {
+        return Err(MoveSourceErr::Viewed);
     }
     if binding.loop_depth < az.loop_depth {
         return Err(MoveSourceErr::InLoop);
@@ -129,6 +133,11 @@ pub(super) fn report_move_source_err(
     match err {
         MoveSourceErr::Unknown => az.error(
             format!("cannot move unknown name `{name}`"),
+            Some(name.into()),
+            span,
+        ),
+        MoveSourceErr::Viewed => az.error(
+            format!("cannot move `{name}`: a closure that borrows it could still call it"),
             Some(name.into()),
             span,
         ),
@@ -154,6 +163,7 @@ mod tests {
             ty,
             kind,
             moved,
+            viewed: false,
             origin: BindingOrigin::Declared,
             binding_index: None,
             loop_depth: 0,
@@ -264,6 +274,7 @@ mod tests {
             }),
             kind: BindingKind::Var,
             moved: false,
+            viewed: false,
             origin: BindingOrigin::Captured,
             binding_index: None,
             loop_depth: 0,
