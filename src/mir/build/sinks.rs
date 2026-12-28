@@ -22,7 +22,10 @@ pub(crate) fn decl_sinks(function: &HirFunction, tcx: &TyCtx) -> HashMap<NodeId,
     let mut sinks = HashMap::new();
     let visible: HashSet<String> = function.params.iter().map(|p| p.name.clone()).collect();
     outer_hoists(&function.body, &visible, &mut sinks);
-    result_hoists(&function.body, tcx, &mut sinks);
+    // Without a result arena there is nothing to hoist into: `return s!!` of a scalar would ask for one.
+    if super::call_abi(function, tcx).result_sink {
+        result_hoists(&function.body, tcx, &mut sinks);
+    }
     local_loop_calls(&function.body, tcx, &callee_only_decls(&function.body), false, &mut sinks);
     sinks
 }
@@ -302,7 +305,7 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
     let mut trace_calls = BTreeSet::new();
     let mut tails: Vec<&HirExpr> = Vec::new();
     for ret in &returns {
-        collect_result_tails(ret, &mut tails);
+        collect_result_tails(tcx, ret, &mut tails);
     }
     let record_tail = |t: &HirExpr, used: &mut BTreeSet<String>, trace_calls: &mut BTreeSet<String>| -> bool {
         let mut changed = false;
@@ -333,7 +336,7 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
             if used.contains(recv) {
                 for arg in *args {
                     let mut atails = Vec::new();
-                    collect_result_tails(arg, &mut atails);
+                    collect_result_tails(tcx, arg, &mut atails);
                     for at in atails {
                         // Only trace values that actually carry a callable so plain Vec elements
                         // (scalars, copied Strings, managed refs, or plain records like `Row(s)` behind `if`)
@@ -349,7 +352,7 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
         for (name, value) in &decls {
             if used.contains(name) {
                 let mut vtails = Vec::new();
-                collect_result_tails(value, &mut vtails);
+                collect_result_tails(tcx, value, &mut vtails);
                 let mut add = BTreeSet::new();
                 for vt in vtails {
                     if let HirExprKind::Ident { name: inner, .. } = &vt.kind {
@@ -363,7 +366,7 @@ fn result_hoists(body: &HirBlock, tcx: &TyCtx, out: &mut HashMap<NodeId, Sink>) 
                 }
             } else if trace_calls.contains(name) {
                 let mut vtails = Vec::new();
-                collect_result_tails(value, &mut vtails);
+                collect_result_tails(tcx, value, &mut vtails);
                 for vt in vtails {
                     changed |= record_tail(vt, &mut used, &mut trace_calls);
                 }
@@ -491,13 +494,14 @@ fn collect_vec_pushes<'a>(block: &'a HirBlock, tcx: &TyCtx, out: &mut Vec<(Strin
     }
 }
 
-fn collect_result_tails<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
+/// A reference read out of an `Option` by `!!` or `?:` is a lease of its own, so the `Option` is no part of the result.
+fn collect_result_tails<'a>(tcx: &TyCtx, expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
     let mut raw = Vec::new();
-    value_tails(expr, &mut raw);
+    value_tails_through(expr, &mut raw, &|whole, operand| tcx.is_managed_ref(operand.ty) || !tcx.is_managed_ref(whole.ty));
     for t in raw {
         if let HirExprKind::Some(inner) = &t.kind {
             out.push(t);
-            collect_result_tails(inner, out);
+            collect_result_tails(tcx, inner, out);
         } else {
             out.push(t);
         }
@@ -506,7 +510,7 @@ fn collect_result_tails<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>) {
 
 fn is_result_construct(tcx: &TyCtx, expr: &HirExpr) -> bool {
     let mut tails = Vec::new();
-    collect_result_tails(expr, &mut tails);
+    collect_result_tails(tcx, expr, &mut tails);
     tails.into_iter().any(|t| {
         matches!(
             t.kind,
@@ -585,34 +589,43 @@ pub(crate) fn collect_decls<'a>(block: &'a HirBlock, out: &mut Vec<(String, &'a 
 /// Elvis (`?:`), or `!!`, the tail expressions recursively. `return if (f) { A(p) } else { A(q) }`
 /// stores `p` or `q`; `return o ?: A(P(17))` may return `o` or `A(P(17))`.
 pub(crate) fn value_tails<'a>(expr: &'a crate::hir::HirExpr, out: &mut Vec<&'a crate::hir::HirExpr>) {
+    value_tails_through(expr, out, &|_, _| true)
+}
+
+/// [`value_tails`] that goes into the operand of `!!`, or the left side of `?:`, only where `through(whole, operand)` says so.
+fn value_tails_through<'a>(expr: &'a HirExpr, out: &mut Vec<&'a HirExpr>, through: &dyn Fn(&HirExpr, &HirExpr) -> bool) {
     match &expr.kind {
         HirExprKind::If { then_block, else_block, .. } => {
             for block in std::iter::once(then_block).chain(else_block.iter()) {
                 if let Some(HirStmt::Expr(tail)) = block.stmts.last() {
-                    value_tails(tail, out);
+                    value_tails_through(tail, out, through);
                 }
             }
         }
         HirExprKind::Match { arms, .. } => {
             for arm in arms {
                 if let Some(HirStmt::Expr(tail)) = arm.body.stmts.last() {
-                    value_tails(tail, out);
+                    value_tails_through(tail, out, through);
                 }
             }
         }
         HirExprKind::PresenceMatch { some_block, none_block, .. } => {
             for block in std::iter::once(some_block).chain(none_block.iter()) {
                 if let Some(HirStmt::Expr(tail)) = block.stmts.last() {
-                    value_tails(tail, out);
+                    value_tails_through(tail, out, through);
                 }
             }
         }
         HirExprKind::Binary { op: crate::ast::BinOp::Elvis, lhs, rhs } => {
-            value_tails(lhs, out);
-            value_tails(rhs, out);
+            if through(expr, lhs) {
+                value_tails_through(lhs, out, through);
+            }
+            value_tails_through(rhs, out, through);
         }
-        HirExprKind::Unary { op: crate::ast::UnaryOp::NotNullAssert, expr } => {
-            value_tails(expr, out);
+        HirExprKind::Unary { op: crate::ast::UnaryOp::NotNullAssert, expr: operand } => {
+            if through(expr, operand) {
+                value_tails_through(operand, out, through);
+            }
         }
         _ => out.push(expr),
     }

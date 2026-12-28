@@ -1,0 +1,16 @@
+// exit: 12
+// #552: the payload of `?:` and `!!` is a lease of its own when `T` is a reference.
+class Node { id: i32 }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 - 1 } }
+fun f<T>(x: T, y: T): T {
+    val s: Option<T> = Some(x)
+    return s ?: y
+}
+fun h<T>(x: T): T {
+    val s: Option<T> = Some(x)
+    return s!!
+}
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    return idOf(f(a, a)) + idOf(h(a)) - idOf(a)
+}

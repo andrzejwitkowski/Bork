@@ -1,0 +1,77 @@
+// exit: 12
+// #552 with #591/#534: the payload is the value of a block. In `made_*` the `Option` in the block holds the only handle.
+class Node { id: i32 }
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 - 1 } }
+fun seven(): ArenaRef<Node> {
+    val n: ArenaRef<Node> = Node(7)
+    return n
+}
+fun older<T>(x: T, y: T, k: i32): T {
+    val s: Option<T> = Some(x)
+    val r: T = if (k == 1) {
+        val z: i32 = 1
+        s!!
+    } else { y }
+    return r
+}
+fun inner<T>(x: T, y: T, k: i32): T {
+    val r: T = if (k == 1) {
+        val s: Option<T> = Some(x)
+        s!!
+    } else { y }
+    return r
+}
+fun inner_elvis<T>(x: T, y: T, k: i32): T {
+    val r: T = if (k == 1) {
+        val s: Option<T> = Some(x)
+        s ?: y
+    } else { y }
+    return r
+}
+fun returned<T>(x: T, y: T, k: i32): T {
+    return if (k == 1) {
+        val s: Option<T> = Some(x)
+        s!!
+    } else { y }
+}
+fun matched<T>(x: T, y: T, k: i32): T {
+    val s: Option<T> = Some(x)
+    return when (k) {
+        1 => { s!! }
+        _ => { y }
+    }
+}
+fun present<T>(x: T, y: T, k: i32): T {
+    val s: Option<T> = Some(x)
+    val o: i32? = Some(k)
+    return if val q = o { s ?: y } else { y }
+}
+fun made_in_if<T>(make: () -> T, y: T, use: (T) -> i32, k: i32): i32 {
+    val r: T = if (k == 1) {
+        val s: Option<T> = Some(make())
+        s!!
+    } else { y }
+    return use(r)
+}
+fun made_temporary<T>(make: () -> T, y: T, use: (T) -> i32, k: i32): i32 {
+    val r: T = when (k) {
+        1 => { Some(make()) ?: y }
+        _ => { y }
+    }
+    return use(r)
+}
+fun check(r: ArenaRef<Node>, want: i32, n: i32): i32 { return if (idOf(r) == want) { 0 } else { n } }
+fun main(): i32 {
+    val a: ArenaRef<Node> = Node(12)
+    val b: ArenaRef<Node> = Node(30)
+    var bad = 0
+    bad = bad + check(older(a, b, 1), 12, 1)
+    bad = bad + check(inner(a, b, 1), 12, 2)
+    bad = bad + check(inner_elvis(a, b, 1), 12, 4)
+    bad = bad + check(returned(a, b, 1), 12, 8)
+    bad = bad + check(matched(a, b, 1), 12, 16)
+    bad = bad + check(present(a, b, 1), 12, 32)
+    if (made_in_if({ -> seven() }, b, { r -> idOf(r) }, 1) != 7) { bad = bad + 64 }
+    if (made_temporary({ -> seven() }, b, { r -> idOf(r) }, 1) != 7) { bad = bad + 128 }
+    return 12 + bad
+}
