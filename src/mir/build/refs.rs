@@ -160,6 +160,7 @@ impl<'a> FnBuilder<'a> {
         none_block: Option<&HirBlock>,
     ) -> Res<Operand> {
         let span = span_of(e);
+        self.note_leaves(e);
         let result = (!self.is_unit(e.ty)).then(|| self.temp(e.ty));
         let outer = self.mark();
         let sink = self.owning(e.ty).then(|| self.outer_sink());

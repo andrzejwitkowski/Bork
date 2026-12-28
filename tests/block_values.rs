@@ -64,7 +64,7 @@ fn is_arm(body: &Body, r: RegionId) -> bool {
 }
 
 /// The fixtures in which a block hands out a handle of its own, how often the MIR does it, and the region the outermost block stands in. In
-/// every other one the handle is good as it is: the object is from before the block, a borrow of such a one, a literal, or in an `if val`.
+/// every other one the handle is good as it is (the object is from before the block, a borrow of such a one, a literal), or it is made for the result of the function.
 const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("argument", 1, 0),
     ("borrow_of_block_object", 1, 0),
@@ -75,8 +75,7 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     ("field_of_a_temporary", 1, 0),
     ("field_through_two_blocks", 1, 0),
     ("if_field", 1, 0),
-    // The arm of the `if val`, which hands the value on.
-    ("if_in_ifval", 1, 1),
+    ("if_in_ifval", 1, 0),
     ("in_a_loop", 1, 1),
     ("left_side_two_deep", 1, 0),
     // In the home of the variable: the verifier cannot tell who ends that.
@@ -90,7 +89,6 @@ const HANDED_OUT: &[(&str, usize, u32)] = &[
     // The conversion and `?.` make one themselves.
     ("other_kind", 1, 0),
     ("outer_block_object", 1, 0),
-    ("returned", 1, 0),
     ("safe_access", 1, 0),
     ("when_field", 1, 0),
 ];

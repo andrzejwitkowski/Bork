@@ -75,7 +75,7 @@ impl<'a> FnBuilder<'a> {
             HirExprKind::ArenaToRef(inner) | HirExprKind::RefToArena(inner) => {
                 let src = self.expr(inner)?;
                 let dst = self.temp(e.ty);
-                let owner = self.sink.clone();
+                let owner = if self.returned.contains(&e.id) { ArenaTarget::ResultSink } else { self.sink.clone() };
                 let adaptive = self.tcx.is_adap_ref(e.ty);
                 self.stmt(StmtKind::Ref(RefOp::Rehome { dst: Place::local(dst), owner, value: src, adaptive }), span, Some(e.id));
                 Ok(Operand::Move(Place::local(dst)))
@@ -293,7 +293,8 @@ impl<'a> FnBuilder<'a> {
                 hidden.push(ArenaTarget::Current);
             }
             if abi.result_sink {
-                hidden.push(if is_vec_factory_call_of(self.tcx, name, e.ty) { self.sink.clone() } else { self.call_result_sink(e.id, e.ty) });
+                let target = if is_vec_factory_call_of(self.tcx, name, e.ty) { self.sink.clone() } else { self.call_result_sink(e.id, e.ty) };
+                hidden.push(self.given(e, target, span));
             }
             let dest = self.temp(e.ty);
             let target = self.new_block();
@@ -344,6 +345,9 @@ impl<'a> FnBuilder<'a> {
     /// arena whatever the callee does with it, provided it is a type `return` copies whole (`copies_on_escape`) (#338);
     /// any other handle result stays in the result sink unless `local_loop_calls` showed it never leaves the iteration (#327).
     pub(super) fn call_result_sink(&self, id: crate::hir::NodeId, ty: crate::ty::TyId) -> ArenaTarget {
+        if self.returned.contains(&id) {
+            return ArenaTarget::ResultSink;
+        }
         // Planned `Local` by `sinks::local_loop_calls`: only called or matched, so it never leaves the iteration (#327).
         let local = self.planned_sinks.get(&id) == Some(&super::sinks::Sink::Local);
         // Outside any loop nothing resets the region before the caller sees the result; inside one a result `return`
@@ -360,7 +364,8 @@ impl<'a> FnBuilder<'a> {
             hidden.push(ArenaTarget::Current);
         }
         if abi.result_sink {
-            hidden.push(self.call_result_sink(e.id, e.ty));
+            let target = self.call_result_sink(e.id, e.ty);
+            hidden.push(self.given(e, target, span_of(e)));
         }
         let dest = self.temp(e.ty);
         let target = self.new_block();
@@ -482,7 +487,7 @@ impl<'a> FnBuilder<'a> {
             HirStmt::Expr(value) => {
                 let mut v = self.expr(value)?;
                 v = self.settle(value, v)?;
-                if let Some(arena) = rehome.filter(|_| self.tcx.is_managed_ref(value.ty) || self.tcx.is_array(value.ty) || self.tcx.is_string(value.ty)) {
+                if let Some(arena) = rehome.filter(|_| self.tcx.is_array(value.ty) || self.tcx.is_string(value.ty)) {
                     v = self.materialize(v, value.ty, arena, span_of(value))?;
                 }
                 self.stmt(StmtKind::Assign(Place::local(result), Rvalue::Use(v)), span_of(value), Some(value.id));

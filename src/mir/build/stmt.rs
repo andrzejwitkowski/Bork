@@ -27,6 +27,9 @@ impl<'a> FnBuilder<'a> {
                         // A returned closure's environment must outlive the call too.
                         let mut tails = Vec::new();
                         super::sinks::value_tails(v, &mut tails);
+                        if self.abi.result_sink && self.tcx.is_managed_ref(v.ty) {
+                            self.note_returned(v);
+                        }
                         let tail_to_result = tails.into_iter().any(|t| {
                             matches!(
                                 t.kind,

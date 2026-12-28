@@ -89,6 +89,7 @@ impl<'a> FnBuilder<'a> {
                 };
                 let dst = self.new_local(self.unit, LocalKind::Hidden(HiddenKind::DynamicArena), None);
                 self.stmt(StmtKind::ArenaCreateDynamic { dst, parent, scoped }, span, Some(e.id));
+                self.made_with.extend(self.innermost_pushed().map(|r| (dst, r)));
                 self.stmt(StmtKind::RegisterStrongRoot { owner, arena: dst }, span, Some(e.id));
                 ArenaTarget::Fresh(dst.0)
             }
@@ -98,6 +99,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn object_construct(&mut self, e: &HirExpr, class_name: &str, fields: &[HirExpr]) -> Res<Operand> {
         let span = span_of(e);
         let arena = self.construct_arena(e);
+        self.allocated.insert(e.id, arena.clone());
         let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let class = self.mono.hir.classes.iter().find(|c| c.name == class_name).ok_or_else(|| BuildError::Internal(format!("no class `{class_name}`")))?;
         let dst = self.temp(e.ty);
@@ -354,7 +356,8 @@ impl<'a> FnBuilder<'a> {
         let result = self.temp(e.ty);
         let (some_b, none_b, end) = (self.new_block(), self.new_block(), self.new_block());
         if self.tcx.is_managed_ref(lhs.ty) {
-            let l = self.expr(lhs)?;
+            let made = self.before_choice(&self.sink);
+            let l = self.with_sink(made, |b| b.expr(lhs))?;
             let is_none = self.temp(self.bool_ty);
             self.stmt(StmtKind::Ref(RefOp::IsNone { dst: Place::local(is_none), value: super::refs::as_copy(&l) }), span, Some(e.id));
             self.terminate(TermKind::Switch { value: Operand::Copy(Place::local(is_none)), cases: vec![(1, none_b)], otherwise: some_b }, span, Some(e.id));

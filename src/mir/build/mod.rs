@@ -232,6 +232,14 @@ pub(super) struct FnBuilder<'a> {
     leaves: HashMap<NodeId, leave::Leaf>,
     /// Where the object in a `val` comes from, if its initialiser shows it (`leave.rs`).
     origins: HashMap<Local, leave::Origin>,
+    /// The expressions the value of a `return` goes through.
+    returned: HashSet<NodeId>,
+    /// The arena a call was given whose result an `if val` hands on.
+    given: HashMap<NodeId, ArenaTarget>,
+    /// The region that was innermost when a dynamic arena was made, the arena an object literal was allocated in, and the same for the `val` it is bound to.
+    made_with: HashMap<Local, RegionId>,
+    allocated: HashMap<NodeId, ArenaTarget>,
+    built_in: HashMap<Local, ArenaTarget>,
     mode: Mode,
 }
 
@@ -270,6 +278,11 @@ impl<'a> FnBuilder<'a> {
             planned_sinks: sinks::decl_sinks(function, tcx),
             leaves: HashMap::new(),
             origins: HashMap::new(),
+            returned: HashSet::new(),
+            given: HashMap::new(),
+            made_with: HashMap::new(),
+            allocated: HashMap::new(),
+            built_in: HashMap::new(),
             mode,
         }
     }
