@@ -10,6 +10,7 @@ the lost objects (`return`, `if val`, loops).
 |---|---|
 | `base.tsv` | what the compiler before this PR did with every program of `tests/fixtures/block_values`: `-g`, `BORK_ADAPTIVE_GC=off`, lease audit. The binary was built from `cafc8d5`; up to `4f1397e` only the PGO manifest changed in `src` and `crates` |
 | `programs.py`, `programs.tsv` | the compiler of `main` @ `bdea044` against this PR on 1536 generated programs; what each class means is at the head of the script |
+| `observed.tsv` | the same script and compilers on 1368 programs that take a handle out of an observed object and out of the `if val`: a search for wrong refusals |
 | `mutate.py`, `mutations.txt` | each mutation breaks one rule and turns a named test red (the runner is that of `../565`) |
 
 The programs are in `tests/fixtures/block_values`, each run for `ArenaRef` and for `Ref`, in release and with `-g` under every
@@ -44,14 +45,16 @@ runs both rows.
 | | operations | after the observation |
 |---|---|---|
 | takes the bits of the handle | `Clone`, `MoveOut`, a move or a borrow, `Eq`, `IsNone`, `Drop` | accepted; a copy keeps the obligation |
-| goes on to the target | `Observe`, `Rehome`, `Store`, `SlotStore`, `Count`, a call that gets it, a closure that captures it or has captured it, a return | refused |
+| goes on to the target | `Observe`, `Rehome`, `Store`, `SlotStore`, `Count`, a call that gets it, a closure that captures it or has captured it, a return | refused; a closure that owns its captured handle made one of its own, for its environment |
 | reads a slot in an object, or through a borrow | any, also `IsNone` | refused: the slot is in the object |
 
 A handle read from a buffer (`SlotLoad`, `SlotTake`, a view) depends on what the buffer was read from. In a program that is always inside the prelude, behind a call, so this is the
 verifier's own caution.
 
 An expired weak handle in a variable has no such obligation (it was made for the variable), so nothing changes for it: `programs/build/arena_refs/elvis_weak.bork`,
-`programs/build/adaptive_refs/weak_eq_witnesses.bork`, `weak_expired_to_none.bork`. Whether an object itself may still be read is SP's question, on proofs of its own (#473).
+`programs/build/adaptive_refs/weak_eq_witnesses.bork`, `weak_expired_to_none.bork`. Plain data is not covered: `x.id` read right after the observation of `x` is released, with no safepoint or call in between, is accepted by the verifier of `main` and by this one. Whether
+the object may still be read is decided by SP, which looks at safepoints and calls and has proofs of its own (a rooted object stays readable, #473). It takes an edited MIR: the builder ends an
+observation after the last read.
 
 The check hangs on the walker the MIR has (`StmtKind::walk`, `TermKind::walk`) and one `matches!` (`looks_at_target`), where the events of E1 can take its place. The
 obligations name what a value lives as long as, not a kind of reference or a shape of the arenas.
@@ -69,7 +72,9 @@ obligations name what a value lives as long as, not a kind of reference or a sha
 | use after free | use after free (#578) | 28 |
 | right | anything else | 0 |
 
-No program ends in a timeout, a panic, another runtime error or a wrong result. All refusals, before and after, are the verifier's (`invalid MIR`, which the compiler reports as an internal error), none is a
+The second set (`observed.tsv`): 1154 programs are right with both compilers, 214 are refused by both (204 with a diagnostic, 10 by the verifier), none is newly refused.
+
+No program of either set ends in a timeout, a panic, another runtime error or a wrong result. All refusals of the first set, before and after, are the verifier's (`invalid MIR`, which the compiler reports as an internal error), none is a
 diagnostic about the program: a named handle as the value (`val t = o.me  t`), a handle of the block itself, and a function that returns an object out of a field. The MIR of the
 other 1219 `.bork` files of the repository is the same with both compilers; only fixtures of this PR differ.
 

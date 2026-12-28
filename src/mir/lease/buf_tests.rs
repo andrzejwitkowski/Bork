@@ -2634,3 +2634,19 @@ fn an_element_depends_on_the_observation_its_buffer_was_reached_under() {
         }
     }
 }
+
+/// #591: an object a closure hands back may be one it captured.
+#[test]
+fn an_object_from_a_closure_depends_on_what_the_closure_does() {
+    let (tcx, bodies) = program_bodies("class Node { id: i32 }\nfun main(): i32 {\n    val f = { -> Node(3) }\n    val o = f()\n    return o.id\n}\n");
+    let mut body = bodies.iter().find(|b| b.name == "main").unwrap().clone();
+    let bi = body.blocks.iter().position(|b| matches!(&b.term, Some(Terminator { kind: TermKind::CallClosure { .. }, .. }))).unwrap();
+    body.blocks[bi].stmts.clear();
+    let Some(TermKind::CallClosure { callee, dest, .. }) = body.blocks[bi].term.as_ref().map(|t| t.kind.clone()) else { unreachable!() };
+    let sums = Summaries::default();
+    let cx = make_ctx(&body, &tcx, None, &sums);
+    let (mut st, pin) = (s(), End::Pin(Local(90)));
+    st.carrier.insert(callee.place().unwrap().local, BTreeSet::from([pin]));
+    cx.block_body(bi, &mut st, &mut |_, _| {});
+    assert!(st.carrier[&dest.local].contains(&pin), "{:?}", st.carrier[&dest.local]);
+}

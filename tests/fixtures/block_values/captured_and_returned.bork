@@ -1,0 +1,22 @@
+// exit: 7
+// The closure owns a handle of its own, so it outlives the observation `t` was read under.
+class Node { id: i32
+ me: ArenaRef<Node> }
+fun mk(): ArenaRef<Node> {
+    val o = Node(7, None)
+    val h: ArenaRef<Node> = o
+    o.me = h
+    return h
+}
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun f(m: ArenaRef<Node>): () -> i32 {
+    if val x = m {
+        val t: ArenaRef<Node> = x.me
+        return move { -> idOf(t) }
+    }
+    return { -> 0 }
+}
+fun main(): i32 {
+    val g = f(mk())
+    return g()
+}

@@ -1,0 +1,1373 @@
+program	BASE	NEW
+field-ref-value-direct-A	right	right
+field-ref-value-direct-R	right	right
+field-ref-value-named-A	right	right
+field-ref-value-named-R	right	right
+field-ref-value-twice-A	right	right
+field-ref-value-twice-R	right	right
+field-ref-assign-direct-A	right	right
+field-ref-assign-direct-R	right	right
+field-ref-assign-named-A	right	right
+field-ref-assign-named-R	right	right
+field-ref-assign-twice-A	right	right
+field-ref-assign-twice-R	right	right
+field-ref-cleared-direct-A	right	right
+field-ref-cleared-direct-R	right	right
+field-ref-cleared-named-A	right	right
+field-ref-cleared-named-R	right	right
+field-ref-cleared-twice-A	right	right
+field-ref-cleared-twice-R	right	right
+field-ref-ret-direct-A	right	right
+field-ref-ret-direct-R	right	right
+field-ref-ret-named-A	right	right
+field-ref-ret-named-R	right	right
+field-ref-ret-twice-A	right	right
+field-ref-ret-twice-R	right	right
+field-ref-loop-direct-A	right	right
+field-ref-loop-direct-R	right	right
+field-ref-loop-named-A	right	right
+field-ref-loop-named-R	right	right
+field-ref-loop-twice-A	right	right
+field-ref-loop-twice-R	right	right
+field-ref-if-direct-A	right	right
+field-ref-if-direct-R	right	right
+field-ref-if-named-A	right	right
+field-ref-if-named-R	right	right
+field-ref-if-twice-A	right	right
+field-ref-if-twice-R	right	right
+field-clos-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos-assign-named-A	right	right
+field-clos-assign-named-R	right	right
+field-clos-assign-twice-A	right	right
+field-clos-assign-twice-R	right	right
+field-clos-cleared-named-A	right	right
+field-clos-cleared-named-R	right	right
+field-clos-cleared-twice-A	right	right
+field-clos-cleared-twice-R	right	right
+field-clos-ret-named-A	right	right
+field-clos-ret-named-R	right	right
+field-clos-ret-twice-A	right	right
+field-clos-ret-twice-R	right	right
+field-clos-loop-named-A	right	right
+field-clos-loop-named-R	right	right
+field-clos-loop-twice-A	right	right
+field-clos-loop-twice-R	right	right
+field-clos-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-clos-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-clos-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-clos-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-clos2-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos2-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos2-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos2-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+field-clos2-assign-named-A	right	right
+field-clos2-assign-named-R	right	right
+field-clos2-assign-twice-A	right	right
+field-clos2-assign-twice-R	right	right
+field-clos2-cleared-named-A	right	right
+field-clos2-cleared-named-R	right	right
+field-clos2-cleared-twice-A	right	right
+field-clos2-cleared-twice-R	right	right
+field-clos2-ret-named-A	right	right
+field-clos2-ret-named-R	right	right
+field-clos2-ret-twice-A	right	right
+field-clos2-ret-twice-R	right	right
+field-clos2-loop-named-A	right	right
+field-clos2-loop-named-R	right	right
+field-clos2-loop-twice-A	right	right
+field-clos2-loop-twice-R	right	right
+field-clos2-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-clos2-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-clos2-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-clos2-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+field-enum-value-direct-A	right	right
+field-enum-value-direct-R	right	right
+field-enum-value-named-A	right	right
+field-enum-value-named-R	right	right
+field-enum-value-twice-A	right	right
+field-enum-value-twice-R	right	right
+field-enum-assign-direct-A	right	right
+field-enum-assign-direct-R	right	right
+field-enum-assign-named-A	right	right
+field-enum-assign-named-R	right	right
+field-enum-assign-twice-A	right	right
+field-enum-assign-twice-R	right	right
+field-enum-cleared-direct-A	right	right
+field-enum-cleared-direct-R	right	right
+field-enum-cleared-named-A	right	right
+field-enum-cleared-named-R	right	right
+field-enum-cleared-twice-A	right	right
+field-enum-cleared-twice-R	right	right
+field-enum-ret-direct-A	right	right
+field-enum-ret-direct-R	right	right
+field-enum-ret-named-A	right	right
+field-enum-ret-named-R	right	right
+field-enum-ret-twice-A	right	right
+field-enum-ret-twice-R	right	right
+field-enum-loop-direct-A	right	right
+field-enum-loop-direct-R	right	right
+field-enum-loop-named-A	right	right
+field-enum-loop-named-R	right	right
+field-enum-loop-twice-A	right	right
+field-enum-loop-twice-R	right	right
+field-enum-if-direct-A	right	right
+field-enum-if-direct-R	right	right
+field-enum-if-named-A	right	right
+field-enum-if-named-R	right	right
+field-enum-if-twice-A	right	right
+field-enum-if-twice-R	right	right
+field-arr-value-direct-A	right	right
+field-arr-value-direct-R	right	right
+field-arr-value-named-A	right	right
+field-arr-value-named-R	right	right
+field-arr-value-twice-A	right	right
+field-arr-value-twice-R	right	right
+field-arr-assign-direct-A	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-assign-direct-R	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-assign-named-A	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-assign-named-R	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-assign-twice-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-assign-twice-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-cleared-direct-A	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-cleared-direct-R	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-cleared-named-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-cleared-named-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-cleared-twice-A	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-cleared-twice-R	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-ret-direct-A	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+field-arr-ret-direct-R	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+field-arr-ret-named-A	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+field-arr-ret-named-R	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+field-arr-ret-twice-A	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+field-arr-ret-twice-R	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+field-arr-loop-direct-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-loop-direct-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-loop-named-A	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-loop-named-R	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-loop-twice-A	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-loop-twice-R	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+field-arr-if-direct-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+field-arr-if-direct-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+field-arr-if-named-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+field-arr-if-named-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+field-arr-if-twice-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+field-arr-if-twice-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+field-obj-value-direct-A	right	right
+field-obj-value-direct-R	right	right
+field-obj-value-named-A	right	right
+field-obj-value-named-R	right	right
+field-obj-value-twice-A	right	right
+field-obj-value-twice-R	right	right
+field-obj-assign-direct-A	right	right
+field-obj-assign-direct-R	right	right
+field-obj-assign-named-A	right	right
+field-obj-assign-named-R	right	right
+field-obj-assign-twice-A	right	right
+field-obj-assign-twice-R	right	right
+field-obj-cleared-direct-A	right	right
+field-obj-cleared-direct-R	right	right
+field-obj-cleared-named-A	right	right
+field-obj-cleared-named-R	right	right
+field-obj-cleared-twice-A	right	right
+field-obj-cleared-twice-R	right	right
+field-obj-ret-direct-A	right	right
+field-obj-ret-direct-R	right	right
+field-obj-ret-named-A	right	right
+field-obj-ret-named-R	right	right
+field-obj-ret-twice-A	right	right
+field-obj-ret-twice-R	right	right
+field-obj-loop-direct-A	right	right
+field-obj-loop-direct-R	right	right
+field-obj-loop-named-A	right	right
+field-obj-loop-named-R	right	right
+field-obj-loop-twice-A	right	right
+field-obj-loop-twice-R	right	right
+field-obj-if-direct-A	right	right
+field-obj-if-direct-R	right	right
+field-obj-if-named-A	right	right
+field-obj-if-named-R	right	right
+field-obj-if-twice-A	right	right
+field-obj-if-twice-R	right	right
+field-int-value-direct-A	right	right
+field-int-value-direct-R	right	right
+field-int-value-named-A	right	right
+field-int-value-named-R	right	right
+field-int-value-twice-A	right	right
+field-int-value-twice-R	right	right
+field-int-assign-direct-A	right	right
+field-int-assign-direct-R	right	right
+field-int-assign-named-A	right	right
+field-int-assign-named-R	right	right
+field-int-assign-twice-A	right	right
+field-int-assign-twice-R	right	right
+field-int-cleared-direct-A	right	right
+field-int-cleared-direct-R	right	right
+field-int-cleared-named-A	right	right
+field-int-cleared-named-R	right	right
+field-int-cleared-twice-A	right	right
+field-int-cleared-twice-R	right	right
+field-int-ret-direct-A	right	right
+field-int-ret-direct-R	right	right
+field-int-ret-named-A	right	right
+field-int-ret-named-R	right	right
+field-int-ret-twice-A	right	right
+field-int-ret-twice-R	right	right
+field-int-loop-direct-A	right	right
+field-int-loop-direct-R	right	right
+field-int-loop-named-A	right	right
+field-int-loop-named-R	right	right
+field-int-loop-twice-A	right	right
+field-int-loop-twice-R	right	right
+field-int-if-direct-A	right	right
+field-int-if-direct-R	right	right
+field-int-if-named-A	right	right
+field-int-if-named-R	right	right
+field-int-if-twice-A	right	right
+field-int-if-twice-R	right	right
+array-ref-value-direct-A	right	right
+array-ref-value-direct-R	right	right
+array-ref-value-named-A	right	right
+array-ref-value-named-R	right	right
+array-ref-value-twice-A	right	right
+array-ref-value-twice-R	right	right
+array-ref-assign-direct-A	right	right
+array-ref-assign-direct-R	right	right
+array-ref-assign-named-A	right	right
+array-ref-assign-named-R	right	right
+array-ref-assign-twice-A	right	right
+array-ref-assign-twice-R	right	right
+array-ref-cleared-direct-A	right	right
+array-ref-cleared-direct-R	right	right
+array-ref-cleared-named-A	right	right
+array-ref-cleared-named-R	right	right
+array-ref-cleared-twice-A	right	right
+array-ref-cleared-twice-R	right	right
+array-ref-ret-direct-A	right	right
+array-ref-ret-direct-R	right	right
+array-ref-ret-named-A	right	right
+array-ref-ret-named-R	right	right
+array-ref-ret-twice-A	right	right
+array-ref-ret-twice-R	right	right
+array-ref-loop-direct-A	right	right
+array-ref-loop-direct-R	right	right
+array-ref-loop-named-A	right	right
+array-ref-loop-named-R	right	right
+array-ref-loop-twice-A	right	right
+array-ref-loop-twice-R	right	right
+array-ref-if-direct-A	right	right
+array-ref-if-direct-R	right	right
+array-ref-if-named-A	right	right
+array-ref-if-named-R	right	right
+array-ref-if-twice-A	right	right
+array-ref-if-twice-R	right	right
+array-clos-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos-assign-named-A	right	right
+array-clos-assign-named-R	right	right
+array-clos-assign-twice-A	right	right
+array-clos-assign-twice-R	right	right
+array-clos-cleared-named-A	right	right
+array-clos-cleared-named-R	right	right
+array-clos-cleared-twice-A	right	right
+array-clos-cleared-twice-R	right	right
+array-clos-ret-named-A	right	right
+array-clos-ret-named-R	right	right
+array-clos-ret-twice-A	right	right
+array-clos-ret-twice-R	right	right
+array-clos-loop-named-A	right	right
+array-clos-loop-named-R	right	right
+array-clos-loop-twice-A	right	right
+array-clos-loop-twice-R	right	right
+array-clos-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-clos-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-clos-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-clos-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-clos2-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos2-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos2-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos2-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+array-clos2-assign-named-A	right	right
+array-clos2-assign-named-R	right	right
+array-clos2-assign-twice-A	right	right
+array-clos2-assign-twice-R	right	right
+array-clos2-cleared-named-A	right	right
+array-clos2-cleared-named-R	right	right
+array-clos2-cleared-twice-A	right	right
+array-clos2-cleared-twice-R	right	right
+array-clos2-ret-named-A	right	right
+array-clos2-ret-named-R	right	right
+array-clos2-ret-twice-A	right	right
+array-clos2-ret-twice-R	right	right
+array-clos2-loop-named-A	right	right
+array-clos2-loop-named-R	right	right
+array-clos2-loop-twice-A	right	right
+array-clos2-loop-twice-R	right	right
+array-clos2-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-clos2-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-clos2-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-clos2-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+array-enum-value-direct-A	right	right
+array-enum-value-direct-R	right	right
+array-enum-value-named-A	right	right
+array-enum-value-named-R	right	right
+array-enum-value-twice-A	right	right
+array-enum-value-twice-R	right	right
+array-enum-assign-direct-A	right	right
+array-enum-assign-direct-R	right	right
+array-enum-assign-named-A	right	right
+array-enum-assign-named-R	right	right
+array-enum-assign-twice-A	right	right
+array-enum-assign-twice-R	right	right
+array-enum-cleared-direct-A	right	right
+array-enum-cleared-direct-R	right	right
+array-enum-cleared-named-A	right	right
+array-enum-cleared-named-R	right	right
+array-enum-cleared-twice-A	right	right
+array-enum-cleared-twice-R	right	right
+array-enum-ret-direct-A	right	right
+array-enum-ret-direct-R	right	right
+array-enum-ret-named-A	right	right
+array-enum-ret-named-R	right	right
+array-enum-ret-twice-A	right	right
+array-enum-ret-twice-R	right	right
+array-enum-loop-direct-A	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+array-enum-loop-direct-R	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+array-enum-loop-named-A	right	right
+array-enum-loop-named-R	right	right
+array-enum-loop-twice-A	right	right
+array-enum-loop-twice-R	right	right
+array-enum-if-direct-A	right	right
+array-enum-if-direct-R	right	right
+array-enum-if-named-A	right	right
+array-enum-if-named-R	right	right
+array-enum-if-twice-A	right	right
+array-enum-if-twice-R	right	right
+array-arr-value-direct-A	right	right
+array-arr-value-direct-R	right	right
+array-arr-value-named-A	right	right
+array-arr-value-named-R	right	right
+array-arr-value-twice-A	right	right
+array-arr-value-twice-R	right	right
+array-arr-assign-direct-A	right	right
+array-arr-assign-direct-R	right	right
+array-arr-assign-named-A	right	right
+array-arr-assign-named-R	right	right
+array-arr-assign-twice-A	right	right
+array-arr-assign-twice-R	right	right
+array-arr-cleared-direct-A	right	right
+array-arr-cleared-direct-R	right	right
+array-arr-cleared-named-A	right	right
+array-arr-cleared-named-R	right	right
+array-arr-cleared-twice-A	right	right
+array-arr-cleared-twice-R	right	right
+array-arr-ret-direct-A	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+array-arr-ret-direct-R	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+array-arr-ret-named-A	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+array-arr-ret-named-R	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+array-arr-ret-twice-A	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+array-arr-ret-twice-R	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+array-arr-loop-direct-A	right	right
+array-arr-loop-direct-R	right	right
+array-arr-loop-named-A	right	right
+array-arr-loop-named-R	right	right
+array-arr-loop-twice-A	right	right
+array-arr-loop-twice-R	right	right
+array-arr-if-direct-A	right	right
+array-arr-if-direct-R	right	right
+array-arr-if-named-A	right	right
+array-arr-if-named-R	right	right
+array-arr-if-twice-A	right	right
+array-arr-if-twice-R	right	right
+array-obj-value-direct-A	right	right
+array-obj-value-direct-R	right	right
+array-obj-value-named-A	right	right
+array-obj-value-named-R	right	right
+array-obj-value-twice-A	right	right
+array-obj-value-twice-R	right	right
+array-obj-assign-direct-A	right	right
+array-obj-assign-direct-R	right	right
+array-obj-assign-named-A	right	right
+array-obj-assign-named-R	right	right
+array-obj-assign-twice-A	right	right
+array-obj-assign-twice-R	right	right
+array-obj-cleared-direct-A	right	right
+array-obj-cleared-direct-R	right	right
+array-obj-cleared-named-A	right	right
+array-obj-cleared-named-R	right	right
+array-obj-cleared-twice-A	right	right
+array-obj-cleared-twice-R	right	right
+array-obj-ret-direct-A	right	right
+array-obj-ret-direct-R	right	right
+array-obj-ret-named-A	right	right
+array-obj-ret-named-R	right	right
+array-obj-ret-twice-A	right	right
+array-obj-ret-twice-R	right	right
+array-obj-loop-direct-A	right	right
+array-obj-loop-direct-R	right	right
+array-obj-loop-named-A	right	right
+array-obj-loop-named-R	right	right
+array-obj-loop-twice-A	right	right
+array-obj-loop-twice-R	right	right
+array-obj-if-direct-A	right	right
+array-obj-if-direct-R	right	right
+array-obj-if-named-A	right	right
+array-obj-if-named-R	right	right
+array-obj-if-twice-A	right	right
+array-obj-if-twice-R	right	right
+array-int-value-direct-A	right	right
+array-int-value-direct-R	right	right
+array-int-value-named-A	right	right
+array-int-value-named-R	right	right
+array-int-value-twice-A	right	right
+array-int-value-twice-R	right	right
+array-int-assign-direct-A	right	right
+array-int-assign-direct-R	right	right
+array-int-assign-named-A	right	right
+array-int-assign-named-R	right	right
+array-int-assign-twice-A	right	right
+array-int-assign-twice-R	right	right
+array-int-cleared-direct-A	right	right
+array-int-cleared-direct-R	right	right
+array-int-cleared-named-A	right	right
+array-int-cleared-named-R	right	right
+array-int-cleared-twice-A	right	right
+array-int-cleared-twice-R	right	right
+array-int-ret-direct-A	right	right
+array-int-ret-direct-R	right	right
+array-int-ret-named-A	right	right
+array-int-ret-named-R	right	right
+array-int-ret-twice-A	right	right
+array-int-ret-twice-R	right	right
+array-int-loop-direct-A	right	right
+array-int-loop-direct-R	right	right
+array-int-loop-named-A	right	right
+array-int-loop-named-R	right	right
+array-int-loop-twice-A	right	right
+array-int-loop-twice-R	right	right
+array-int-if-direct-A	right	right
+array-int-if-direct-R	right	right
+array-int-if-named-A	right	right
+array-int-if-named-R	right	right
+array-int-if-twice-A	right	right
+array-int-if-twice-R	right	right
+deep-ref-value-direct-A	right	right
+deep-ref-value-direct-R	right	right
+deep-ref-value-named-A	right	right
+deep-ref-value-named-R	right	right
+deep-ref-value-twice-A	right	right
+deep-ref-value-twice-R	right	right
+deep-ref-assign-direct-A	right	right
+deep-ref-assign-direct-R	right	right
+deep-ref-assign-named-A	right	right
+deep-ref-assign-named-R	right	right
+deep-ref-assign-twice-A	right	right
+deep-ref-assign-twice-R	right	right
+deep-ref-cleared-direct-A	right	right
+deep-ref-cleared-direct-R	right	right
+deep-ref-cleared-named-A	right	right
+deep-ref-cleared-named-R	right	right
+deep-ref-cleared-twice-A	right	right
+deep-ref-cleared-twice-R	right	right
+deep-ref-ret-direct-A	right	right
+deep-ref-ret-direct-R	right	right
+deep-ref-ret-named-A	right	right
+deep-ref-ret-named-R	right	right
+deep-ref-ret-twice-A	right	right
+deep-ref-ret-twice-R	right	right
+deep-ref-loop-direct-A	right	right
+deep-ref-loop-direct-R	right	right
+deep-ref-loop-named-A	right	right
+deep-ref-loop-named-R	right	right
+deep-ref-loop-twice-A	right	right
+deep-ref-loop-twice-R	right	right
+deep-ref-if-direct-A	right	right
+deep-ref-if-direct-R	right	right
+deep-ref-if-named-A	right	right
+deep-ref-if-named-R	right	right
+deep-ref-if-twice-A	right	right
+deep-ref-if-twice-R	right	right
+deep-clos-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos-assign-named-A	right	right
+deep-clos-assign-named-R	right	right
+deep-clos-assign-twice-A	right	right
+deep-clos-assign-twice-R	right	right
+deep-clos-cleared-named-A	right	right
+deep-clos-cleared-named-R	right	right
+deep-clos-cleared-twice-A	right	right
+deep-clos-cleared-twice-R	right	right
+deep-clos-ret-named-A	right	right
+deep-clos-ret-named-R	right	right
+deep-clos-ret-twice-A	right	right
+deep-clos-ret-twice-R	right	right
+deep-clos-loop-named-A	right	right
+deep-clos-loop-named-R	right	right
+deep-clos-loop-twice-A	right	right
+deep-clos-loop-twice-R	right	right
+deep-clos-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-clos-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-clos-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-clos-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-clos2-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos2-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos2-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos2-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+deep-clos2-assign-named-A	right	right
+deep-clos2-assign-named-R	right	right
+deep-clos2-assign-twice-A	right	right
+deep-clos2-assign-twice-R	right	right
+deep-clos2-cleared-named-A	right	right
+deep-clos2-cleared-named-R	right	right
+deep-clos2-cleared-twice-A	right	right
+deep-clos2-cleared-twice-R	right	right
+deep-clos2-ret-named-A	right	right
+deep-clos2-ret-named-R	right	right
+deep-clos2-ret-twice-A	right	right
+deep-clos2-ret-twice-R	right	right
+deep-clos2-loop-named-A	right	right
+deep-clos2-loop-named-R	right	right
+deep-clos2-loop-twice-A	right	right
+deep-clos2-loop-twice-R	right	right
+deep-clos2-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-clos2-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-clos2-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-clos2-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+deep-enum-value-direct-A	right	right
+deep-enum-value-direct-R	right	right
+deep-enum-value-named-A	right	right
+deep-enum-value-named-R	right	right
+deep-enum-value-twice-A	right	right
+deep-enum-value-twice-R	right	right
+deep-enum-assign-direct-A	right	right
+deep-enum-assign-direct-R	right	right
+deep-enum-assign-named-A	right	right
+deep-enum-assign-named-R	right	right
+deep-enum-assign-twice-A	right	right
+deep-enum-assign-twice-R	right	right
+deep-enum-cleared-direct-A	right	right
+deep-enum-cleared-direct-R	right	right
+deep-enum-cleared-named-A	right	right
+deep-enum-cleared-named-R	right	right
+deep-enum-cleared-twice-A	right	right
+deep-enum-cleared-twice-R	right	right
+deep-enum-ret-direct-A	right	right
+deep-enum-ret-direct-R	right	right
+deep-enum-ret-named-A	right	right
+deep-enum-ret-named-R	right	right
+deep-enum-ret-twice-A	right	right
+deep-enum-ret-twice-R	right	right
+deep-enum-loop-direct-A	right	right
+deep-enum-loop-direct-R	right	right
+deep-enum-loop-named-A	right	right
+deep-enum-loop-named-R	right	right
+deep-enum-loop-twice-A	right	right
+deep-enum-loop-twice-R	right	right
+deep-enum-if-direct-A	right	right
+deep-enum-if-direct-R	right	right
+deep-enum-if-named-A	right	right
+deep-enum-if-named-R	right	right
+deep-enum-if-twice-A	right	right
+deep-enum-if-twice-R	right	right
+deep-arr-value-direct-A	right	right
+deep-arr-value-direct-R	right	right
+deep-arr-value-named-A	right	right
+deep-arr-value-named-R	right	right
+deep-arr-value-twice-A	right	right
+deep-arr-value-twice-R	right	right
+deep-arr-assign-direct-A	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-assign-direct-R	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-assign-named-A	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-assign-named-R	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-assign-twice-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-assign-twice-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-cleared-direct-A	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-cleared-direct-R	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-cleared-named-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-cleared-named-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-cleared-twice-A	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-cleared-twice-R	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-ret-direct-A	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+deep-arr-ret-direct-R	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+deep-arr-ret-named-A	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+deep-arr-ret-named-R	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+deep-arr-ret-twice-A	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+deep-arr-ret-twice-R	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+deep-arr-loop-direct-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-loop-direct-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-loop-named-A	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-loop-named-R	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-loop-twice-A	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-loop-twice-R	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+deep-arr-if-direct-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+deep-arr-if-direct-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+deep-arr-if-named-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+deep-arr-if-named-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+deep-arr-if-twice-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+deep-arr-if-twice-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+deep-obj-value-direct-A	right	right
+deep-obj-value-direct-R	right	right
+deep-obj-value-named-A	right	right
+deep-obj-value-named-R	right	right
+deep-obj-value-twice-A	right	right
+deep-obj-value-twice-R	right	right
+deep-obj-assign-direct-A	right	right
+deep-obj-assign-direct-R	right	right
+deep-obj-assign-named-A	right	right
+deep-obj-assign-named-R	right	right
+deep-obj-assign-twice-A	right	right
+deep-obj-assign-twice-R	right	right
+deep-obj-cleared-direct-A	right	right
+deep-obj-cleared-direct-R	right	right
+deep-obj-cleared-named-A	right	right
+deep-obj-cleared-named-R	right	right
+deep-obj-cleared-twice-A	right	right
+deep-obj-cleared-twice-R	right	right
+deep-obj-ret-direct-A	right	right
+deep-obj-ret-direct-R	right	right
+deep-obj-ret-named-A	right	right
+deep-obj-ret-named-R	right	right
+deep-obj-ret-twice-A	right	right
+deep-obj-ret-twice-R	right	right
+deep-obj-loop-direct-A	right	right
+deep-obj-loop-direct-R	right	right
+deep-obj-loop-named-A	right	right
+deep-obj-loop-named-R	right	right
+deep-obj-loop-twice-A	right	right
+deep-obj-loop-twice-R	right	right
+deep-obj-if-direct-A	right	right
+deep-obj-if-direct-R	right	right
+deep-obj-if-named-A	right	right
+deep-obj-if-named-R	right	right
+deep-obj-if-twice-A	right	right
+deep-obj-if-twice-R	right	right
+deep-int-value-direct-A	right	right
+deep-int-value-direct-R	right	right
+deep-int-value-named-A	right	right
+deep-int-value-named-R	right	right
+deep-int-value-twice-A	right	right
+deep-int-value-twice-R	right	right
+deep-int-assign-direct-A	right	right
+deep-int-assign-direct-R	right	right
+deep-int-assign-named-A	right	right
+deep-int-assign-named-R	right	right
+deep-int-assign-twice-A	right	right
+deep-int-assign-twice-R	right	right
+deep-int-cleared-direct-A	right	right
+deep-int-cleared-direct-R	right	right
+deep-int-cleared-named-A	right	right
+deep-int-cleared-named-R	right	right
+deep-int-cleared-twice-A	right	right
+deep-int-cleared-twice-R	right	right
+deep-int-ret-direct-A	right	right
+deep-int-ret-direct-R	right	right
+deep-int-ret-named-A	right	right
+deep-int-ret-named-R	right	right
+deep-int-ret-twice-A	right	right
+deep-int-ret-twice-R	right	right
+deep-int-loop-direct-A	right	right
+deep-int-loop-direct-R	right	right
+deep-int-loop-named-A	right	right
+deep-int-loop-named-R	right	right
+deep-int-loop-twice-A	right	right
+deep-int-loop-twice-R	right	right
+deep-int-if-direct-A	right	right
+deep-int-if-direct-R	right	right
+deep-int-if-named-A	right	right
+deep-int-if-named-R	right	right
+deep-int-if-twice-A	right	right
+deep-int-if-twice-R	right	right
+safe-ref-value-direct-A	right	right
+safe-ref-value-direct-R	right	right
+safe-ref-value-named-A	right	right
+safe-ref-value-named-R	right	right
+safe-ref-value-twice-A	right	right
+safe-ref-value-twice-R	right	right
+safe-ref-assign-direct-A	right	right
+safe-ref-assign-direct-R	right	right
+safe-ref-assign-named-A	right	right
+safe-ref-assign-named-R	right	right
+safe-ref-assign-twice-A	right	right
+safe-ref-assign-twice-R	right	right
+safe-ref-cleared-direct-A	right	right
+safe-ref-cleared-direct-R	right	right
+safe-ref-cleared-named-A	right	right
+safe-ref-cleared-named-R	right	right
+safe-ref-cleared-twice-A	right	right
+safe-ref-cleared-twice-R	right	right
+safe-ref-ret-direct-A	right	right
+safe-ref-ret-direct-R	right	right
+safe-ref-ret-named-A	right	right
+safe-ref-ret-named-R	right	right
+safe-ref-ret-twice-A	right	right
+safe-ref-ret-twice-R	right	right
+safe-ref-loop-direct-A	right	right
+safe-ref-loop-direct-R	right	right
+safe-ref-loop-named-A	right	right
+safe-ref-loop-named-R	right	right
+safe-ref-loop-twice-A	right	right
+safe-ref-loop-twice-R	right	right
+safe-ref-if-direct-A	right	right
+safe-ref-if-direct-R	right	right
+safe-ref-if-named-A	right	right
+safe-ref-if-named-R	right	right
+safe-ref-if-twice-A	right	right
+safe-ref-if-twice-R	right	right
+safe-clos-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos-assign-named-A	right	right
+safe-clos-assign-named-R	right	right
+safe-clos-assign-twice-A	right	right
+safe-clos-assign-twice-R	right	right
+safe-clos-cleared-named-A	right	right
+safe-clos-cleared-named-R	right	right
+safe-clos-cleared-twice-A	right	right
+safe-clos-cleared-twice-R	right	right
+safe-clos-ret-named-A	right	right
+safe-clos-ret-named-R	right	right
+safe-clos-ret-twice-A	right	right
+safe-clos-ret-twice-R	right	right
+safe-clos-loop-named-A	right	right
+safe-clos-loop-named-R	right	right
+safe-clos-loop-twice-A	right	right
+safe-clos-loop-twice-R	right	right
+safe-clos-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-clos-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-clos-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-clos-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-clos2-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos2-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos2-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos2-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+safe-clos2-assign-named-A	right	right
+safe-clos2-assign-named-R	right	right
+safe-clos2-assign-twice-A	right	right
+safe-clos2-assign-twice-R	right	right
+safe-clos2-cleared-named-A	right	right
+safe-clos2-cleared-named-R	right	right
+safe-clos2-cleared-twice-A	right	right
+safe-clos2-cleared-twice-R	right	right
+safe-clos2-ret-named-A	right	right
+safe-clos2-ret-named-R	right	right
+safe-clos2-ret-twice-A	right	right
+safe-clos2-ret-twice-R	right	right
+safe-clos2-loop-named-A	right	right
+safe-clos2-loop-named-R	right	right
+safe-clos2-loop-twice-A	right	right
+safe-clos2-loop-twice-R	right	right
+safe-clos2-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-clos2-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-clos2-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-clos2-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+safe-enum-value-direct-A	right	right
+safe-enum-value-direct-R	right	right
+safe-enum-value-named-A	right	right
+safe-enum-value-named-R	right	right
+safe-enum-value-twice-A	right	right
+safe-enum-value-twice-R	right	right
+safe-enum-assign-direct-A	right	right
+safe-enum-assign-direct-R	right	right
+safe-enum-assign-named-A	right	right
+safe-enum-assign-named-R	right	right
+safe-enum-assign-twice-A	right	right
+safe-enum-assign-twice-R	right	right
+safe-enum-cleared-direct-A	right	right
+safe-enum-cleared-direct-R	right	right
+safe-enum-cleared-named-A	right	right
+safe-enum-cleared-named-R	right	right
+safe-enum-cleared-twice-A	right	right
+safe-enum-cleared-twice-R	right	right
+safe-enum-ret-direct-A	right	right
+safe-enum-ret-direct-R	right	right
+safe-enum-ret-named-A	right	right
+safe-enum-ret-named-R	right	right
+safe-enum-ret-twice-A	right	right
+safe-enum-ret-twice-R	right	right
+safe-enum-loop-direct-A	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+safe-enum-loop-direct-R	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+safe-enum-loop-named-A	right	right
+safe-enum-loop-named-R	right	right
+safe-enum-loop-twice-A	right	right
+safe-enum-loop-twice-R	right	right
+safe-enum-if-direct-A	right	right
+safe-enum-if-direct-R	right	right
+safe-enum-if-named-A	right	right
+safe-enum-if-named-R	right	right
+safe-enum-if-twice-A	right	right
+safe-enum-if-twice-R	right	right
+safe-arr-value-direct-A	right	right
+safe-arr-value-direct-R	right	right
+safe-arr-value-named-A	right	right
+safe-arr-value-named-R	right	right
+safe-arr-value-twice-A	right	right
+safe-arr-value-twice-R	right	right
+safe-arr-assign-direct-A	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-assign-direct-R	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 29:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-assign-named-A	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-assign-named-R	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-assign-twice-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-assign-twice-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-cleared-direct-A	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-cleared-direct-R	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 30:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-cleared-named-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-cleared-named-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-cleared-twice-A	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-cleared-twice-R	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-ret-direct-A	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+safe-arr-ret-direct-R	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+safe-arr-ret-named-A	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+safe-arr-ret-named-R	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+safe-arr-ret-twice-A	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+safe-arr-ret-twice-R	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+safe-arr-loop-direct-A	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-loop-direct-R	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 31:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-loop-named-A	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-loop-named-R	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 32:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-loop-twice-A	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-loop-twice-R	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop	refused: 33:5: error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scop
+safe-arr-if-direct-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+safe-arr-if-direct-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+safe-arr-if-named-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+safe-arr-if-named-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+safe-arr-if-twice-A	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+safe-arr-if-twice-R	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope	refused:  error: ownership: assigning a value whose bytes live in an inner region to `o` is not supported: that arena is freed before `o` goes out of scope
+safe-obj-value-direct-A	right	right
+safe-obj-value-direct-R	right	right
+safe-obj-value-named-A	right	right
+safe-obj-value-named-R	right	right
+safe-obj-value-twice-A	right	right
+safe-obj-value-twice-R	right	right
+safe-obj-assign-direct-A	right	right
+safe-obj-assign-direct-R	right	right
+safe-obj-assign-named-A	right	right
+safe-obj-assign-named-R	right	right
+safe-obj-assign-twice-A	right	right
+safe-obj-assign-twice-R	right	right
+safe-obj-cleared-direct-A	right	right
+safe-obj-cleared-direct-R	right	right
+safe-obj-cleared-named-A	right	right
+safe-obj-cleared-named-R	right	right
+safe-obj-cleared-twice-A	right	right
+safe-obj-cleared-twice-R	right	right
+safe-obj-ret-direct-A	right	right
+safe-obj-ret-direct-R	right	right
+safe-obj-ret-named-A	right	right
+safe-obj-ret-named-R	right	right
+safe-obj-ret-twice-A	right	right
+safe-obj-ret-twice-R	right	right
+safe-obj-loop-direct-A	right	right
+safe-obj-loop-direct-R	right	right
+safe-obj-loop-named-A	right	right
+safe-obj-loop-named-R	right	right
+safe-obj-loop-twice-A	right	right
+safe-obj-loop-twice-R	right	right
+safe-obj-if-direct-A	right	right
+safe-obj-if-direct-R	right	right
+safe-obj-if-named-A	right	right
+safe-obj-if-named-R	right	right
+safe-obj-if-twice-A	right	right
+safe-obj-if-twice-R	right	right
+safe-int-value-direct-A	right	right
+safe-int-value-direct-R	right	right
+safe-int-value-named-A	right	right
+safe-int-value-named-R	right	right
+safe-int-value-twice-A	right	right
+safe-int-value-twice-R	right	right
+safe-int-assign-direct-A	right	right
+safe-int-assign-direct-R	right	right
+safe-int-assign-named-A	right	right
+safe-int-assign-named-R	right	right
+safe-int-assign-twice-A	right	right
+safe-int-assign-twice-R	right	right
+safe-int-cleared-direct-A	right	right
+safe-int-cleared-direct-R	right	right
+safe-int-cleared-named-A	right	right
+safe-int-cleared-named-R	right	right
+safe-int-cleared-twice-A	right	right
+safe-int-cleared-twice-R	right	right
+safe-int-ret-direct-A	right	right
+safe-int-ret-direct-R	right	right
+safe-int-ret-named-A	right	right
+safe-int-ret-named-R	right	right
+safe-int-ret-twice-A	right	right
+safe-int-ret-twice-R	right	right
+safe-int-loop-direct-A	right	right
+safe-int-loop-direct-R	right	right
+safe-int-loop-named-A	right	right
+safe-int-loop-named-R	right	right
+safe-int-loop-twice-A	right	right
+safe-int-loop-twice-R	right	right
+safe-int-if-direct-A	right	right
+safe-int-if-direct-R	right	right
+safe-int-if-named-A	right	right
+safe-int-if-named-R	right	right
+safe-int-if-twice-A	right	right
+safe-int-if-twice-R	right	right
+elvis-ref-value-direct-A	right	right
+elvis-ref-value-direct-R	right	right
+elvis-ref-value-named-A	right	right
+elvis-ref-value-named-R	right	right
+elvis-ref-value-twice-A	right	right
+elvis-ref-value-twice-R	right	right
+elvis-ref-assign-direct-A	right	right
+elvis-ref-assign-direct-R	right	right
+elvis-ref-assign-named-A	right	right
+elvis-ref-assign-named-R	right	right
+elvis-ref-assign-twice-A	right	right
+elvis-ref-assign-twice-R	right	right
+elvis-ref-cleared-direct-A	right	right
+elvis-ref-cleared-direct-R	right	right
+elvis-ref-cleared-named-A	right	right
+elvis-ref-cleared-named-R	right	right
+elvis-ref-cleared-twice-A	right	right
+elvis-ref-cleared-twice-R	right	right
+elvis-ref-ret-direct-A	right	right
+elvis-ref-ret-direct-R	right	right
+elvis-ref-ret-named-A	right	right
+elvis-ref-ret-named-R	right	right
+elvis-ref-ret-twice-A	right	right
+elvis-ref-ret-twice-R	right	right
+elvis-ref-loop-direct-A	right	right
+elvis-ref-loop-direct-R	right	right
+elvis-ref-loop-named-A	right	right
+elvis-ref-loop-named-R	right	right
+elvis-ref-loop-twice-A	right	right
+elvis-ref-loop-twice-R	right	right
+elvis-ref-if-direct-A	right	right
+elvis-ref-if-direct-R	right	right
+elvis-ref-if-named-A	right	right
+elvis-ref-if-named-R	right	right
+elvis-ref-if-twice-A	right	right
+elvis-ref-if-twice-R	right	right
+elvis-clos-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos-assign-named-A	right	right
+elvis-clos-assign-named-R	right	right
+elvis-clos-assign-twice-A	right	right
+elvis-clos-assign-twice-R	right	right
+elvis-clos-cleared-named-A	right	right
+elvis-clos-cleared-named-R	right	right
+elvis-clos-cleared-twice-A	right	right
+elvis-clos-cleared-twice-R	right	right
+elvis-clos-ret-named-A	right	right
+elvis-clos-ret-named-R	right	right
+elvis-clos-ret-twice-A	right	right
+elvis-clos-ret-twice-R	right	right
+elvis-clos-loop-named-A	right	right
+elvis-clos-loop-named-R	right	right
+elvis-clos-loop-twice-A	right	right
+elvis-clos-loop-twice-R	right	right
+elvis-clos-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-clos-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-clos-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-clos-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-clos2-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos2-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos2-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos2-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+elvis-clos2-assign-named-A	right	right
+elvis-clos2-assign-named-R	right	right
+elvis-clos2-assign-twice-A	right	right
+elvis-clos2-assign-twice-R	right	right
+elvis-clos2-cleared-named-A	right	right
+elvis-clos2-cleared-named-R	right	right
+elvis-clos2-cleared-twice-A	right	right
+elvis-clos2-cleared-twice-R	right	right
+elvis-clos2-ret-named-A	right	right
+elvis-clos2-ret-named-R	right	right
+elvis-clos2-ret-twice-A	right	right
+elvis-clos2-ret-twice-R	right	right
+elvis-clos2-loop-named-A	right	right
+elvis-clos2-loop-named-R	right	right
+elvis-clos2-loop-twice-A	right	right
+elvis-clos2-loop-twice-R	right	right
+elvis-clos2-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-clos2-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-clos2-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-clos2-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+elvis-enum-value-direct-A	right	right
+elvis-enum-value-direct-R	right	right
+elvis-enum-value-named-A	right	right
+elvis-enum-value-named-R	right	right
+elvis-enum-value-twice-A	right	right
+elvis-enum-value-twice-R	right	right
+elvis-enum-assign-direct-A	right	right
+elvis-enum-assign-direct-R	right	right
+elvis-enum-assign-named-A	right	right
+elvis-enum-assign-named-R	right	right
+elvis-enum-assign-twice-A	right	right
+elvis-enum-assign-twice-R	right	right
+elvis-enum-cleared-direct-A	right	right
+elvis-enum-cleared-direct-R	right	right
+elvis-enum-cleared-named-A	right	right
+elvis-enum-cleared-named-R	right	right
+elvis-enum-cleared-twice-A	right	right
+elvis-enum-cleared-twice-R	right	right
+elvis-enum-ret-direct-A	right	right
+elvis-enum-ret-direct-R	right	right
+elvis-enum-ret-named-A	right	right
+elvis-enum-ret-named-R	right	right
+elvis-enum-ret-twice-A	right	right
+elvis-enum-ret-twice-R	right	right
+elvis-enum-loop-direct-A	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+elvis-enum-loop-direct-R	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+elvis-enum-loop-named-A	right	right
+elvis-enum-loop-named-R	right	right
+elvis-enum-loop-twice-A	right	right
+elvis-enum-loop-twice-R	right	right
+elvis-enum-if-direct-A	right	right
+elvis-enum-if-direct-R	right	right
+elvis-enum-if-named-A	right	right
+elvis-enum-if-named-R	right	right
+elvis-enum-if-twice-A	right	right
+elvis-enum-if-twice-R	right	right
+elvis-arr-value-direct-A	right	right
+elvis-arr-value-direct-R	right	right
+elvis-arr-value-named-A	right	right
+elvis-arr-value-named-R	right	right
+elvis-arr-value-twice-A	right	right
+elvis-arr-value-twice-R	right	right
+elvis-arr-assign-direct-A	right	right
+elvis-arr-assign-direct-R	right	right
+elvis-arr-assign-named-A	right	right
+elvis-arr-assign-named-R	right	right
+elvis-arr-assign-twice-A	right	right
+elvis-arr-assign-twice-R	right	right
+elvis-arr-cleared-direct-A	right	right
+elvis-arr-cleared-direct-R	right	right
+elvis-arr-cleared-named-A	right	right
+elvis-arr-cleared-named-R	right	right
+elvis-arr-cleared-twice-A	right	right
+elvis-arr-cleared-twice-R	right	right
+elvis-arr-ret-direct-A	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+elvis-arr-ret-direct-R	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+elvis-arr-ret-named-A	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+elvis-arr-ret-named-R	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+elvis-arr-ret-twice-A	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+elvis-arr-ret-twice-R	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+elvis-arr-loop-direct-A	right	right
+elvis-arr-loop-direct-R	right	right
+elvis-arr-loop-named-A	right	right
+elvis-arr-loop-named-R	right	right
+elvis-arr-loop-twice-A	right	right
+elvis-arr-loop-twice-R	right	right
+elvis-arr-if-direct-A	right	right
+elvis-arr-if-direct-R	right	right
+elvis-arr-if-named-A	right	right
+elvis-arr-if-named-R	right	right
+elvis-arr-if-twice-A	right	right
+elvis-arr-if-twice-R	right	right
+elvis-obj-value-direct-A	right	right
+elvis-obj-value-direct-R	right	right
+elvis-obj-value-named-A	right	right
+elvis-obj-value-named-R	right	right
+elvis-obj-value-twice-A	right	right
+elvis-obj-value-twice-R	right	right
+elvis-obj-assign-direct-A	right	right
+elvis-obj-assign-direct-R	right	right
+elvis-obj-assign-named-A	right	right
+elvis-obj-assign-named-R	right	right
+elvis-obj-assign-twice-A	right	right
+elvis-obj-assign-twice-R	right	right
+elvis-obj-cleared-direct-A	right	right
+elvis-obj-cleared-direct-R	right	right
+elvis-obj-cleared-named-A	right	right
+elvis-obj-cleared-named-R	right	right
+elvis-obj-cleared-twice-A	right	right
+elvis-obj-cleared-twice-R	right	right
+elvis-obj-ret-direct-A	right	right
+elvis-obj-ret-direct-R	right	right
+elvis-obj-ret-named-A	right	right
+elvis-obj-ret-named-R	right	right
+elvis-obj-ret-twice-A	right	right
+elvis-obj-ret-twice-R	right	right
+elvis-obj-loop-direct-A	right	right
+elvis-obj-loop-direct-R	right	right
+elvis-obj-loop-named-A	right	right
+elvis-obj-loop-named-R	right	right
+elvis-obj-loop-twice-A	right	right
+elvis-obj-loop-twice-R	right	right
+elvis-obj-if-direct-A	right	right
+elvis-obj-if-direct-R	right	right
+elvis-obj-if-named-A	right	right
+elvis-obj-if-named-R	right	right
+elvis-obj-if-twice-A	right	right
+elvis-obj-if-twice-R	right	right
+elvis-int-value-direct-A	right	right
+elvis-int-value-direct-R	right	right
+elvis-int-value-named-A	right	right
+elvis-int-value-named-R	right	right
+elvis-int-value-twice-A	right	right
+elvis-int-value-twice-R	right	right
+elvis-int-assign-direct-A	right	right
+elvis-int-assign-direct-R	right	right
+elvis-int-assign-named-A	right	right
+elvis-int-assign-named-R	right	right
+elvis-int-assign-twice-A	right	right
+elvis-int-assign-twice-R	right	right
+elvis-int-cleared-direct-A	right	right
+elvis-int-cleared-direct-R	right	right
+elvis-int-cleared-named-A	right	right
+elvis-int-cleared-named-R	right	right
+elvis-int-cleared-twice-A	right	right
+elvis-int-cleared-twice-R	right	right
+elvis-int-ret-direct-A	right	right
+elvis-int-ret-direct-R	right	right
+elvis-int-ret-named-A	right	right
+elvis-int-ret-named-R	right	right
+elvis-int-ret-twice-A	right	right
+elvis-int-ret-twice-R	right	right
+elvis-int-loop-direct-A	right	right
+elvis-int-loop-direct-R	right	right
+elvis-int-loop-named-A	right	right
+elvis-int-loop-named-R	right	right
+elvis-int-loop-twice-A	right	right
+elvis-int-loop-twice-R	right	right
+elvis-int-if-direct-A	right	right
+elvis-int-if-direct-R	right	right
+elvis-int-if-named-A	right	right
+elvis-int-if-named-R	right	right
+elvis-int-if-twice-A	right	right
+elvis-int-if-twice-R	right	right
+viacall-ref-value-direct-A	right	right
+viacall-ref-value-direct-R	right	right
+viacall-ref-value-named-A	right	right
+viacall-ref-value-named-R	right	right
+viacall-ref-value-twice-A	right	right
+viacall-ref-value-twice-R	right	right
+viacall-ref-assign-direct-A	right	right
+viacall-ref-assign-direct-R	right	right
+viacall-ref-assign-named-A	right	right
+viacall-ref-assign-named-R	right	right
+viacall-ref-assign-twice-A	right	right
+viacall-ref-assign-twice-R	right	right
+viacall-ref-cleared-direct-A	right	right
+viacall-ref-cleared-direct-R	right	right
+viacall-ref-cleared-named-A	right	right
+viacall-ref-cleared-named-R	right	right
+viacall-ref-cleared-twice-A	right	right
+viacall-ref-cleared-twice-R	right	right
+viacall-ref-ret-direct-A	right	right
+viacall-ref-ret-direct-R	right	right
+viacall-ref-ret-named-A	right	right
+viacall-ref-ret-named-R	right	right
+viacall-ref-ret-twice-A	right	right
+viacall-ref-ret-twice-R	right	right
+viacall-ref-loop-direct-A	right	right
+viacall-ref-loop-direct-R	right	right
+viacall-ref-loop-named-A	right	right
+viacall-ref-loop-named-R	right	right
+viacall-ref-loop-twice-A	right	right
+viacall-ref-loop-twice-R	right	right
+viacall-ref-if-direct-A	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+viacall-ref-if-direct-R	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN	verifier: Ref temporary _N outlives the arena Lex(RegionId(N)) whose kind it carries at the end of rN
+viacall-ref-if-named-A	right	right
+viacall-ref-if-named-R	right	right
+viacall-ref-if-twice-A	right	right
+viacall-ref-if-twice-R	right	right
+viacall-clos-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos-assign-named-A	right	right
+viacall-clos-assign-named-R	right	right
+viacall-clos-assign-twice-A	right	right
+viacall-clos-assign-twice-R	right	right
+viacall-clos-cleared-named-A	right	right
+viacall-clos-cleared-named-R	right	right
+viacall-clos-cleared-twice-A	right	right
+viacall-clos-cleared-twice-R	right	right
+viacall-clos-ret-named-A	right	right
+viacall-clos-ret-named-R	right	right
+viacall-clos-ret-twice-A	right	right
+viacall-clos-ret-twice-R	right	right
+viacall-clos-loop-named-A	right	right
+viacall-clos-loop-named-R	right	right
+viacall-clos-loop-twice-A	right	right
+viacall-clos-loop-twice-R	right	right
+viacall-clos-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-clos-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-clos-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-clos-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-clos2-value-named-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos2-value-named-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos2-value-twice-A	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos2-value-twice-R	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32	refused: 27:27: error: type: None branch has type closure#1()->i32, expected closure#0()->i32
+viacall-clos2-assign-named-A	right	right
+viacall-clos2-assign-named-R	right	right
+viacall-clos2-assign-twice-A	right	right
+viacall-clos2-assign-twice-R	right	right
+viacall-clos2-cleared-named-A	right	right
+viacall-clos2-cleared-named-R	right	right
+viacall-clos2-cleared-twice-A	right	right
+viacall-clos2-cleared-twice-R	right	right
+viacall-clos2-ret-named-A	right	right
+viacall-clos2-ret-named-R	right	right
+viacall-clos2-ret-twice-A	right	right
+viacall-clos2-ret-twice-R	right	right
+viacall-clos2-loop-named-A	right	right
+viacall-clos2-loop-named-R	right	right
+viacall-clos2-loop-twice-A	right	right
+viacall-clos2-loop-twice-R	right	right
+viacall-clos2-if-named-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-clos2-if-named-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-clos2-if-twice-A	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-clos2-if-twice-R	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32	refused:  error: type: else branch has type closure#2()->i32, expected closure#1()->i32
+viacall-enum-value-direct-A	right	right
+viacall-enum-value-direct-R	right	right
+viacall-enum-value-named-A	right	right
+viacall-enum-value-named-R	right	right
+viacall-enum-value-twice-A	right	right
+viacall-enum-value-twice-R	right	right
+viacall-enum-assign-direct-A	right	right
+viacall-enum-assign-direct-R	right	right
+viacall-enum-assign-named-A	right	right
+viacall-enum-assign-named-R	right	right
+viacall-enum-assign-twice-A	right	right
+viacall-enum-assign-twice-R	right	right
+viacall-enum-cleared-direct-A	right	right
+viacall-enum-cleared-direct-R	right	right
+viacall-enum-cleared-named-A	right	right
+viacall-enum-cleared-named-R	right	right
+viacall-enum-cleared-twice-A	right	right
+viacall-enum-cleared-twice-R	right	right
+viacall-enum-ret-direct-A	right	right
+viacall-enum-ret-direct-R	right	right
+viacall-enum-ret-named-A	right	right
+viacall-enum-ret-named-R	right	right
+viacall-enum-ret-twice-A	right	right
+viacall-enum-ret-twice-R	right	right
+viacall-enum-loop-direct-A	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+viacall-enum-loop-direct-R	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint	verifier: SP: _N points into dynamic arena _N that has no protected strong root at the safepoint
+viacall-enum-loop-named-A	right	right
+viacall-enum-loop-named-R	right	right
+viacall-enum-loop-twice-A	right	right
+viacall-enum-loop-twice-R	right	right
+viacall-enum-if-direct-A	right	right
+viacall-enum-if-direct-R	right	right
+viacall-enum-if-named-A	right	right
+viacall-enum-if-named-R	right	right
+viacall-enum-if-twice-A	right	right
+viacall-enum-if-twice-R	right	right
+viacall-arr-value-direct-A	right	right
+viacall-arr-value-direct-R	right	right
+viacall-arr-value-named-A	right	right
+viacall-arr-value-named-R	right	right
+viacall-arr-value-twice-A	right	right
+viacall-arr-value-twice-R	right	right
+viacall-arr-assign-direct-A	right	right
+viacall-arr-assign-direct-R	right	right
+viacall-arr-assign-named-A	right	right
+viacall-arr-assign-named-R	right	right
+viacall-arr-assign-twice-A	right	right
+viacall-arr-assign-twice-R	right	right
+viacall-arr-cleared-direct-A	right	right
+viacall-arr-cleared-direct-R	right	right
+viacall-arr-cleared-named-A	right	right
+viacall-arr-cleared-named-R	right	right
+viacall-arr-cleared-twice-A	right	right
+viacall-arr-cleared-twice-R	right	right
+viacall-arr-ret-direct-A	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 27:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+viacall-arr-ret-direct-R	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 27:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+viacall-arr-ret-named-A	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 28:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+viacall-arr-ret-named-R	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 28:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+viacall-arr-ret-twice-A	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i	refused: 29:8: error: ownership: returning a `[ArenaRef<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value i
+viacall-arr-ret-twice-R	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret	refused: 29:8: error: ownership: returning a `[Ref<Node>; 1]` whose bytes live in an inner region is not supported: that arena is freed before the value is ret
+viacall-arr-loop-direct-A	right	right
+viacall-arr-loop-direct-R	right	right
+viacall-arr-loop-named-A	right	right
+viacall-arr-loop-named-R	right	right
+viacall-arr-loop-twice-A	right	right
+viacall-arr-loop-twice-R	right	right
+viacall-arr-if-direct-A	right	right
+viacall-arr-if-direct-R	right	right
+viacall-arr-if-named-A	right	right
+viacall-arr-if-named-R	right	right
+viacall-arr-if-twice-A	right	right
+viacall-arr-if-twice-R	right	right
+viacall-obj-value-direct-A	right	right
+viacall-obj-value-direct-R	right	right
+viacall-obj-value-named-A	right	right
+viacall-obj-value-named-R	right	right
+viacall-obj-value-twice-A	right	right
+viacall-obj-value-twice-R	right	right
+viacall-obj-assign-direct-A	right	right
+viacall-obj-assign-direct-R	right	right
+viacall-obj-assign-named-A	right	right
+viacall-obj-assign-named-R	right	right
+viacall-obj-assign-twice-A	right	right
+viacall-obj-assign-twice-R	right	right
+viacall-obj-cleared-direct-A	right	right
+viacall-obj-cleared-direct-R	right	right
+viacall-obj-cleared-named-A	right	right
+viacall-obj-cleared-named-R	right	right
+viacall-obj-cleared-twice-A	right	right
+viacall-obj-cleared-twice-R	right	right
+viacall-obj-ret-direct-A	right	right
+viacall-obj-ret-direct-R	right	right
+viacall-obj-ret-named-A	right	right
+viacall-obj-ret-named-R	right	right
+viacall-obj-ret-twice-A	right	right
+viacall-obj-ret-twice-R	right	right
+viacall-obj-loop-direct-A	right	right
+viacall-obj-loop-direct-R	right	right
+viacall-obj-loop-named-A	right	right
+viacall-obj-loop-named-R	right	right
+viacall-obj-loop-twice-A	right	right
+viacall-obj-loop-twice-R	right	right
+viacall-obj-if-direct-A	right	right
+viacall-obj-if-direct-R	right	right
+viacall-obj-if-named-A	right	right
+viacall-obj-if-named-R	right	right
+viacall-obj-if-twice-A	right	right
+viacall-obj-if-twice-R	right	right
+viacall-int-value-direct-A	right	right
+viacall-int-value-direct-R	right	right
+viacall-int-value-named-A	right	right
+viacall-int-value-named-R	right	right
+viacall-int-value-twice-A	right	right
+viacall-int-value-twice-R	right	right
+viacall-int-assign-direct-A	right	right
+viacall-int-assign-direct-R	right	right
+viacall-int-assign-named-A	right	right
+viacall-int-assign-named-R	right	right
+viacall-int-assign-twice-A	right	right
+viacall-int-assign-twice-R	right	right
+viacall-int-cleared-direct-A	right	right
+viacall-int-cleared-direct-R	right	right
+viacall-int-cleared-named-A	right	right
+viacall-int-cleared-named-R	right	right
+viacall-int-cleared-twice-A	right	right
+viacall-int-cleared-twice-R	right	right
+viacall-int-ret-direct-A	right	right
+viacall-int-ret-direct-R	right	right
+viacall-int-ret-named-A	right	right
+viacall-int-ret-named-R	right	right
+viacall-int-ret-twice-A	right	right
+viacall-int-ret-twice-R	right	right
+viacall-int-loop-direct-A	right	right
+viacall-int-loop-direct-R	right	right
+viacall-int-loop-named-A	right	right
+viacall-int-loop-named-R	right	right
+viacall-int-loop-twice-A	right	right
+viacall-int-loop-twice-R	right	right
+viacall-int-if-direct-A	right	right
+viacall-int-if-direct-R	right	right
+viacall-int-if-named-A	right	right
+viacall-int-if-named-R	right	right
+viacall-int-if-twice-A	right	right
+viacall-int-if-twice-R	right	right
+# 1154	right -> right
+# 204	refused -> refused
+# 10	verifier -> verifier
+# 1368 programs, 0 worse or wrong: []

@@ -2946,12 +2946,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// What leads to an object without being a `Ref`: a class object, an enum, a borrow (of a `Ref` as well), a buffer, a closure and what it captured.
+    /// What leads to an object without being a `Ref`: a class object, an enum, a closure and what it captured, an array, a buffer or a borrow of any.
     fn leads_to_object(&self, l: Local) -> bool {
-        self.body.local(l).is_some_and(|d| {
-            let t = self.tcx.deref_ty(d.ty);
-            !self.tcx.is_managed_ref(d.ty) && (self.tcx.is_managed_ref(t) || self.tcx.record_def(t).is_some() || self.tcx.enum_args(t).is_some() || self.is_buf(t) || self.tcx.is_callable(t))
-        })
+        self.body.local(l).is_some_and(|d| !self.tcx.is_managed_ref(d.ty) && crate::mir::plan::carries(self.tcx, d.ty))
     }
 
     fn is_class_value(&self, ty: TyId) -> bool {
@@ -4455,12 +4452,13 @@ impl Ctx<'_> {
             // The known arenas stay lifetime obligations; an operand that is not exactly identified adds an unknown one.
             c.extend(unknown_end());
         }
-        // An object a call hands back may be an argument, reached from one, or in an arena the call was given. All of them are there while the
+        // An object a call hands back may be an argument or captured, reached from one, or in an arena the call was given. All of them are there while the
         // call's region is open, and that is all that is known. A payload is where the pattern finds it.
         let object_ends: BTreeMap<Local, Ends> = match &t.kind {
             TermKind::Match { arms, .. } => arms.iter().flat_map(|a| &a.bindings).map(|(d, p)| (*d, self.object_ends(st, p))).collect(),
             _ => {
-                let from = args.iter().filter_map(Operand::place).filter(|p| self.leads_to_object(p.local)).flat_map(|p| self.object_ends(st, p));
+                let callee = if let TermKind::CallClosure { callee, .. } = &t.kind { Some(callee) } else { None };
+                let from = args.iter().chain(callee).filter_map(Operand::place).filter(|p| self.leads_to_object(p.local)).flat_map(|p| self.object_ends(st, p));
                 let all: Ends = from.chain([End::Arena(self.eff(t.region))]).collect();
                 defs.iter().map(|d| (*d, all.clone())).collect()
             }
@@ -5564,6 +5562,10 @@ impl Ctx<'_> {
                     }
                 }
             }
+            StmtKind::Assign(dst, Rvalue::Slice { base, .. }) if dst.is_bare() => {
+                // A view of the array it was cut from.
+                gens.extend(base.place().map(|p| Gen { carrier: Some(self.object_ends(st, p)), ..Gen::new(dst.local) }));
+            }
             // A captured `Ref` the environment owns is a lease from the environment's arena.
             StmtKind::Assign(dst, Rvalue::Closure { function, captures, owned_refs, arena, modes }) => {
                 let owner = self.resolve(arena, region, st);
@@ -5634,7 +5636,16 @@ impl Ctx<'_> {
                     self.mark_escaped(st, target_sites.iter().copied());
                 }
                 if dst.is_bare() {
-                    let kept = captures.iter().filter_map(Operand::place).flat_map(|p| if self.is_ref_local(p.local) { self.carriers_of(st, p) } else { self.object_ends(st, p) });
+                    // A `Ref` the environment owns is made for the environment's arena; any other capture is still what it was.
+                    let kept = captures.iter().zip(owned_refs).filter_map(|(c, owned)| Some((c.place()?, *owned))).flat_map(|(p, owned)| {
+                        if owned {
+                            owner.map_or_else(unknown_end, ends::arena)
+                        } else if self.is_ref_local(p.local) {
+                            self.carriers_of(st, p)
+                        } else {
+                            self.object_ends(st, p)
+                        }
+                    });
                     gens.push(Gen { carrier: Some(kept.collect()), ..Gen::new(dst.local) });
                     new_ct = Some((dst.local, target_sites, ct_incomplete));
                     if may_write {

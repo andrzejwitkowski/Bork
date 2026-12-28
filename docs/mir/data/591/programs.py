@@ -4,6 +4,8 @@ kind in the field and of the result. Every program has to end with 7 and a clean
   programs.py write DIR            the programs, to run one by hand: bork build -g P.bork && BORK_LEASE_AUDIT=1 BORK_ADAPTIVE_GC=off ./P
   programs.py BASE NEW > programs.tsv
                                    what the two compilers make of them, and the counts. Repo root, under scripts/guarded.sh; about 90 s.
+  programs.py observed ..          the same for a second set (observed.tsv): a handle read from an observed object leaves the `if val`, as it is, in a closure, an enum, an array or an
+                                   object. It looks for programs that are refused and should not be: 6 reads, 7 ways out, 6 places, with and without a name, both kinds.
 
 right               it builds, and the program ends with 7, says nothing and has a clean audit
 use after free      `-g` caught an access to memory that was given back
@@ -109,6 +111,61 @@ def cases():
         if l.startswith('outer'): sink = sink.replace('val c = 1\n', 'val c = 1\n'+Z).replace('fun f(c: i32): R<Node> {\n', 'fun f(c: i32): R<Node> {\n'+Z)
         yield f'{l}-{b}-{s}-{f[0]}{r[0]}', (HEAD+sink % (block % leaf)).replace('F<', f+'<').replace(' R<', ' '+r+'<').replace('(r: R<', '(r: '+r+'<')
 
+OBSERVED_HEAD = '''class Node { id: i32
+ me: F<Node> }
+class K { peer: F<Node>
+ f: () -> i32 }
+class Hold { t: F<Node>
+ a: [F<Node>; 1]
+ e: E
+ n: Node }
+enum E {
+    P
+    R(r: F<Node>)
+}
+fun mk(): F<Node> {
+    val o = Node(7, None)
+    val h: F<Node> = o
+    o.me = h
+    return h
+}
+fun hold(): F<Hold> { return Hold(mk(), [mk()], E.R(mk()), Node(7, mk())) }
+fun idOf(r: F<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun ofE(e: E): i32 { return when (e) { E.R(r) => { idOf(r) }
+ E.P => { 0 } } }
+fun same(r: F<Node>): F<Node> { return r }
+fun call(f: () -> i32): i32 { return f() }
+'''
+READ={"field":"x.t","array":"x.a[0]","deep":"x.n.me","safe":"x.t?.me","elvis":"x.t ?: x.n.me","viacall":"same(x.t)"}
+# how the handle leaves the arm: (type and start of the outer variable, what is put there, how it is used after)
+# how the handle leaves the arm: (type and start of the outer variable, what is put there, how it is used after)
+OUT={
+ "ref":("F<Node>","None","%s","idOf(o)"),
+ "clos":("() -> i32","{ -> 0 }","move { -> idOf(%s) }","o()"),
+ "clos2":("() -> i32","{ -> 0 }","move { -> idOf(same(%s)) }","call(move o)"),
+ "enum":("E","E.P","E.R(%s)","ofE(move o)"),
+ "arr":("[F<Node>; 1]","[mk()]","[%s]","idOf(o[0])"),
+ "obj":("F<Node>","None","Node(7, %s)","if val y = o { idOf(y.me) } else { 0 }"),
+ "int":("i32","0","idOf(%s)","o"),
+}
+HOW={
+ "value":"fun main(): i32 {\nval m = hold()\nval o: T = if val x = m {\nBODY\nVAL\n} else { START }\nreturn USE\n}\n",
+ "assign":"fun main(): i32 {\nval m = hold()\nvar o: T = START\nif val x = m {\nBODY\no = VAL\n}\nreturn USE\n}\n",
+ "cleared":"fun main(): i32 {\nvar m = hold()\nvar o: T = START\nif val x = m {\nm = None\nBODY\no = VAL\n}\nreturn USE\n}\n",
+ "ret":"fun f(m: F<Hold>): T {\nif val x = m {\nBODY\nreturn VAL\n}\nreturn START\n}\nfun main(): i32 {\nval o = f(hold())\nreturn USE\n}\n",
+ "loop":"fun main(): i32 {\nval m = hold()\nvar o: T = START\nvar i = 0\nwhile (i < 3) {\nif val x = m {\nBODY\no = VAL\n}\ni = i + 1\n}\nreturn USE\n}\n",
+ "if":"fun main(): i32 {\nval m = hold()\nvar o: T = START\nif val x = m {\nBODY\no = if (x.n.id == 7) { VAL } else { START }\n}\nreturn USE\n}\n",
+}
+NAMED={"direct":("","%s"),"named":("val t: F<Node> = %s\n","t"),"twice":("val s: F<Node> = %s\nval t = s\n","t")}
+
+def observed():
+    for (r, read), (o, (ty, start, val, use)), (h, how), (k, (decl, name)), kind in itertools.product(READ.items(), OUT.items(), HOW.items(), NAMED.items(), ('ArenaRef', 'Ref')):
+        # A closure captures a name.
+        if k == 'direct' and o.startswith('clos'): continue
+        body, v = (x % read if '%s' in x else x for x in (decl, name))
+        text = OBSERVED_HEAD+how.replace('BODY\n', body).replace('VAL', val % v).replace('START', start).replace('USE', use).replace(': T', ': '+ty)
+        yield f'{r}-{o}-{h}-{k}-{kind[0]}', text.replace('F<', kind+'<')
+
 CLEAN = {k: v for k, v in os.environ.items() if not k.startswith('BORK_') or k.endswith('_LIB')}
 AUDIT = {**CLEAN, 'BORK_LEASE_AUDIT': '1', 'BORK_ADAPTIVE_GC': 'off'}
 
@@ -135,6 +192,7 @@ def outcome(compiler, case):
         return f'wrong: audit {bad}' if bad else 'right'
 
 if __name__ == '__main__':
+    if sys.argv[1] == 'observed': del sys.argv[1]; cases = observed
     every = list(cases())
     if sys.argv[1] == 'write':
         for name, text in every: open(f'{sys.argv[2]}/{name}.bork', 'w').write(text)

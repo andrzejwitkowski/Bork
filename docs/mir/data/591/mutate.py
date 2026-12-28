@@ -36,6 +36,8 @@ DIRECT = "a_variable_is_observed_directly_only_while_its_observation_lasts"
 CALL = "a_call_result_does_not_outlive_the_region_of_the_call"
 RETURN = "a_returned_handle_does_not_depend_on_the_function"
 ELEMENT = "an_element_depends_on_the_observation_its_buffer_was_reached_under"
+ARRAY = "an_element_of_an_array_of_the_object_needs_the_object"
+CLOSURE = "an_object_from_a_closure_depends_on_what_the_closure_does"
 LIVE = "st.live.insert(d, Lease { target, carrier: Self::ends_of(st, d), clone_targets: Tg::new() });"
 IF = "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of) {"
 
@@ -59,7 +61,7 @@ runner.MUTATIONS = [
     ("a copy of an object forgets where it is from", LEASE,
      "            } else if let Some(p) = src_place.filter(|_| self.leads_to_object(dst.local)) {", "            } else if let Some(p) = src_place.filter(|_| false) {", mir("an_object_of_unknown_origin_ends_with_the_block_that_got_it")),
     ("a call result is no argument", LEASE,
-     "let from = args.iter().filter_map(Operand::place).filter(|p| self.leads_to_object(p.local))", "let from = args.iter().filter_map(Operand::place).filter(|_| false)", mir(REACHED)),
+     "let from = args.iter().chain(callee)", "let from = args[..0].iter().chain(callee)", mir(REACHED)),
     ("a payload is as good as anything", LEASE,
      ".map(|(d, p)| (*d, self.object_ends(st, p))).collect(),", ".map(|(d, _)| (*d, ends::arena(self.eff(t.region)))).collect(),", mir(REACHED)),
     ("an object a call made is in no arena", LEASE,
@@ -87,9 +89,14 @@ runner.MUTATIONS = [
     ("a callee does not go on to the target", LEASE,
      "self.needs_kept(st, u, true, rep, None));", "self.needs_kept(st, u, false, rep, None));", mir(NEEDS)),
     ("a closure depends on nothing it captured", LEASE, "carrier: Some(kept.collect())", "carrier: Some(kept.filter(|_| false).collect())", mir(NEEDS)),
-    ("a copy of a closure is a new one", LEASE,
-     "|| self.is_buf(t) || self.tcx.is_callable(t))", "|| self.is_buf(t))", mir(NEEDS)),
-    ("a borrow of a handle is a new one", LEASE, "(self.tcx.is_managed_ref(t) || self.tcx.record_def", "(self.tcx.record_def", mir(NEEDS)),
+    ("a handle the closure owns depends on the variable", LEASE, "                        if owned {\n                            owner.map", "                        if owned && false {\n                            owner.map", mir(ONCE)),
+    ("a slice is a new array", LEASE,
+     "gens.extend(base.place().map(|p| Gen {", "gens.extend(base.place().filter(|_| false).map(|p| Gen {", mir(ARRAY)),
+    ("only objects lead to one", LEASE,
+     "!self.tcx.is_managed_ref(d.ty) && crate::mir::plan::carries(self.tcx, d.ty)", "self.tcx.holds_object(self.tcx.deref_ty(d.ty))", mir(NEEDS)),
+    ("an array of handles is a new one", LEASE,
+     "crate::mir::plan::carries(self.tcx, d.ty))\n", "crate::mir::plan::carries(self.tcx, d.ty) && !self.tcx.is_array(d.ty))\n", mir(ARRAY)),
+    ("what a closure hands back does not depend on it", LEASE, "let from = args.iter().chain(callee)", "let from = args.iter().chain(callee.filter(|_| false))", unit(CLOSURE)),
     ("an element depends on nothing its buffer does", LEASE,
      "            c.extend(self.object_ends(st, p));\n        }\n        let Some(d) = dst", "            let _ = (c, p);\n        }\n        let Some(d) = dst", unit(ELEMENT)),
     ("a view is no way to an element", LEASE,

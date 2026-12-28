@@ -526,6 +526,25 @@ fn an_operation_that_needs_the_target_is_refused_after_the_observation() {
     }
 }
 
+/// An array read out of the object is that array, not a new one.
+#[test]
+fn an_element_of_an_array_of_the_object_needs_the_object() {
+    for (before, after) in [
+        ("", "        q = x.a[0]"),
+        ("        val a = x.a\n", "        q = a[0]"),
+        ("        val a = x.a\n", "        val u = a[0] == None"),
+        ("        val a = x.a\n        val b = a\n", "        q = b[0]"),
+        ("        val a = x.a[0..1]\n", "        q = a[0]"),
+    ] {
+        let src = format!(
+            "    val m: ArenaRef<Hold> = hold()\n    var q: ArenaRef<Node> = None\n    if val x = m {{\n{before}{HERE}{after}\n    }}\n    return idOf(q)\n}}\n\
+             class Hold {{ a: [ArenaRef<Node>; 1] }}\nfun hold(): ArenaRef<Hold> {{ return Hold([mk()]) }}\n"
+        );
+        accepted(&src, |_| {});
+        refused(&src, ended, ENDED);
+    }
+}
+
 /// What takes the bits of the handle and no more: right for a handle whose target is gone, as for an expired weak one (`refs.rs`).
 #[test]
 fn an_operation_on_the_handle_alone_is_accepted_after_the_observation() {
