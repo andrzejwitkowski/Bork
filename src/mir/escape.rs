@@ -76,6 +76,8 @@ type Set = BTreeSet<Obj>;
 thread_local! {
     /// Objects popped by [`Facts::walk`], for the scaling test.
     static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Makes [`Cx::facts`] read the statements backwards, for the order test.
+    static BACKWARDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const FRESH: u8 = 1;
@@ -169,6 +171,20 @@ impl Facts {
 /// Whether a value of `ty` brings a lexical lifetime obligation. A reference does not: its rules are the verifier's.
 fn obliges(tcx: &TyCtx, ty: TyId) -> bool {
     !tcx.is_managed_ref(ty) && carries(tcx, ty)
+}
+
+/// The order [`Cx::facts`] reads blocks and statements in. The result does not depend on it; a test reads backwards.
+fn order(n: usize) -> impl Iterator<Item = usize> {
+    #[cfg(test)]
+    let backwards = BACKWARDS.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let backwards = false;
+    (0..n).map(move |i| if backwards { n - 1 - i } else { i })
+}
+
+/// Whether the argument is a read-only borrow, which a callee can read and never store.
+fn borrowed(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
+    place_ty(body, tcx, p).is_some_and(|ty| tcx.is_ref(ty) && !tcx.is_rw_ref(ty))
 }
 
 fn fields(p: &Place) -> usize {
@@ -299,6 +315,9 @@ impl<'a> Cx<'a> {
         let values: Vec<Set> = args.iter().map(|a| a.place().map(|p| self.val(f, p)).unwrap_or_default()).collect();
         let environment = callee.map(|c| f.of(c.local)).unwrap_or_default();
         for (a, v) in values.iter().enumerate() {
+            if args[a].place().is_some_and(|p| borrowed(self.body, self.tcx, p)) {
+                continue;
+            }
             let others = values.iter().enumerate().filter(|(b, _)| *b != a).flat_map(|(_, s)| s.iter().copied());
             for o in others.chain(environment.iter().copied()).collect::<Vec<_>>() {
                 f.holds(o, v);
@@ -326,8 +345,10 @@ impl<'a> Cx<'a> {
         }
         loop {
             f.grew = false;
-            for (bi, block) in body.blocks.iter().enumerate() {
-                for (si, s) in block.stmts.iter().enumerate() {
+            for bi in order(body.blocks.len()) {
+                let block = &body.blocks[bi];
+                for si in order(block.stmts.len()) {
+                    let s = &block.stmts[si];
                     let site = Set::from([Obj::Site(bi as u32, si as u32)]);
                     match &s.kind {
                         StmtKind::Alloc { dst, .. } if self.made.contains_key(&Obj::Site(bi as u32, si as u32)) => f.may(dst.local, &site),
@@ -694,14 +715,23 @@ impl Judge<'_, '_> {
             ArenaTarget::Current => stack.len(),
             ArenaTarget::Region(r) => stack.iter().position(|x| x == r).map_or(0, |i| i + 1),
             ArenaTarget::ObjectArena(l) => {
-                let before = out.len();
+                let mut of_object = Depths::new();
                 for o in self.f.of(*l) {
-                    self.depths(o, owner, seen, out);
+                    self.depths(o, owner, &mut seen.clone(), &mut of_object);
                 }
-                if out.len() != before {
+                if !of_object.is_empty() {
+                    out.extend(of_object);
                     return;
                 }
-                0
+                if owner { 0 } else { self.declared(*l, stack) }
+            }
+            ArenaTarget::Home(l) => {
+                let in_sink = self.f.of(*l).iter().any(|o| matches!(self.cx.made.get(o), Some(Made::Alloc(ArenaTarget::ResultSink))));
+                if in_sink {
+                    0
+                } else {
+                    self.declared(*l, stack)
+                }
             }
             _ => 0,
         };
@@ -749,7 +779,7 @@ impl Judge<'_, '_> {
     /// Any argument of a call nothing is known about into any other, or into the callee's environment.
     fn unknown(&self, callee: Option<&Place>, args: &[Operand], out: &mut Vec<(Local, bool)>) {
         let places: Vec<&Place> = args.iter().filter_map(Operand::place).collect();
-        for (n, src) in places.iter().enumerate() {
+        for (n, src) in places.iter().enumerate().filter(|(_, p)| !borrowed(self.cx.body, self.cx.tcx, p)) {
             let value = self.cx.val(&self.f, src);
             for (_, dst) in places.iter().copied().chain(callee).enumerate().filter(|(m, _)| *m != n) {
                 if let Some(in_loop) = self.outlived(&self.of(&self.cx.val(&self.f, dst), true), &value, &HashSet::new()) {
@@ -877,6 +907,16 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
             span = Some(s.span);
             match &s.kind {
                 StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if fields(dst) > 0 && retains(body, tcx, &s.kind, src) => {
+                    // The environment of a callable is #589's: a direct store of one is judged as before #578, by what is
+                    // known to have been allocated for the two locals.
+                    if place_ty(body, tcx, src).is_some_and(|ty| tcx.is_callable(ty)) {
+                        if let (true, Some(owners), Some(values), Some(name)) = (src.is_bare(), alloc.get(&dst.local), alloc.get(&src.local), body.local(src.local).and_then(|l| l.name.clone())) {
+                            if let Some(in_loop) = violation(owners, values) {
+                                found.push((s.span, stored_msg(&name, in_loop)));
+                            }
+                        }
+                        continue;
+                    }
                     let mut into = judge.f.of(dst.local);
                     into.extend(cx.targets(&judge.f, dst));
                     // A constructor written right into `return`: what a call put into its result and this body returns
@@ -887,9 +927,9 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         HashSet::new()
                     };
                     let mut value = cx.val(&judge.f, src);
-                    // A nameless callable and a copy the builder made (`CopyInto` has its own storage) are judged by what
-                    // they hold, not by themselves: how long a closure's environment lives is #589.
-                    let temporary = src.is_bare() && body.local(src.local).is_some_and(|d| d.name.is_none() && (tcx.is_callable(d.ty) || copies.contains(&src.local)));
+                    // A copy the builder made (`CopyInto` has its own storage) is judged by what it holds, not by the slot
+                    // it was copied from.
+                    let temporary = src.is_bare() && body.local(src.local).is_some_and(|d| d.name.is_none() && copies.contains(&src.local));
                     if temporary {
                         value = value.iter().flat_map(|o| judge.f.holds.get(o).into_iter().flatten().copied()).collect();
                     }
@@ -987,6 +1027,24 @@ mod tests {
         let found = stores_of(&without, &tcx);
         for effect in [(Src::Arg(0), Dst::Ret), (Src::Arg(0), Dst::InRet), (Src::Local, Dst::Ret)] {
             assert!(found["f0"].contains(&effect), "{effect:?}: {:?}", found["f0"]);
+        }
+    }
+
+    #[test]
+    fn the_order_of_statements_does_not_matter() {
+        let (all, tcx) = bodies(
+            "class Node { id: i32 }\nclass Inner { n: Node }\nclass Holder { b: Inner }\nfun put(h: &rw Holder, n: Node) { var t = Holder(Inner(Node(0)))\n val i = t.b\n i.n = move n\n h.b = t.b }\nfun main(): i32 { var h = Holder(Inner(Node(0)))\n put(&rw h, Node(1))\n return h.b.n.id }\n",
+        );
+        let stores = stores_of(&all.iter().collect::<Vec<_>>(), &tcx);
+        for body in &all {
+            let cx = Cx::new(body, &stores, &tcx);
+            let facts = |backwards: bool| {
+                BACKWARDS.with(|b| b.set(backwards));
+                let f = cx.facts();
+                BACKWARDS.with(|b| b.set(false));
+                (f.may, f.holds, f.env, f.flags)
+            };
+            assert_eq!(facts(false), facts(true), "{}", body.name);
         }
     }
 

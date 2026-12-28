@@ -121,6 +121,7 @@ fn accepted_refusals_until_the_contracts_are_symbolic() {
     refused("Some of a parameter in a callee", "class Node { id: i32 }\nclass O { o: Node? }\nfun fill(h: &rw O, n: Node) { h.o = Some(move n) }\nfun main(): i32 { var h = O(Some(Node(0)))\n if (true) { val n = Node(7)\n fill(&rw h, move n) }\n return 0 }\n");
     refused("result of an unknown call", &in_block(apply, "h.b = apply({ x -> Inner(Node(x)) }, n.id)"));
     let top = |decls: &str, main: &str| format!("{CLASSES}{decls}\nfun main(): i32 {{ {main} }}\n");
+    refused("fields are not told apart", &top("class Pair { a: Node\n  b: Node }", "var h = Inner(Node(0))\n val top = Node(1)\n if (true) { val n = Node(7)\n val w = Pair(move top, move n)\n h.n = w.a }\n return h.n.id"));
     refused("wrapper of a local", &top("fun f(): Inner { val n = Node(7)\n return mk(move n) }", "var h = Holder(Inner(Node(0)))\n if (true) { h.b = f() }\n return h.b.n.id"));
     refused("construct in a val, then returned", &top("fun f(): Holder { val n = Node(7)\n val w = Holder(mk(move n))\n return w }", "return f().b.n.id"));
 }
@@ -132,6 +133,9 @@ fn what_lives_long_enough_or_is_not_held_stays_accepted() {
     accepted("own field beside an older one", &format!("{CLASSES}class W {{ h: Inner\n  own: Node }}\nfun poke(w: &rw W, n: Node) {{ w.own = move n }}\nfun main(): i32 {{ var h = Holder(Inner(Node(0)))\n val o = h.b\n if (true) {{ val n = Node(7)\n var w = W(o, Node(1))\n poke(&rw w, move n) }}\n return h.b.n.id }}\n"));
     accepted("result holding an older one", &in_block("", "val top = Node(1)\n var x = mk(move top)\n set(&rw x, move n)"));
     accepted("reference from an unknown call", "class Node { id: i32 }\nclass C { r: ArenaRef<Node> }\nfun apply(f: () -> ArenaRef<Node>): ArenaRef<Node> { return f() }\nfun main(): i32 { var c = C(None)\n if (true) { val g: () -> ArenaRef<Node> = { -> None }\n c.r = apply(g) }\n return 0 }\n");
+    accepted("field below a fresh field", &format!("{CLASSES}fun main(): i32 {{ var h = Holder(Inner(Node(0)))\n h.b = Inner(Node(1))\n h.b.n = Node(7)\n return h.b.n.id }}\n"));
+    accepted("borrow handed to a callback", &format!("{CLASSES}fun apply(f: (&Node) -> i32): i32 {{ val n = Node(7)\n return f(&n) }}\nfun main(): i32 {{ return apply({{ x -> x.id }}) }}\n"));
+    accepted("reference handed to a callback", "class Node { id: i32 }\nfun go(f: (ArenaRef<Node>) -> i32, g: () -> ArenaRef<Node>): i32 { if (true) { val r = g()\n return f(r) }\n return 0 }\nfun main(): i32 { return go({ r -> 1 }, { -> None }) }\n");
     accepted("result that is the argument", &in_block("fun same(i: Inner): Inner { return i }", "var y = Inner(Node(1))\n var x = same(move y)\n set(&rw x, move n)"));
     accepted("closure that reads its capture", &in_block("", "val f = { -> Inner(Node(n.id)) }\n h.b = f()"));
     let top = |decls: &str, main: &str| format!("{CLASSES}{decls}\nfun main(): i32 {{ {main} }}\n");
