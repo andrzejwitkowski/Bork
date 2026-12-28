@@ -1048,7 +1048,7 @@ fn held(shape: &str, object: &str) -> String {
     )
 }
 
-/// Output of an `-g` run under every collector; the lease audit must be complete, clean and with nothing outstanding.
+/// Output of an `-g` run under every collector of `ALL_MODES`; the lease audit must be complete, clean and with nothing outstanding.
 #[cfg(feature = "codegen")]
 fn output(name: &str, src: &str) -> String {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("bork-552").join(name);
@@ -1058,19 +1058,21 @@ fn output(name: &str, src: &str) -> String {
     fs::write(&input, src).unwrap();
     let build = std::process::Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-g", "-o"]).arg(&bin).arg(&input).output().unwrap();
     assert!(build.status.success(), "{name}: {}", String::from_utf8_lossy(&build.stderr));
-    let runs = [None, Some("tracing"), Some("rc-hybrid")].map(|gc| {
-        let mut run = std::process::Command::new(&bin);
-        run.env_remove("BORK_ADAPTIVE_GC").env("BORK_LEASE_AUDIT", "1");
-        if let Some(gc) = gc {
-            run.env("BORK_ADAPTIVE_GC", gc);
-        }
-        let out = run.output().unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(0), "{name} {gc:?}: {stderr}");
-        let report = common::parse_audit_report(&stderr).unwrap_or_else(|e| panic!("{name} {gc:?}: {e}"));
-        assert_eq!(report["outstanding"], 0, "{name} {gc:?}");
-        String::from_utf8(out.stdout).unwrap()
-    });
+    let runs: Vec<String> = common::ALL_MODES
+        .iter()
+        .filter(|(_, debug, ..)| *debug)
+        .map(|(tag, _, _, gc)| {
+            let mut run = std::process::Command::new(&bin);
+            run.env_remove("BORK_ADAPTIVE_GC_EAGER").env_remove("BORK_ARENA_STATS").env("BORK_LEASE_AUDIT", "1");
+            run.env("BORK_ADAPTIVE_GC", gc.expect("an audited mode names its collector"));
+            let out = run.output().unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(0), "{name} {tag}: {stderr}");
+            let report = common::parse_audit_report(&stderr).unwrap_or_else(|e| panic!("{name} {tag}: {e}"));
+            assert_eq!(report["outstanding"], 0, "{name} {tag}");
+            String::from_utf8(out.stdout).unwrap()
+        })
+        .collect();
     assert!(runs.iter().all(|r| *r == runs[0]), "{name}: the collectors differ: {runs:?}");
     runs[0].clone()
 }

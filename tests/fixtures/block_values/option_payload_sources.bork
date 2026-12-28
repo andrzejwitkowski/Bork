@@ -43,22 +43,21 @@ fun from_loop<T>(x: T, y: T): T {
     }
     return y
 }
-fun check(r: ArenaRef<Node>, want: i32, n: i32): i32 { return if (idOf(r) == want) { 0 } else { n } }
+// An exit code is one byte, so each case has its own: 101 is the first, 111 the last.
 fun main(): i32 {
     val a: ArenaRef<Node> = Node(12)
     val b: ArenaRef<Node> = Node(30)
     val empty: ArenaRef<Node> = None
-    var bad = 0
-    bad = bad + check(temporary(a, b), 12, 1)
-    bad = bad + check(called(a, b), 12, 2)
-    bad = bad + check(called_bang(a), 12, 4)
-    bad = bad + check(param(Option.Some(a), b), 12, 8)
-    bad = bad + check(field(a, b), 12, 16)
-    bad = bad + check(nested(a, b), 12, 32)
-    bad = bad + check(twice_wrapped(a, b), 12, 64)
-    bad = bad + check(as_argument(a), 12, 128)
-    bad = bad + check(none(b), 30, 256)
-    bad = bad + check(from_loop(a, b), 12, 512)
-    bad = bad + check(temporary(empty, b), 0 - 1, 1024)
-    return 12 + bad
+    if (idOf(temporary(a, b)) != 12) { return 101 }
+    if (idOf(called(a, b)) != 12) { return 102 }
+    if (idOf(called_bang(a)) != 12) { return 103 }
+    if (idOf(param(Option.Some(a), b)) != 12) { return 104 }
+    if (idOf(field(a, b)) != 12) { return 105 }
+    if (idOf(nested(a, b)) != 12) { return 106 }
+    if (idOf(twice_wrapped(a, b)) != 12) { return 107 }
+    if (idOf(as_argument(a)) != 12) { return 108 }
+    if (idOf(none(b)) != 30) { return 109 }
+    if (idOf(from_loop(a, b)) != 12) { return 110 }
+    if (idOf(temporary(empty, b)) != 0 - 1) { return 111 }
+    return 12
 }
