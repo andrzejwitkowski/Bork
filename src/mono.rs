@@ -628,7 +628,7 @@ impl<'a> Collector<'a> {
                 unnormalized.push(message);
                 tcx.error()
             });
-            if !has_fnonce && tcx.is_fnonce(ty) {
+            if !has_fnonce && tcx.is_single_owner(ty) {
                 has_fnonce = true;
             }
             if checked.insert(ty) {
@@ -639,15 +639,19 @@ impl<'a> Collector<'a> {
         function.params.iter_mut().for_each(|param| param.ty = substitute(param.ty));
         function.return_ty = substitute(function.return_ty);
         hir::resolve_types(&mut function.body, &mut substitute);
-        let mut fnonce_takes = Vec::new();
+        let mut takes = hir::OwnerTakes::default();
         let mut stored_closure_errors = Vec::new();
         let mut visit = 0usize;
         hir::rewrite(&mut function.body, &mut |ty| ty, &mut |e| {
             let at = visit;
             visit += 1;
-            // The type checker could not know that `T` is a reference or an `FnOnce`.
+            // The type checker could not know that `T` is a reference, an `FnOnce` or an `FnMut`.
             e.settle_use(tcx);
-            fnonce_takes.extend(e.fnonce_takes(|ty| tcx.is_fnonce(ty)));
+            takes.visit(e, |ty| match tcx.closure_kind(ty) {
+                Some(crate::ty::ClosureKind::FnOnce) => Some("FnOnce"),
+                Some(crate::ty::ClosureKind::FnMut) => Some("FnMut"),
+                _ => None,
+            });
             if let (Some(&method), HirExprKind::Call { args, .. }) = (stored_closure_sites.get(&at), &e.kind) {
                 if let (Some(recv), Some(arg)) = (args.first(), args.last()) {
                     if tcx.is_callable(arg.ty)
@@ -684,7 +688,7 @@ impl<'a> Collector<'a> {
             let span = call_span.or(Some(function.name_span));
             self.diagnostics.push(error(format!("`{}`: {rule}", function.name), span).with_note(user_span(function.source, function.name_span), INSTANTIATED_FROM));
         }
-        for (message, site) in fnonce_takes {
+        for (message, site) in takes.finish() {
             let note = site.and_then(|s| user_span(function.source, s)).or_else(|| user_span(function.source, function.name_span));
             self.diagnostics.push(error(format!("`{}`: {message}", function.name), call_span.or(Some(function.name_span))).with_note(note, INSTANTIATED_FROM));
         }

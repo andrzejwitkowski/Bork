@@ -67,10 +67,12 @@ pub struct CallEffect {
 pub struct OwnershipEffects {
     /// Keyed by the unique `AstId` of `Expr::Call`'s `callee` (`Ident` or `Field`).
     pub calls: HashMap<AstId, CallEntry>,
-    /// Value-read `Expr::Ident` AST ids whose settled type has `ClosureKind::FnOnce` (or `F: FnOnce`).
+    /// Value-read `Expr::Ident` AST ids that move their name: the settled type is `FnOnce` or `FnMut` (or bounded so).
     pub fn_once_idents: HashSet<AstId>,
-    /// Plain closure `AstId`s -> outer `FnOnce` capture names consumed `InPlace` by constructing the closure.
+    /// Plain closure `AstId`s -> outer `FnOnce` or `FnMut` capture names consumed `InPlace` by constructing the closure.
     pub closure_consumed_captures: HashMap<AstId, Vec<String>>,
+    /// Plain closure `AstId`s -> outer `FnOnce` or `FnMut` capture names the closure only views: they cannot be moved afterwards.
+    pub closure_viewed_captures: HashMap<AstId, Vec<String>>,
 }
 
 impl OwnershipEffects {
@@ -78,6 +80,7 @@ impl OwnershipEffects {
         self.calls.extend(other.calls);
         self.fn_once_idents.extend(other.fn_once_idents);
         self.closure_consumed_captures.extend(other.closure_consumed_captures);
+        self.closure_viewed_captures.extend(other.closure_viewed_captures);
     }
 }
 
@@ -768,18 +771,35 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
         });
         tcx_ref.is_fnonce(ty) || fn_bounds.get(&ty).copied() == Some(crate::ty::ClosureKind::FnOnce)
     };
-    let mut fnonce_takes = Vec::new();
+    // One owner: a use as a value moves the name. Only a call of an `FnOnce` does so too.
+    let owner = |ty: TyId| -> Option<&'static str> {
+        match tcx_ref.closure_kind(ty).or_else(|| fn_bounds.get(&ty).copied()) {
+            Some(crate::ty::ClosureKind::FnOnce) => Some("FnOnce"),
+            Some(crate::ty::ClosureKind::FnMut) => Some("FnMut"),
+            _ => None,
+        }
+    };
+    let owned = |ty: TyId| owner(ty).is_some();
+    let mut takes = crate::hir::OwnerTakes::default();
+    let mut viewed: HashMap<AstId, Vec<String>> = HashMap::new();
     let mut nested_callee_errors: Vec<Option<Span>> = Vec::new();
     crate::hir::rewrite(&mut body, &mut |ty| ty, &mut |e| {
-        if let crate::hir::HirExprKind::Closure { id, captures, .. } = &mut e.kind {
+        if let crate::hir::HirExprKind::Closure { id, captures, is_move, .. } = &mut e.kind {
             if let Some(modes) = updated_modes.remove(id) {
                 for (cap, mode) in captures.iter_mut().zip(modes) {
                     cap.mode = mode;
                 }
             }
+            if !*is_move {
+                let held = captures.iter().filter(|c| c.mode != crate::hir::CaptureMode::InPlace && owned(c.ty));
+                let names: Vec<String> = held.map(|c| c.name.clone()).collect();
+                if !names.is_empty() {
+                    viewed.insert(*id, names);
+                }
+            }
         }
-        e.settle_use_with(tcx_ref, &is_fnonce);
-        fnonce_takes.extend(e.fnonce_takes(is_fnonce));
+        e.settle_use_with(tcx_ref, &owned);
+        takes.visit(e, owner);
         // Temporary fail-closed restriction (#562, PR #561 Option A): `bork check` and `bork build` agree.
         if let crate::hir::HirExprKind::Call { callee, args } = &e.kind {
             if !args.is_empty()
@@ -807,13 +827,14 @@ fn settle_body(env: &mut Env<'_>, mut body: crate::hir::HirBlock) -> crate::hir:
     }
     let mut fn_once_idents = HashSet::new();
     for (id, ty) in ident_nodes {
-        if is_fnonce(ty) {
+        if owned(ty) {
             fn_once_idents.insert(id);
         }
     }
     env.effects.calls = calls;
     env.effects.fn_once_idents = fn_once_idents;
-    for (message, span) in fnonce_takes {
+    env.effects.closure_viewed_captures = viewed;
+    for (message, span) in takes.finish() {
         env.error(message, span);
     }
     for span in nested_callee_errors {
@@ -955,7 +976,7 @@ fn propagate_late_closure_summaries(env: &mut Env<'_>) -> HashMap<AstId, Vec<cra
                 .captures
                 .iter()
                 .zip(&modes)
-                .filter(|(c, m)| **m == crate::hir::CaptureMode::InPlace && env.callable_kind(c.ty) == crate::ty::ClosureKind::FnOnce)
+                .filter(|(c, m)| **m == crate::hir::CaptureMode::InPlace && env.callable_kind(c.ty) != crate::ty::ClosureKind::Fn)
                 .map(|(c, _)| c.name.clone())
                 .collect();
             if !consumed.is_empty() {

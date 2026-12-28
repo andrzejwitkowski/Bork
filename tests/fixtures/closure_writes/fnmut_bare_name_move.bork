@@ -1,0 +1,25 @@
+// exit: 5
+// A bare name moves an `FnMut`, so `cb = t` out of a block is the `move` of #583.
+fun other(a: i32): i32 {
+    val q = a + 90
+    val h = move (q) { -> q }
+    return h()
+}
+fun mk(k: i32): FnMut() -> i32 {
+    var n = k
+    return move (n) { -> n = n + 1
+        n }
+}
+fun run<F: FnMut() -> i32>(f: F): i32 {
+    f()
+    return f()
+}
+fun main(): i32 {
+    var cb: FnMut() -> i32 = mk(100)
+    if (true) {
+        val t: FnMut() -> i32 = mk(3)
+        cb = t
+    }
+    val z = other(1)
+    return run(cb)
+}

@@ -661,6 +661,11 @@ fn walk_closure(az: &mut Analyzer<'_>, c: &crate::ast::Closure, node: &mut Arena
             borrow_from: super::region::REF_PARAM_BORROW_FROM,
         })
         .collect();
+    for name in az.effects.closure_viewed_captures.get(&c.id.numbered()).cloned().unwrap_or_default() {
+        if let Some(binding) = az.env.get_mut(&name) {
+            binding.viewed = true;
+        }
+    }
     let mut region = if c.is_move {
         open_move(az, "Closure", &c.body, c.captures.as_deref(), &params)
     } else {

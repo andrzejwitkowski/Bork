@@ -342,12 +342,14 @@ fn c3_a_whole_value_is_bound_once() {
     refused("c3_in_a_loop", &program("", &format!("    var i = 0\n    var s = 0\n    while (i < 2) {{\n        s = s + when (move c) {arm}\n        i = i + 1\n    }}\n    return s")), "inside a loop");
 }
 
-/// The rule is about `FnOnce` alone: an `Fn` and an `FnMut` come out of the same places as before.
+/// An `Fn` comes out of every container. An `FnMut` has one owner (#583): a field is called where it is, and nothing reads it out.
 #[test]
 fn c4_an_fn_and_an_fnmut_come_out_of_every_container() {
     let src = |kind: &str, body: &str| {
+        // A method that hands the field out is refused for an `FnMut` whether it is called or not.
+        let get = if kind.is_empty() { format!("fun get(): {kind}() -> i32 {{ return this.o }}") } else { String::new() };
         format!(
-            "class P {{\n    o: {kind}() -> i32\n    fun get(): {kind}() -> i32 {{ return this.o }}\n    fun bare(): i32 {{ return o() }}\n}}\nclass H {{ p: P }}\nclass G<T> {{ o: T }}\nenum E {{\n    A(f: {kind}() -> i32),\n    B,\n}}\nfun id<T>(x: T): T {{ return x }}\nfun get<T>(g: &G<T>): T {{ return g.o }}\nfun main(): i32 {{\n    val c: {kind}() -> i32 = {{ -> 3 }}\n{body}\n}}\n"
+            "class P {{\n    o: {kind}() -> i32\n    {get}\n    fun bare(): i32 {{ return o() }}\n}}\nclass H {{ p: P }}\nclass G<T> {{ o: T }}\nenum E {{\n    A(f: {kind}() -> i32),\n    B,\n}}\nfun id<T>(x: T): T {{ return x }}\nfun get<T>(g: &G<T>): T {{ return g.o }}\nfun main(): i32 {{\n    val c: {kind}() -> i32 = {{ -> 3 }}\n{body}\n}}\n"
         )
     };
     for (tag, kind) in [("fn", ""), ("fnmut", "FnMut")] {
@@ -360,7 +362,12 @@ fn c4_an_fn_and_an_fnmut_come_out_of_every_container() {
             ("behind_a_ref", "    val r: Ref<P> = P(c)\n    val a = if val p = r { p.o() } else { 0 }\n    return a + (if val g = (r?.o) { g() } else { 0 })"),
             ("payload", "    val e = E.A(c)\n    val a = when (id(e)) {\n        E.A(g) => { g() + g() }\n        E.B => { 0 }\n    }\n    return a"),
         ] {
-            runs(&format!("c4_{tag}_{name}"), &src(kind, &body.replace("KIND", kind)), 6);
+            let program = src(kind, &body.replace("KIND", kind));
+            if kind.is_empty() || ["call", "bare_call", "nested"].contains(&name) {
+                runs(&format!("c4_{tag}_{name}"), &program, 6);
+            } else {
+                refused(&format!("c4_{tag}_{name}"), &program, "`FnMut`");
+            }
         }
     }
 }

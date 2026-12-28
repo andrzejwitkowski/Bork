@@ -179,7 +179,7 @@ fun main(): i32 {
 fun f(n: i32): i32 { return 100 }
 fun run<F: Fn() -> i32>(h: F): i32 { return h() }
 fun hold<T>(x: T): i32 { return 0 }
-fun first<T>(a: T, b: T): i32 { return 0 }
+fun first<T>(a: &T, b: &T): i32 { return 0 }
 fun main(): i32 {
     var sum = 0
     val counter = { n ->
@@ -188,7 +188,7 @@ fun main(): i32 {
     }
     val one = counter(1)
     return one + hold({ @ ->
-        val same = first(counter, @)
+        val same = first(&counter, &@)
         run({ -> @(1) })
     })
 }
@@ -1130,7 +1130,7 @@ class Cell<T> { value: T }
 fun f(): i32 { return 100 }
 fun main(): i32 {
     val c = Cell({ @ ->
-        val g: FnMut() -> i32 = @
+        val g: &FnMut() -> i32 = &@
         @() + @()
     })
     val six: FnMut() -> i32 = { -> 6 }

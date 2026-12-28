@@ -1499,7 +1499,7 @@ fn vec_row_if_push_and_set_do_not_hoist_copied_string_buffer() {
     assert_ne!(build.status.code(), Some(0), "plain Vec<Row> should be rejected");
     let stderr = String::from_utf8_lossy(&build.stderr);
     assert!(
-        stderr.contains("`Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `Row`"),
+        stderr.contains("`Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or an `Fn` function type, got `Row`"),
         "unexpected plain Vec<Row> diagnostic: {stderr}"
     );
 

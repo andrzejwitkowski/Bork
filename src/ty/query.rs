@@ -366,9 +366,10 @@ impl TyCtx {
         self.is_trivially_copy(id) || self.is_managed_ref(id) || matches!(self.data(id), TyData::String)
     }
 
-    /// `Vec` elements: array elements, plus function values that can be called repeatedly (not `FnOnce`).
+    /// `Vec`, `Buf` and `SegBuf` elements: array elements, plus `Fn` values. An element is only reached by reading it out,
+    /// which would give an `FnOnce` or an `FnMut` a second owner.
     pub fn is_vec_elem_supported(&self, id: TyId) -> bool {
-        self.is_array_elem_supported(id) || matches!(self.data(id), TyData::Func { kind, .. } if *kind != ClosureKind::FnOnce)
+        self.is_array_elem_supported(id) || matches!(self.data(id), TyData::Func { kind: ClosureKind::Fn, .. })
     }
 
     /// Whether `ArenaRef<inner>` is a valid type (the parameter case is the caller's to exempt).
@@ -393,14 +394,14 @@ impl TyCtx {
 
     pub fn buf_elem_message(&self, elem: TyId) -> String {
         format!(
-            "`Buf` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `{}`",
+            "`Buf` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or an `Fn` function type, got `{}`",
             self.display(elem)
         )
     }
 
     pub fn vec_elem_message(&self, elem: TyId) -> String {
         format!(
-            "`Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or a function type, got `{}`",
+            "`Vec` element must be a Copy type, a non-null `String`, an `ArenaRef<T>`, a `Ref<T>` or an `Fn` function type, got `{}`",
             self.display(elem)
         )
     }
@@ -622,6 +623,11 @@ impl TyCtx {
     /// Updates a closure's `ClosureKind` after late type inference settles its captures (`INV-3.6`).
     pub fn set_closure_kind(&mut self, id: u32, kind: ClosureKind) {
         self.closure_kinds[id as usize].0 = kind;
+    }
+
+    /// A value with one owner (RFC 0007 3.5): `FnOnce`, which a call uses up, and `FnMut`, which a call does not.
+    pub fn is_single_owner(&self, ty: TyId) -> bool {
+        matches!(self.closure_kind(ty), Some(ClosureKind::FnOnce | ClosureKind::FnMut))
     }
 
     /// True if `ty` has `ClosureKind::FnOnce` (a concrete `FnOnce` function type or `FnOnce` closure).

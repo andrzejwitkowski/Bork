@@ -734,7 +734,6 @@ fun main(): i32 {{
     for (name, items, body) in [
         ("ref", String::new(), format!("    val k: Ref<Q> = Q(f)\n    return fn2({{ -> {opened} }})")),
         ("arena_ref", String::new(), format!("    val k: ArenaRef<Q> = Q(f)\n    return fn2({{ -> {opened} }})")),
-        ("alias_inside", String::new(), "    val k: Ref<Q> = Q(f)\n    return fn2({ -> if val x = k {\n        val g = x.on\n        g(1)\n    } else { 0 } })".into()),
         ("parameter", format!("fun run(k: Ref<Q>): i32 {{ return fn2({{ -> {opened} }}) }}"), "    return run(Q(f))".into()),
         ("generic", format!("fun run<F: FnMut(i32) -> i32>(k: Ref<G<F>>): i32 {{ return fn2({{ -> {opened} }}) }}"), "    return run(G(f))".into()),
         ("direct_fnmut_bound", String::new(), "    return mut2({ -> f(1) })".into()),
@@ -744,16 +743,24 @@ fun main(): i32 {{
     }
     for (name, items, body) in [
         ("direct", "", "    return fn2({ -> f(1) })"),
-        ("alias", "", "    return fn2({ ->\n        val g = f\n        g(1)\n    })"),
         ("object", "", "    val k = Q(f)\n    return fn2({ -> k.on(1) })"),
         ("object_alias", "", "    val k = Q(f)\n    val j = k\n    return fn2({ -> j.on(1) })"),
-        ("field_alias", "", "    val k = Q(f)\n    return fn2({ ->\n        val g = k.on\n        g(1)\n    })"),
         ("generic", "fun via<F: FnMut(i32) -> i32>(g: F): i32 { return fn2({ -> g(1) }) }", "    return via(f)"),
         ("view_from_outside", "", "    val k: Ref<Q> = Q(f)\n    return if val x = k { fn2({ -> x.on(1) }) } else { 0 }"),
-        ("read_out_of_the_ref", "", "    val k: Ref<Q> = Q(f)\n    return if val x = k {\n        val g = x.on\n        fn2({ -> g(1) })\n    } else { 0 }"),
     ] {
         let said = build_fails(&format!("fnmut_bad_{name}"), &src(items, body));
         assert!(said.contains("the closure is `FnMut`"), "{name}: {said}");
+    }
+    // A second name for the closure: an `FnMut` has one owner, so it is moved, or refused where it sits in an object.
+    let said = build_fails("fnmut_bad_alias", &src("", "    return fn2({ ->\n        val g = f\n        g(1)\n    })"));
+    assert!(said.contains("the closure is `FnOnce`"), "alias: {said}");
+    for (name, body) in [
+        ("alias_inside", "    val k: Ref<Q> = Q(f)\n    return fn2({ -> if val x = k {\n        val g = x.on\n        g(1)\n    } else { 0 } })"),
+        ("field_alias", "    val k = Q(f)\n    return fn2({ ->\n        val g = k.on\n        g(1)\n    })"),
+        ("read_out_of_the_ref", "    val k: Ref<Q> = Q(f)\n    return if val x = k {\n        val g = x.on\n        fn2({ -> g(1) })\n    } else { 0 }"),
+    ] {
+        let said = build_fails(&format!("fnmut_bad_{name}"), &src("", body));
+        assert!(said.contains("cannot take an `FnMut` out of field `on`"), "{name}: {said}");
     }
     for (name, body) in [
         ("inside", "    return fn2({ -> if val x = k { x.o() } else { 0 } })"),

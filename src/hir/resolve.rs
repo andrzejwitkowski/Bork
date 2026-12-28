@@ -22,7 +22,7 @@ impl HirExpr {
     /// the name has to be the final one, so this runs when a body's inference variables are solved, and again when an instance replaces its type
     /// parameters. A type that is not known yet, or is no reference, leaves the use as the program asked for it, and a use that is decided stays.
     pub fn settle_use(&mut self, tcx: &TyCtx) {
-        self.settle_use_with(tcx, |ty| tcx.is_fnonce(ty));
+        self.settle_use_with(tcx, |ty| tcx.is_single_owner(ty));
     }
 
     /// Like [`Self::settle_use`], with a caller-supplied `is_fnonce` predicate so pre-mono `settle_body`
@@ -47,15 +47,36 @@ impl HirExpr {
     }
 }
 
+/// What a rewrite collects of [`HirExpr::owner_takes`]. Children are visited before their parents, so the read of a field that
+/// a `Call` then turns out to call is withdrawn there: calling an `FnMut` leaves it where it is.
+#[derive(Default)]
+pub(crate) struct OwnerTakes(Vec<(*const HirExpr, String, Option<Span>)>);
+
+impl OwnerTakes {
+    pub(crate) fn visit(&mut self, e: &HirExpr, owner: impl Fn(TyId) -> Option<&'static str>) {
+        if let HirExprKind::Call { callee, .. } = &e.kind {
+            if matches!(&callee.kind, HirExprKind::ObjectField { field_ty, .. } if owner(*field_ty) == Some("FnMut")) {
+                let callee: *const HirExpr = &**callee;
+                self.0.retain(|(read, ..)| *read != callee);
+            }
+        }
+        self.0.extend(e.owner_takes(owner).into_iter().map(|(message, span)| (e as *const HirExpr, message, span)));
+    }
+
+    pub(crate) fn finish(self) -> impl Iterator<Item = (String, Option<Span>)> {
+        self.0.into_iter().map(|(_, message, span)| (message, span))
+    }
+}
+
 impl HirExpr {
-    /// Where this expression, without its children, takes an owned `FnOnce` out of a container, and what to say there. An object, an enum or an optional may have an alias made without
+    /// Where this expression, without its children, takes an owned `FnOnce` or `FnMut` out of a container, and what to say there. An object, an enum or an optional may have an alias made without
     /// `move`, so nothing proves that it has one owner, and the closure stays inside for the next read (#555, D-M4-1 and D-M4-4). A copy of the container and a view of what it holds are
     /// no way out. Like [`Self::settle_use_with`], this needs the final types: it runs when a body is solved, and again on an instance.
-    pub(crate) fn fnonce_takes(&self, is_fnonce: impl Fn(TyId) -> bool) -> Vec<(String, Option<Span>)> {
+    pub(crate) fn owner_takes(&self, owner: impl Fn(TyId) -> Option<&'static str>) -> Vec<(String, Option<Span>)> {
         let once = |ty| {
             #[cfg(test)]
             takes::count(1, 0);
-            is_fnonce(ty)
+            owner(ty)
         };
         const KEEP: &str = "nothing proves that it has one owner; keep it in a local or a parameter";
         let mut found = Vec::new();
@@ -65,14 +86,14 @@ impl HirExpr {
         }
         match &self.kind {
             // What the field holds, not the type of the read: `r?.f` is a `T?` whether it copies the optional that is there or makes one around an `FnOnce`.
-            HirExprKind::ObjectField { name, field_ty, .. } if once(*field_ty) => {
-                found.push((format!("cannot take an `FnOnce` out of field `{name}`: {KEEP}"), self.span));
+            HirExprKind::ObjectField { name, field_ty, .. } => if let Some(k) = once(*field_ty) {
+                found.push((format!("cannot take an `{k}` out of field `{name}`: {KEEP}"), self.span));
             }
-            HirExprKind::Unary { op: UnaryOp::NotNullAssert, .. } if once(self.ty) => {
-                found.push((format!("cannot take an `FnOnce` out of an optional with `!!`: {KEEP}"), self.span));
+            HirExprKind::Unary { op: UnaryOp::NotNullAssert, .. } => if let Some(k) = once(self.ty) {
+                found.push((format!("cannot take an `{k}` out of an optional with `!!`: {KEEP}"), self.span));
             }
-            HirExprKind::Binary { op: BinOp::Elvis, .. } if once(self.ty) => {
-                found.push((format!("cannot take an `FnOnce` out of an optional with `?:`: {KEEP}"), self.span));
+            HirExprKind::Binary { op: BinOp::Elvis, .. } => if let Some(k) = once(self.ty) {
+                found.push((format!("cannot take an `{k}` out of an optional with `?:`: {KEEP}"), self.span));
             }
             HirExprKind::Match { arms, .. } => {
                 // The pattern of an arm itself is not asked: a name there binds the whole value, which moves it.
@@ -87,10 +108,13 @@ impl HirExpr {
                     };
                     for p in inside.iter().rev() {
                         match &p.kind {
-                            HirPatKind::Bind { name, binding_ty } if once(*binding_ty) => found.push((
-                                format!("cannot take an `FnOnce` out of pattern `{0}`: it is bound by value and nothing proves that it has one owner; match a named value to look at it, or write `_`", name.name),
-                                Some(name.span),
-                            )),
+                            HirPatKind::Bind { name, binding_ty } => match once(*binding_ty) {
+                                Some(k) => found.push((
+                                    format!("cannot take an `{k}` out of pattern `{0}`: it is bound by value and nothing proves that it has one owner; match a named value to look at it, or write `_`", name.name),
+                                    Some(name.span),
+                                )),
+                                None => work.push(p),
+                            },
                             _ => work.push(p),
                         }
                     }
@@ -102,7 +126,7 @@ impl HirExpr {
     }
 }
 
-/// For the tests: what the rule of [`HirExpr::fnonce_takes`] looked at, and a switch that turns it off, so that the MIR verifier is seen to stand on its own.
+/// For the tests: what the rule of [`HirExpr::owner_takes`] looked at, and a switch that turns it off, so that the MIR verifier is seen to stand on its own.
 #[cfg(test)]
 pub(crate) mod takes {
     use std::cell::Cell;
@@ -342,7 +366,7 @@ mod tests {
             let pat = (0..n).fold(HirPat { kind: HirPatKind::Wildcard, ty, span }, |inner, _| HirPat { kind: HirPatKind::Some(Box::new(inner)), ty, span });
             let e = HirExpr::new(HirExprKind::Match { scrutinee: Box::new(HirExpr::new(HirExprKind::None, ty)), arms: vec![HirArm { pat, body: HirBlock { stmts: Vec::new(), span: None, statement_spans: Vec::new(), unsafe_: false } }] }, ty);
             takes::WORK.set((0, 0));
-            assert!(e.fnonce_takes(|t| tcx.is_fnonce(t)).is_empty());
+            assert!(e.owner_takes(|t| tcx.is_fnonce(t).then_some("FnOnce")).is_empty());
             assert_eq!(takes::WORK.get(), (0, n + 1), "nested, {n}");
             // Taken apart from the outside: dropping it whole would recurse as deep.
             let HirExprKind::Match { mut arms, .. } = e.kind else { unreachable!() };

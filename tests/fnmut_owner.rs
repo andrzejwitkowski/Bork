@@ -1,0 +1,102 @@
+//! RFC 0007 3.5: an `FnMut` has one owner and may be called many times (#583).
+
+const HEAD: &str = "class H { cb: FnMut() -> i32 }
+class K { h: H }
+class M {
+    cb: FnMut() -> i32
+    fun own(): i32 { return this.cb() + cb() }
+}
+fun mk(): FnMut() -> i32 {
+    var n = 0
+    return move (n) { -> n = n + 1
+        n }
+}
+fun apply(g: FnMut() -> i32): i32 { return g() }
+";
+
+fn said(body: &str) -> Vec<String> {
+    bork::frontend::check(&format!("{HEAD}{body}\n")).diagnostics.into_iter().map(|d| d.message).collect()
+}
+
+#[track_caller]
+fn refused(body: &str, needle: &str) {
+    let messages = said(body);
+    assert!(messages.iter().any(|m| m.contains(needle)), "{body}\n{messages:?}");
+}
+
+#[track_caller]
+fn accepted(body: &str) {
+    assert_eq!(said(body), Vec::<String>::new(), "{body}");
+}
+
+fn main_of(lines: &str) -> String {
+    format!("fun main(): i32 {{\n val t = mk()\n{lines}\n}}")
+}
+
+const AFTER: &str = "after move";
+const MOVED: &str = "already moved";
+const VIEWED: &str = "a closure that borrows it could still call it";
+
+#[test]
+fn a_move_leaves_no_alias() {
+    refused(&main_of(" val u = t\n return t() + u()"), AFTER);
+    refused(&main_of(" val u = t\n val w = move t\n return w() + u()"), MOVED);
+    refused(&main_of(" val a = apply(t)\n return a + t()"), AFTER);
+    accepted(&main_of(" var s = t()\n var i = 0\n while (i < 3) {\n s = s + t()\n i = i + 1\n }\n return s"));
+}
+
+#[test]
+fn a_viewed_binding_cannot_be_moved() {
+    for moved in ["val w = move t", "val w = t", "val a = apply(t)", "val h = H(t)", "val h = move (t) { -> t() }"] {
+        refused(&main_of(&format!(" val g = {{ -> t() }}\n {moved}\n return g()")), VIEWED);
+    }
+    // The view was made in one branch, or in a block: the binding stays viewed.
+    refused(&main_of(" if (true) {\n val g = { -> t() }\n val a = g()\n }\n val w = move t\n return w()"), VIEWED);
+    refused(&main_of(" val a = if (true) { apply() { -> t() } } else { 0 }\n val w = move t\n return a + w()"), VIEWED);
+    refused("fun give(): FnMut() -> i32 {\n val t = mk()\n val a = apply() { -> t() }\n return t\n}\nfun main(): i32 {\n return 0\n}", VIEWED);
+    // Lending twice, then calling the owner, is fine.
+    accepted(&main_of(" val a = apply() { -> t() }\n val b = apply() { -> t() }\n return a + b + t()"));
+    // The binding is what is viewed, not the name.
+    accepted(&main_of(" if (true) {\n val t = mk()\n val a = apply() { -> t() }\n }\n val w = move t\n return w()"));
+}
+
+#[test]
+fn a_wrapper_does_not_give_a_second_owner() {
+    refused(&main_of(" val u = t\n val h = move (t) { -> apply(t) }\n return h() + u()"), MOVED);
+    refused(&main_of(" val h = { -> apply(t) }\n return h() + t()"), AFTER);
+    refused(&main_of(" val h = move (t) { -> t() }\n return h() + t()"), AFTER);
+    refused(&main_of(" val g = { ->\n if (true) { return apply(t) }\n 0 }\n val a = g()\n return a + t()"), AFTER);
+}
+
+#[test]
+fn a_generic_parameter_is_called_many_times_and_moved_once() {
+    accepted("fun run<F: FnMut() -> i32>(f: F): i32 {\n f()\n return f() + f()\n}\nfun main(): i32 {\n return run(mk())\n}");
+    refused("fun run<F: FnMut() -> i32>(f: F): i32 {\n val u = f\n return f() + u()\n}\nfun main(): i32 {\n return run(mk())\n}", AFTER);
+    refused("class Box<T> { v: T }\nfun take<T>(b: Box<T>): T { return b.v }\nfun main(): i32 {\n val b = Box(mk())\n val f = take(b)\n return f()\n}", "cannot take an `FnMut` out of field `v`");
+}
+
+#[test]
+fn an_fnonce_contract_stays_one_call_for_a_literal_that_only_writes() {
+    let literal = "{ -> n = n + 1\n n }";
+    refused(&format!("fun main(): i32 {{\n var n = 0\n val t: FnOnce() -> i32 = {literal}\n return t() + t()\n}}"), MOVED);
+    refused(&format!("fun run<F: FnOnce() -> i32>(f: F): i32 {{\n return f() + f()\n}}\nfun main(): i32 {{\n var n = 0\n return run({literal})\n}}"), MOVED);
+    // There is no conversion between the written function types: a `FnMut() -> i32` value is not a `FnOnce() -> i32`.
+    refused("fun main(): i32 {\n val t: FnOnce() -> i32 = mk()\n return t()\n}", "expected FnOnce()->i32");
+}
+
+#[test]
+fn a_field_is_called_where_it_is_but_not_read_out() {
+    accepted("fun main(): i32 {\n val h = H(mk())\n val k = K(H(mk()))\n val m = M(mk())\n val j = h\n return h.cb() + j.cb() + k.h.cb() + m.own()\n}");
+    refused("fun main(): i32 {\n val h = H(mk())\n val g = h.cb\n return g() + h.cb()\n}", "cannot take an `FnMut` out of field `cb`");
+}
+
+#[test]
+fn a_vector_or_buffer_holds_no_fnmut() {
+    for ty in ["Vec<FnMut() -> i32>", "Vec<FnOnce() -> i32>", "SegVec<FnMut() -> i32>"] {
+        refused(&format!("fun f(v: &{ty}) {{}}\nfun main(): i32 {{\n return 0\n}}"), "element must be");
+    }
+    refused("fun hold<T>(x: T): i32 {\n var v: Vec<T> = vecNew()\n v.push(x)\n return 0\n}\nfun main(): i32 {\n return hold(mk())\n}", "element must be");
+    // `SegVec` holds a `SegBuf`: its element is judged on the instance too.
+    refused("fun hold<T>(x: T): i32 {\n var v: SegVec<T> = SegVec::<T>()\n v.push(x)\n return 0\n}\nfun main(): i32 {\n return hold(mk())\n}", "element must be");
+    accepted("fun main(): i32 {\n var v: Vec<() -> i32> = vecNew()\n v.push({ -> 1 })\n val f = v[0]\n return f()\n}");
+}

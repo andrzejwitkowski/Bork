@@ -143,6 +143,8 @@ struct BindingState {
     moved_in: Option<ArmId>,
     saved_at_div: Option<ArmId>,
     loop_depth: u32,
+    /// The binding's contract: `FnOnce` is used up by a call, `FnMut` only by a use as a value.
+    call_consumes: bool,
 }
 
 struct ArmUf {
@@ -545,6 +547,8 @@ enum WorkItem<'a> {
     Expr(&'a HirExpr),
     /// Consumes a named binding at `span` if it is a live `FnOnce` local.
     ConsumeIdent(&'a str, Option<Span>),
+    /// The callee of a call by name: see [`AffinityChecker::call`].
+    CallIdent(&'a str, Option<Span>),
     /// Creates a fresh inner `FnOnce` binding for a `MoveBlock` capture (`move (f) { ... }`).
     EnterMoveBlock,
     RebindCapture(&'a str),
@@ -665,7 +669,7 @@ impl<'a> AffinityChecker<'a> {
     }
 
     fn declare(&mut self, name: &'a str, ty: TyId) {
-        if !self.tcx.is_fnonce(ty) {
+        if !self.tcx.is_single_owner(ty) {
             if let Some(prev) = self.name_to_id.remove(name) {
                 push_tracked(&mut self.shadow_undo, (name, Some(prev)));
                 aff_add!(undo_entries_pushed, 1);
@@ -679,6 +683,7 @@ impl<'a> AffinityChecker<'a> {
                 moved_in: None,
                 saved_at_div: None,
                 loop_depth: self.cur_loop_depth,
+                call_consumes: self.tcx.is_fnonce(ty),
             },
         );
         let prev = self.name_to_id.insert(name, id);
@@ -714,21 +719,44 @@ impl<'a> AffinityChecker<'a> {
         }
     }
 
+    fn kind_of(&self, id: BindingId) -> &'static str {
+        if self.bindings[id.0 as usize].call_consumes { "FnOnce" } else { "FnMut" }
+    }
+
+    fn check_live(&mut self, id: BindingId, name: &str, span: Option<Span>, diagnostics: &mut Vec<Diagnostic>) -> bool {
+        let moved = self.is_moved(id);
+        if moved {
+            diagnostics.push(super::error(
+                format!("use of `{}` `{name}` after move in `{}`", self.kind_of(id), self.fn_name),
+                span,
+            ));
+        }
+        !moved
+    }
+
+    /// A call of the binding `name`: it uses up an `FnOnce` and only asks an `FnMut` to be still there.
+    fn call(&mut self, name: &'a str, span: Option<Span>, diagnostics: &mut Vec<Diagnostic>) {
+        match self.name_to_id.get(name) {
+            Some(&id) if !self.bindings[id.0 as usize].call_consumes => {
+                if !self.unreachable {
+                    self.check_live(id, name, span, diagnostics);
+                }
+            }
+            _ => self.consume(name, span, diagnostics),
+        }
+    }
+
     fn consume(&mut self, name: &'a str, span: Option<Span>, diagnostics: &mut Vec<Diagnostic>) {
         if self.unreachable {
             return;
         }
         let Some(&id) = self.name_to_id.get(name) else { return };
-        if self.is_moved(id) {
-            diagnostics.push(super::error(
-                format!("use of `FnOnce` `{name}` after move in `{}`", self.fn_name),
-                span,
-            ));
+        if !self.check_live(id, name, span, diagnostics) {
             return;
         }
         if self.bindings[id.0 as usize].loop_depth < self.cur_loop_depth {
             diagnostics.push(super::error(
-                format!("cannot consume `FnOnce` `{name}` inside a loop in `{}`", self.fn_name),
+                format!("cannot consume `{}` `{name}` inside a loop in `{}`", self.kind_of(id), self.fn_name),
                 span,
             ));
             return;
@@ -901,7 +929,10 @@ impl<'a> AffinityChecker<'a> {
                             push_tracked(work, WorkItem::Expr(a));
                         }
                         if callee.direct_callee().is_none() {
-                            push_tracked(work, WorkItem::Expr(callee));
+                            push_tracked(work, match &callee.kind {
+                                HirExprKind::Ident { name, .. } => WorkItem::CallIdent(name, callee.span),
+                                _ => WorkItem::Expr(callee),
+                            });
                         }
                     }
                     HirExprKind::If { cond, then_block, else_block } => {
@@ -961,8 +992,8 @@ impl<'a> AffinityChecker<'a> {
                         let kind = self.tcx.closure_kind(e.ty).unwrap_or(ClosureKind::Fn);
                         // 1. Check outer captures consumed by creating this closure & detect Fn/FnMut capturing FnOnce (`repro12`).
                         for cap in captures {
-                            if self.tcx.is_fnonce(cap.ty) {
-                                if kind < ClosureKind::FnOnce {
+                            if self.tcx.is_single_owner(cap.ty) {
+                                if self.tcx.is_fnonce(cap.ty) && kind < ClosureKind::FnOnce {
                                     diagnostics.push(super::error(
                                         format!(
                                             "`{kind:?}` closure cannot capture `FnOnce` `{}` in `{}` (would allow calling or copying it more than once)",
@@ -995,18 +1026,21 @@ impl<'a> AffinityChecker<'a> {
                 }
             }
             WorkItem::ConsumeIdent(name, span) => self.consume(name, span, diagnostics),
+            WorkItem::CallIdent(name, span) => self.call(name, span, diagnostics),
             WorkItem::EnterMoveBlock => {
                 push_tracked(&mut self.move_block_marks, self.shadow_undo.len());
             }
             WorkItem::RebindCapture(name) => {
                 if let Some(&old) = self.name_to_id.get(name) {
                     let id = BindingId(self.bindings.len() as u32);
+                    let call_consumes = self.bindings[old.0 as usize].call_consumes;
                     push_tracked(
                         &mut self.bindings,
                         BindingState {
                             moved_in: None,
                             saved_at_div: None,
                             loop_depth: self.cur_loop_depth,
+                            call_consumes,
                         },
                     );
                     self.name_to_id.insert(name, id);

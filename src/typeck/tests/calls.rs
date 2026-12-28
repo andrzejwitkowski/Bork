@@ -116,19 +116,21 @@ fn a_call_through_a_reference_is_a_write_through_a_reference() {
     for (before, body, kind) in [
         ("", opened("r"), Fn),
         ("", opened("a"), Fn),
-        ("", "if val x = r {\n        val g = x.on\n        g(1)\n    } else { 0 }".into(), Fn),
         ("", "if val x = r {\n        x.n = x.n + 1\n        x.n\n    } else { 0 }".into(), Fn),
         ("val s = r", opened("s"), Fn),
         // The call through the reference adds nothing; the write beside it does.
         ("var w = 0", format!("\n        w = w + 1\n        {}\n    ", opened("r")), FnMut),
         ("", "f(1)".into(), FnMut),
-        ("", "\n        val g = f\n        g(1)\n    ".into(), FnMut),
+        ("", "\n        val g = f\n        g(1)\n    ".into(), ClosureKind::FnOnce),
         ("", "k.on(1)".into(), FnMut),
-        ("", "\n        val g = k.on\n        g(1)\n    ".into(), FnMut),
         ("", "\n        k.n = 2\n        k.n\n    ".into(), FnMut),
         ("val j = k", "j.on(1)".into(), FnMut),
     ] {
         assert_eq!(kinds_of(&src(before, &body)).0, kind, "{before} {body}");
+    }
+    // Reading the field out is no call: it would give the closure a second owner.
+    for body in ["if val x = r {\n        val g = x.on\n        g(1)\n    } else { 0 }", "\n        val g = k.on\n        g(1)\n    "] {
+        assert!(said(&src("", body)).iter().any(|m| m.contains("cannot take an `FnMut` out of field `on`")), "{body}: {:?}", said(&src("", body)));
     }
     // A view that is opened outside is a capture, for a write and for a call.
     for body in ["x.on(1)", "\n            x.n = 2\n            x.n\n        "] {

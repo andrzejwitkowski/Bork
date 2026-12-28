@@ -120,8 +120,8 @@ impl<'a> FnBuilder<'a> {
                     return Ok(Operand::Copy(place));
                 }
                 // A closure is a handle to its environment: copied when the destination may outlive it (#583).
-                // Not an `FnMut`: until it has one owner, an alias would observe the copy.
-                if t.is_callable(e.ty) && !t.is_nullable(e.ty) && t.closure_kind(e.ty) != Some(crate::ty::ClosureKind::FnMut) {
+                // An `FnMut` has one owner (RFC 0007 3.5), so nothing observes whether it was copied.
+                if t.is_callable(e.ty) && !t.is_nullable(e.ty) {
                     if let Some(arena) = self.move_env_arena().filter(|a| !place.is_bare() || !self.env_stays(place.local, a)) {
                         let moved = self.temp(e.ty);
                         self.stmt(StmtKind::Move { dst: Place::local(moved), src: place }, span, Some(e.id));
