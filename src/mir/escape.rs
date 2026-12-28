@@ -182,11 +182,6 @@ fn order(n: usize) -> impl Iterator<Item = usize> {
     (0..n).map(move |i| if backwards { n - 1 - i } else { i })
 }
 
-/// Whether the argument is a read-only borrow, which a callee can read and never store.
-fn borrowed(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
-    place_ty(body, tcx, p).is_some_and(|ty| tcx.is_ref(ty) && !tcx.is_rw_ref(ty))
-}
-
 fn fields(p: &Place) -> usize {
     p.proj.iter().filter(|x| matches!(x, Proj::Field(_) | Proj::Index(_))).count()
 }
@@ -237,6 +232,13 @@ impl<'a> Cx<'a> {
             }
         }
         Cx { body, tcx, stores, args, callees: callees_of(body), made }
+    }
+
+    /// What a closure call ending `block` may run: each known body with its captures, and `None` for something unseen.
+    fn run_by(&self, block: BlockId) -> Vec<Option<(&'a BTreeSet<(Src, Dst)>, Vec<Option<Place>>)>> {
+        let Some(held) = self.callees.get(&block) else { return Vec::new() };
+        let known = held.known.iter().map(|(function, caps)| self.stores.get(function).map(|pairs| (pairs, caps.iter().map(|c| c.map(Place::local)).collect())));
+        known.chain(held.unknown.then_some(None)).collect()
     }
 
     fn val(&self, f: &Facts, p: &Place) -> Set {
@@ -315,9 +317,6 @@ impl<'a> Cx<'a> {
         let values: Vec<Set> = args.iter().map(|a| a.place().map(|p| self.val(f, p)).unwrap_or_default()).collect();
         let environment = callee.map(|c| f.of(c.local)).unwrap_or_default();
         for (a, v) in values.iter().enumerate() {
-            if args[a].place().is_some_and(|p| borrowed(self.body, self.tcx, p)) {
-                continue;
-            }
             let others = values.iter().enumerate().filter(|(b, _)| *b != a).flat_map(|(_, s)| s.iter().copied());
             for o in others.chain(environment.iter().copied()).collect::<Vec<_>>() {
                 f.holds(o, v);
@@ -406,16 +405,11 @@ impl<'a> Cx<'a> {
                         if let Some((_, d)) = result {
                             f.may(d, &Set::from([Obj::Res(b)]));
                         }
-                        let Some(held) = self.callees.get(&BlockId(b)) else { continue };
-                        for (function, caps) in &held.known {
-                            let caps: Vec<Option<Place>> = caps.iter().map(|c| c.map(Place::local)).collect();
-                            match self.stores.get(function) {
-                                Some(pairs) => self.apply(&mut f, pairs, &caps, args, result),
+                        for run in self.run_by(BlockId(b)) {
+                            match run {
+                                Some((pairs, caps)) => self.apply(&mut f, pairs, &caps, args, result),
                                 None => self.unknown(&mut f, callee.place(), args, result),
                             }
-                        }
-                        if held.unknown {
-                            self.unknown(&mut f, callee.place(), args, result);
                         }
                     }
                     _ => {}
@@ -643,6 +637,15 @@ fn callees_of(body: &Body) -> HashMap<BlockId, Held> {
     out
 }
 
+fn in_loop(body: &Body, stack: &[RegionId]) -> bool {
+    stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While))
+}
+
+/// Where region `r` is among the open ones, counted from 1; 0 if it is not open.
+fn depth_of(stack: &[RegionId], r: RegionId) -> usize {
+    stack.iter().position(|x| *x == r).map_or(0, |i| i + 1)
+}
+
 /// Depths an object's arena may have: (0 = outlives every region, whether a loop frees it).
 type Depths = BTreeSet<(usize, bool)>;
 
@@ -651,6 +654,9 @@ struct Judge<'c, 'a> {
     f: Facts,
     /// The open regions where each object is made.
     at: HashMap<Obj, Vec<RegionId>>,
+    /// The depths of what a local is known to have been allocated as: the rule from before #578, kept for callables
+    /// (the lifetime of their environments is #589) and for what a callback nothing is known about is handed.
+    alloc: HashMap<Local, Depths>,
 }
 
 impl Judge<'_, '_> {
@@ -659,7 +665,7 @@ impl Judge<'_, '_> {
         if d.kind == LocalKind::Arg {
             0
         } else {
-            stack.iter().position(|x| *x == d.region).map_or(0, |i| i + 1)
+            depth_of(stack, d.region)
         }
     }
 
@@ -673,7 +679,7 @@ impl Judge<'_, '_> {
         if !seen.insert(o) {
             return;
         }
-        let in_loop = stack.iter().any(|r| matches!(self.cx.body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));
+        let in_loop = in_loop(self.cx.body, stack);
         match made {
             Made::Alloc(a) => self.target(a, stack, in_loop, owner, seen, out),
             // A captureless closure's environment is a constant (codegen/llvm/lower.rs): it outlives every region.
@@ -713,7 +719,7 @@ impl Judge<'_, '_> {
     fn target(&self, a: &ArenaTarget, stack: &[RegionId], in_loop: bool, owner: bool, seen: &mut HashSet<Obj>, out: &mut Depths) {
         let depth = match a {
             ArenaTarget::Current => stack.len(),
-            ArenaTarget::Region(r) => stack.iter().position(|x| x == r).map_or(0, |i| i + 1),
+            ArenaTarget::Region(r) => depth_of(stack, *r),
             ArenaTarget::ObjectArena(l) => {
                 let mut of_object = Depths::new();
                 for o in self.f.of(*l) {
@@ -746,9 +752,23 @@ impl Judge<'_, '_> {
         out
     }
 
-    /// The loop flag of the violation, if `value` or anything it holds dies before one of `owners`.
+    /// The object `block` allocates for `l`.
+    fn at_site(&self, id: BlockId, block: &Block, l: Local) -> Obj {
+        let si = block.stmts.iter().position(|s| matches!(&s.kind, StmtKind::Alloc { dst, .. } if dst.local == l)).unwrap_or(0);
+        Obj::Site(id.0, si as u32)
+    }
+
+    /// The loop flag of the violation, if `value` or anything it holds dies before one of `owners`. A closure that is
+    /// only held does not count: how long its environment lives is #589.
     fn outlived(&self, owners: &Depths, value: &Set, skip: &HashSet<Obj>) -> Option<bool> {
-        violation(owners, &self.of(&self.f.walk(value, false, skip), false))
+        let mut reached = self.f.walk(value, false, skip);
+        reached.retain(|o| value.contains(o) || !matches!(self.cx.made.get(o), Some(Made::Closure(..) | Made::Call { callable: true, .. })));
+        violation(owners, &self.of(&reached, false))
+    }
+
+    /// The rule from before #578: both locals are known to hold something allocated here.
+    fn known(&self, dst: Local, src: Local) -> Option<bool> {
+        violation(self.alloc.get(&dst)?, self.alloc.get(&src)?)
     }
 
     /// The pairs of a callee that write into the caller's objects, judged like direct stores. `want` filters them.
@@ -759,6 +779,12 @@ impl Judge<'_, '_> {
             let (Dst::Arg(j) | Dst::Under(j) | Dst::Var(j)) = d else { continue };
             let (Some(src), Some(dst)) = (actual(i, caps, args), actual(j, caps, args)) else { continue };
             if !want(i, j) {
+                continue;
+            }
+            if place_ty(self.cx.body, self.cx.tcx, src).is_some_and(|ty| self.cx.tcx.is_callable(ty)) {
+                if let (false, Some(in_loop)) = (matches!(d, Dst::Var(_)), self.known(dst.local, src.local)) {
+                    out.push((src.local, in_loop));
+                }
                 continue;
             }
             let owners = match d {
@@ -776,18 +802,32 @@ impl Judge<'_, '_> {
         }
     }
 
-    /// Any argument of a call nothing is known about into any other, or into the callee's environment.
+    /// Any argument of a call nothing is known about into any other, or into the callee's environment. The environment,
+    /// and a destination that is a parameter, are judged as before #578 (only what was allocated here is an owner), so a
+    /// local object can be handed to a callback. A callback that keeps it is #589's.
     fn unknown(&self, callee: Option<&Place>, args: &[Operand], out: &mut Vec<(Local, bool)>) {
-        let places: Vec<&Place> = args.iter().filter_map(Operand::place).collect();
-        for (n, src) in places.iter().enumerate().filter(|(_, p)| !borrowed(self.cx.body, self.cx.tcx, p)) {
+        let places: Vec<&Place> = args.iter().filter_map(Operand::place).filter(|p| carrying(self.cx.body, self.cx.tcx, p)).collect();
+        for (n, src) in places.iter().enumerate() {
             let value = self.cx.val(&self.f, src);
-            for (_, dst) in places.iter().copied().chain(callee).enumerate().filter(|(m, _)| *m != n) {
-                if let Some(in_loop) = self.outlived(&self.of(&self.cx.val(&self.f, dst), true), &value, &HashSet::new()) {
+            for (_, dst) in places.iter().copied().enumerate().filter(|(m, _)| *m != n) {
+                let into = self.cx.val(&self.f, dst);
+                // A parameter: something of an argument is among what it may be, and nothing this body allocated.
+                let parameter = into.iter().any(|o| matches!(o, Obj::Arg(_) | Obj::Under(_))) && into.iter().all(|o| matches!(o, Obj::Arg(_) | Obj::Under(_) | Obj::Res(_)));
+                let found = if parameter { self.known(dst.local, src.local) } else { self.outlived(&self.of(&into, true), &value, &HashSet::new()) };
+                if let Some(in_loop) = found {
                     out.push((src.local, in_loop));
                 }
             }
+            if let Some(in_loop) = callee.and_then(|c| self.known(c.local, src.local)) {
+                out.push((src.local, in_loop));
+            }
         }
     }
+}
+
+/// Whether a place can hold a handle. A type that cannot be resolved is assumed to (never silently dropped).
+fn carrying(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
+    place_ty(body, tcx, p).is_none_or(|ty| carries(tcx, ty))
 }
 
 /// `(span of the storing statement, message)` in the wording of `escape.rs`.
@@ -806,7 +846,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
         }
     };
     let cx = Cx::new(body, stores, tcx);
-    let mut judge = Judge { f: cx.facts(), cx: &cx, at: HashMap::new() };
+    let mut judge = Judge { f: cx.facts(), cx: &cx, at: HashMap::new(), alloc: HashMap::new() };
     // Each statement and terminator once, with the regions open there.
     let mut order: Vec<(BlockId, usize, Vec<RegionId>)> = Vec::new();
     // A DFS visits a join before the other branch assigned its alternative: repeat until the may-maps stop growing.
@@ -826,10 +866,10 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     StmtKind::Alloc { dst, kind: AllocKind::Object { .. } | AllocKind::EnumSlot { .. }, arena } if dst.is_bare() => {
                         let depth = match arena {
                             ArenaTarget::Current => stack.len(),
-                            ArenaTarget::Region(r) => stack.iter().position(|x| x == r).map_or(0, |i| i + 1),
+                            ArenaTarget::Region(r) => depth_of(&stack, *r),
                             _ => 0,
                         };
-                        let in_loop = stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));
+                        let in_loop = in_loop(body, &stack);
                         alloc.entry(dst.local).or_default().insert((depth, in_loop));
                     }
                     StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if dst.is_bare() && src.is_bare() && retains(body, tcx, &s.kind, src) => {
@@ -850,14 +890,14 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     }
                     StmtKind::Assign(dst, Rvalue::Closure { captures, arena, .. }) => {
                         if dst.is_bare() && !captures.is_empty() {
-                            let at = |r: &RegionId| stack.iter().position(|x| x == r).map_or(0, |i| i + 1);
+                            let at = |r: &RegionId| depth_of(&stack, *r);
                             let depth = match arena {
                                 ArenaTarget::Current => stack.len(),
                                 ArenaTarget::Region(r) => at(r),
                                 ArenaTarget::Home(h) => at(&body.locals[h.0 as usize].region),
                                 _ => 0,
                             };
-                            let in_loop = stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));
+                            let in_loop = in_loop(body, &stack);
                             alloc.entry(dst.local).or_default().insert((depth, in_loop));
                         }
                     }
@@ -881,7 +921,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                 // A callable returned by a call owns its environment from the region it lands in.
                 if let TermKind::Call { dest, .. } | TermKind::CallClosure { dest, .. } = &t.kind {
                     if dest.is_bare() && body.local(dest.local).is_some_and(|d| tcx.is_callable(d.ty)) {
-                        let in_loop = stack.iter().any(|r| matches!(body.regions[r.0 as usize].site, RegionSite::For | RegionSite::While));
+                        let in_loop = in_loop(body, &stack);
                         alloc.entry(dest.local).or_default().insert((stack.len(), in_loop));
                     }
                 }
@@ -895,10 +935,20 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
         }
     }
     // Stores are judged once, on the settled facts.
+    judge.alloc = alloc;
     let name_of = |l: Local| {
         body.local(l).and_then(|d| d.name.clone()).or_else(|| named.get(&l).cloned()).unwrap_or_else(|| body.local(l).map_or_else(String::new, |d| tcx.display(d.ty).to_string()))
     };
     let copies: HashSet<Local> = body.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| if let StmtKind::CopyInto { dst, .. } = &s.kind { Some(dst.local) } else { None }).collect();
+    // What is returned, or assigned to a variable: a `var` or a capture by address may outlive the region it is made in.
+    let mut left: Set = judge.f.of(body.ret);
+    for (i, d) in body.locals.iter().enumerate() {
+        let by_address = cx.args.iter().position(|a| a.0 as usize == i).is_some_and(|k| body.env_modes.get(k) == Some(&CaptureMode::ByAddress));
+        if d.kind == LocalKind::Var || by_address {
+            left.extend(judge.f.of(Local(i as u32)));
+        }
+    }
+    let returned = judge.f.walk(&left, false, &HashSet::new());
     for (id, si, stack) in order {
         let block = &body.blocks[id.0 as usize];
         let mut bad: Vec<(Local, bool)> = Vec::new();
@@ -910,10 +960,8 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     // The environment of a callable is #589's: a direct store of one is judged as before #578, by what is
                     // known to have been allocated for the two locals.
                     if place_ty(body, tcx, src).is_some_and(|ty| tcx.is_callable(ty)) {
-                        if let (true, Some(owners), Some(values), Some(name)) = (src.is_bare(), alloc.get(&dst.local), alloc.get(&src.local), body.local(src.local).and_then(|l| l.name.clone())) {
-                            if let Some(in_loop) = violation(owners, values) {
-                                found.push((s.span, stored_msg(&name, in_loop)));
-                            }
+                        if let (true, Some(in_loop), Some(name)) = (src.is_bare(), judge.known(dst.local, src.local), body.local(src.local).and_then(|l| l.name.clone())) {
+                            found.push((s.span, stored_msg(&name, in_loop)));
                         }
                         continue;
                     }
@@ -933,7 +981,14 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     if temporary {
                         value = value.iter().flat_map(|o| judge.f.holds.get(o).into_iter().flatten().copied()).collect();
                     }
-                    if let Some(in_loop) = judge.outlived(&judge.of(&into, true), &value, &skip) {
+                    // Initialising a new object that is not returned stores nothing into anything older: what it holds is
+                    // judged where the object itself is stored.
+                    let initialises = block.stmts[..si].iter().any(|a| matches!(&a.kind, StmtKind::Alloc { dst: d, .. } if d.local == dst.local));
+                    if initialises && !returned.contains(&judge.at_site(id, block, dst.local)) {
+                        if let (true, Some(in_loop), Some(name)) = (src.is_bare(), judge.known(dst.local, src.local), body.local(src.local).and_then(|l| l.name.clone())) {
+                            found.push((s.span, stored_msg(&name, in_loop)));
+                        }
+                    } else if let Some(in_loop) = judge.outlived(&judge.of(&into, true), &value, &skip) {
                         bad.push((src.local, in_loop));
                     }
                 }
@@ -955,18 +1010,14 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     None => judge.unknown(None, args, &mut bad),
                 },
                 TermKind::CallClosure { callee, args, .. } => {
-                    if let Some(held) = cx.callees.get(&id) {
-                        for (function, caps) in &held.known {
-                            let caps: Vec<Option<Place>> = caps.iter().map(|c| c.map(Place::local)).collect();
-                            let n = caps.len() as u32;
-                            match stores.get(function) {
-                                // Two captures: judged where the closure was made.
-                                Some(pairs) => judge.pairs(pairs, &caps, args, &stack, |i, j| i >= n || j >= n, &mut bad),
-                                None => judge.unknown(callee.place(), args, &mut bad),
+                    for run in cx.run_by(id) {
+                        match run {
+                            // Two captures: judged where the closure was made.
+                            Some((pairs, caps)) => {
+                                let n = caps.len() as u32;
+                                judge.pairs(pairs, &caps, args, &stack, |i, j| i >= n || j >= n, &mut bad);
                             }
-                        }
-                        if held.unknown {
-                            judge.unknown(callee.place(), args, &mut bad);
+                            None => judge.unknown(callee.place(), args, &mut bad),
                         }
                     }
                 }

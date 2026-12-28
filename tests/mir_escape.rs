@@ -111,6 +111,9 @@ fn an_owner_without_an_allocation_of_its_own_is_still_judged() {
     let top = |decls: &str, main: &str| format!("{CLASSES}{decls}\n{main}\n");
     refused("owner from a call", &top("fun mki(): Inner { return Inner(Node(0)) }", "fun main(): i32 {\n var h = mki()\n if (true) { val n = Node(7)\n set(&rw h, move n) }\n return h.n.id }"));
     refused("two levels below", &top("class W { h: Holder }\nfun poke(w: &rw W, n: Node) { w.h.b.n = move n }", "fun main(): i32 {\n var o = Holder(Inner(Node(0)))\n val i = o.b\n if (true) { val n = Node(7)\n var w = W(Holder(i))\n poke(&rw w, move n) }\n return o.b.n.id }"));
+    refused("construct assigned to a variable", &top("", "fun main(): i32 {\n var h = Holder(Inner(Node(0)))\n if (true) { val n = Node(7)\n h = Holder(mk(move n)) }\n return h.b.n.id }"));
+    refused("construct assigned in a closure", &top("", "fun main(): i32 {\n var h = Holder(Inner(Node(0)))\n val g = { -> val o = Node(5)\n h = Holder(mk(move o)) }\n g()\n return h.b.n.id }"));
+    refused("callback stores into a local owner", &top("fun mki(): Inner { return Inner(Node(0)) }\nfun apply(f: (&rw Inner, Node) -> i32): i32 { var h = mki()\n if (true) { val n = Node(7)\n val a = f(&rw h, move n) }\n return h.n.id }", "fun main(): i32 { return apply({ k, x -> k.n = move x\n 1 }) }"));
     refused("parameter owner in a function with a result", &top("fun f(h: &rw Holder): Inner { val n = Node(7)\n h.b = mk(move n)\n return Inner(Node(0)) }", "fun main(): i32 {\n var h = Holder(Inner(Node(0)))\n if (true) { val z = f(&rw h) }\n return h.b.n.id }"));
 }
 
@@ -134,11 +137,15 @@ fn what_lives_long_enough_or_is_not_held_stays_accepted() {
     accepted("result holding an older one", &in_block("", "val top = Node(1)\n var x = mk(move top)\n set(&rw x, move n)"));
     accepted("reference from an unknown call", "class Node { id: i32 }\nclass C { r: ArenaRef<Node> }\nfun apply(f: () -> ArenaRef<Node>): ArenaRef<Node> { return f() }\nfun main(): i32 { var c = C(None)\n if (true) { val g: () -> ArenaRef<Node> = { -> None }\n c.r = apply(g) }\n return 0 }\n");
     accepted("field below a fresh field", &format!("{CLASSES}fun main(): i32 {{ var h = Holder(Inner(Node(0)))\n h.b = Inner(Node(1))\n h.b.n = Node(7)\n return h.b.n.id }}\n"));
+    accepted("local object handed to a callback", &format!("{CLASSES}fun apply(f: (Node) -> i32): i32 {{ val n = Node(7)\n return f(move n) }}\nfun main(): i32 {{ return apply({{ x -> x.id }}) }}\n"));
+    accepted("temporary handed to a callback", &format!("{CLASSES}fun apply(f: (Node) -> i32): i32 {{ return f(Node(7)) }}\nfun main(): i32 {{ return apply({{ x -> x.id }}) }}\n"));
     accepted("borrow handed to a callback", &format!("{CLASSES}fun apply(f: (&Node) -> i32): i32 {{ val n = Node(7)\n return f(&n) }}\nfun main(): i32 {{ return apply({{ x -> x.id }}) }}\n"));
     accepted("reference handed to a callback", "class Node { id: i32 }\nfun go(f: (ArenaRef<Node>) -> i32, g: () -> ArenaRef<Node>): i32 { if (true) { val r = g()\n return f(r) }\n return 0 }\nfun main(): i32 { return go({ r -> 1 }, { -> None }) }\n");
     accepted("result that is the argument", &in_block("fun same(i: Inner): Inner { return i }", "var y = Inner(Node(1))\n var x = same(move y)\n set(&rw x, move n)"));
     accepted("closure that reads its capture", &in_block("", "val f = { -> Inner(Node(n.id)) }\n h.b = f()"));
     let top = |decls: &str, main: &str| format!("{CLASSES}{decls}\nfun main(): i32 {{ {main} }}\n");
+    accepted("owner in the result arena, value of the same block", &top("fun work(): Inner { var r = 0\n if (true) { val m = Node(3)\n var y = mk(Node(1))\n set(&rw y, move m)\n r = y.n.id }\n return Inner(Node(r)) }", "return work().n.id"));
+    accepted("construct as the value of a block", &top("", "val b = if (true) { val n = Node(7)\n Holder(mk(move n)) } else { Holder(Inner(Node(0))) }\n return b.b.n.id"));
     accepted("returned construct of a call", &top("fun f(): Holder { val n = Node(7)\n return Holder(mk(move n)) }", "return f().b.n.id"));
     accepted("wrapper used in place", &top("fun f(): Inner { val n = Node(7)\n return mk(move n) }", "val x = f()\n return x.n.id"));
     accepted("returned construct in a loop", &top("fun f(): Holder { var i = 0\n while (i < 3) { if (i == 1) { return Holder(Inner(Node(1))) }\n i = i + 1 }\n return Holder(Inner(Node(0))) }", "return f().b.n.id"));
