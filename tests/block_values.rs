@@ -1,0 +1,381 @@
+//! #591: a reference that leaves an `if`, a `when` or an `if val` as its value. A handle read from a field may hold no lease (`Arena`,
+//! RFC 0008 5.2), so it must not outlive the object it was read from: the builder hands out one of its own (`settle`), and the verifier
+//! refuses a body in which that is missing or comes too late, on its own evidence.
+
+use std::fs;
+use std::path::PathBuf;
+
+use bork::frontend::{check, CheckResult};
+use bork::mir::body::*;
+use bork::mir::build::build_program;
+use bork::mir::safepoint::verify_executable_with;
+use bork::mir::Summaries;
+
+#[cfg(feature = "codegen")]
+mod common;
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/block_values")
+}
+
+/// A program for `ArenaRef`, and the same one for `Ref`. (A `Ref<..>` written in it is not under test and stays.)
+fn both(src: &str) -> [(&'static str, String); 2] {
+    [("arena", src.to_string()), ("ref", src.replace("ArenaRef<", "Ref<"))]
+}
+
+/// Every fixture ends with its exit code, in release and with `-g` under every collector, with a clean lease audit.
+#[cfg(feature = "codegen")]
+#[test]
+fn every_fixture_runs_clean_in_all_modes() {
+    let mut names: Vec<String> = fs::read_dir(dir()).unwrap().map(|e| e.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned()).collect();
+    names.sort();
+    // `BLOCK_VALUES=a,b` runs only those (the mutation run of docs/mir/data/591).
+    if let Ok(only) = std::env::var("BLOCK_VALUES") {
+        names.retain(|n| only.split(',').any(|o| o == n));
+    }
+    let runs: Vec<(String, String, i32)> = names
+        .iter()
+        .flat_map(|name| {
+            let src = fs::read_to_string(dir().join(format!("{name}.bork"))).unwrap();
+            let want = src.lines().next().and_then(|l| l.strip_prefix("// exit: ")).and_then(|x| x.parse().ok()).unwrap_or_else(|| panic!("{name}: no exit directive"));
+            both(&src).map(|(kind, src)| (format!("{name}_{kind}"), src, want))
+        })
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| {
+                while let Some((name, src, want)) = runs.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    if let Err(e) = std::panic::catch_unwind(|| common::run_all_modes(name, src, *want)) {
+                        let message = e.downcast_ref::<String>().cloned().unwrap_or_default();
+                        failed.lock().unwrap().push(format!("{name}: {}", message.lines().take(2).collect::<Vec<_>>().join(" ")));
+                    }
+                }
+            });
+        }
+    });
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort();
+    assert!(failed.is_empty(), "{} of {} programs fail:\n{}", failed.len(), runs.len(), failed.join("\n"));
+}
+
+// --- the verifier on edited MIR ---
+
+const HEAD: &str = "class Node { id: i32\n me: ArenaRef<Node> }
+fun same(n: Node): Node { return n }
+fun mk(): ArenaRef<Node> {
+    val o = Node(7, None)
+    val h: ArenaRef<Node> = o
+    o.me = h
+    return h
+}
+fun idOf(r: ArenaRef<Node>): i32 { return if val x = r { x.id } else { 0 } }
+fun main(): i32 {
+";
+
+/// Two objects of the block, each in a dynamic arena with a root of its own. The value is read from the second.
+const ROOTED: &str = "    val r: ArenaRef<Node> = if (true) {
+        val p = Node(1, None)
+        val hp: ArenaRef<Node> = p
+        val o = Node(7, None)
+        val h: ArenaRef<Node> = o
+        o.me = h
+        o.me
+    } else { None }
+    return idOf(r)
+}
+";
+
+/// The value is read from an object that nobody but its observation keeps.
+const OBSERVED: &str = "    var m: ArenaRef<Node> = mk()
+    val r: ArenaRef<Node> = if val x = m {
+        m = None
+        x.me
+    } else { None }
+    return idOf(r)
+}
+";
+
+/// The same through a variable.
+const HELD: &str = "    var m: ArenaRef<Node> = mk()
+    val r: ArenaRef<Node> = if val x = m {
+        val t: ArenaRef<Node> = x.me
+        t
+    } else { None }
+    return idOf(r)
+}
+";
+
+const SAFE: &str = "    val m: ArenaRef<Node> = mk()
+    val r: ArenaRef<Node> = m?.me
+    return idOf(r)
+}
+";
+
+const LOOP: &str = "    var i = 0
+    var r: ArenaRef<Node> = None
+    while (i < 3) {
+        val o = same(Node(7, None))
+        val h: ArenaRef<Node> = o
+        o.me = h
+        r = o.me
+        i = i + 1
+    }
+    return idOf(r)
+}
+";
+
+const OBSERVED_IN_LOOP: &str = "    var i = 0
+    var m: ArenaRef<Node> = mk()
+    var r: ArenaRef<Node> = None
+    while (i < 3) {
+        if val x = m {
+            val t: ArenaRef<Node> = x.me
+            r = t
+        }
+        i = i + 1
+    }
+    return idOf(r)
+}
+";
+
+/// The outer `o` is good for the block. `q` is not.
+const TWO_OWNERS: &str = "    val o = same(Node(5, None))
+    val h: ArenaRef<Node> = o
+    o.me = h
+    val r: ArenaRef<Node> = if (true) {
+        val q = same(Node(7, None))
+        val g: ArenaRef<Node> = q
+        q.me = g
+        o.me
+    } else { None }
+    return idOf(r)
+}
+";
+
+fn front(src: &str) -> (CheckResult, Vec<Body>) {
+    let mut res = check(src);
+    assert!(res.is_ok(), "{:?}", res.diagnostics);
+    let (hir, report) = (res.hir.take().unwrap(), res.report.take().unwrap());
+    let mono = bork::mono::monomorphize(&hir, &mut res.tcx, &report).expect("monomorphizes");
+    let bodies = build_program(&mono, &res.tcx).expect("builds");
+    (res, bodies)
+}
+
+/// Findings of the executable verifier on `HEAD + main`, for both reference types, after `edit` changed the MIR of `main`.
+fn findings(main: &str, edit: impl Fn(&mut Body)) -> Vec<Vec<String>> {
+    both(&format!("{HEAD}{main}"))
+        .iter()
+        .map(|(_, src)| {
+            let (res, mut bodies) = front(src);
+            edit(bodies.iter_mut().find(|b| b.name == "main").unwrap());
+            let sums = Summaries::of(&bodies, &res.tcx);
+            bodies.iter().flat_map(|b| verify_executable_with(b, &res.tcx, &sums)).map(|e| e.message).collect()
+        })
+        .collect()
+}
+
+#[track_caller]
+fn accepted(main: &str, edit: impl Fn(&mut Body)) {
+    for f in findings(main, edit) {
+        assert!(f.is_empty(), "{f:?}");
+    }
+}
+
+#[track_caller]
+fn refused(main: &str, edit: impl Fn(&mut Body), needle: &str) {
+    for f in findings(main, edit) {
+        assert!(f.iter().any(|m| m.contains(needle)), "no `{needle}` in {f:?}");
+    }
+}
+
+fn stmts(b: &mut Body) -> impl Iterator<Item = &mut Statement> {
+    b.blocks.iter_mut().flat_map(|x| &mut x.stmts)
+}
+
+/// The `n`-th dynamic arena the body creates.
+fn arena(b: &mut Body, n: usize) -> Local {
+    stmts(b).filter_map(|s| if let StmtKind::ArenaCreateDynamic { dst, .. } = &s.kind { Some(*dst) } else { None }).nth(n).expect("a dynamic arena")
+}
+
+fn root(b: &mut Body, of: Local, by: ArenaTarget) {
+    let mut n = 0;
+    for s in stmts(b) {
+        if let StmtKind::RegisterStrongRoot { owner, arena } = &mut s.kind {
+            if *arena == of {
+                (*owner, n) = (by.clone(), n + 1);
+            }
+        }
+    }
+    assert_eq!(n, 1, "one root of the arena");
+}
+
+fn at(b: &Body, pick: impl Fn(&Statement) -> bool) -> (usize, usize) {
+    b.blocks.iter().enumerate().find_map(|(i, x)| x.stmts.iter().position(&pick).map(|j| (i, j))).expect("the statement to edit")
+}
+
+fn named(b: &Body, name: &str) -> Local {
+    Local(b.locals.iter().position(|l| l.name.as_deref() == Some(name)).expect("the variable") as u32)
+}
+
+fn is_rehome(s: &Statement) -> bool {
+    matches!(&s.kind, StmtKind::Ref(RefOp::Rehome { value: Operand::Move(_), .. }))
+}
+
+fn insert(b: &mut Body, (i, j): (usize, usize), kind: StmtKind) {
+    let like = b.blocks[i].stmts[j].clone();
+    b.blocks[i].stmts.insert(j, Statement { kind, debug: None, ..like });
+}
+
+/// Takes every rehome out: what was made from one is made from its source.
+fn without_rehome(b: &mut Body) {
+    while let Some((i, j)) = b.blocks.iter().enumerate().find_map(|(i, x)| x.stmts.iter().position(is_rehome).map(|j| (i, j))) {
+        let StmtKind::Ref(RefOp::Rehome { dst, value: Operand::Move(from), .. }) = b.blocks[i].stmts.remove(j).kind else { unreachable!() };
+        for s in &mut b.blocks[i].stmts[j..] {
+            if let StmtKind::Assign(_, Rvalue::Use(Operand::Move(p))) = &mut s.kind {
+                if *p == dst {
+                    *p = from.clone();
+                }
+            }
+        }
+    }
+}
+
+fn observation(b: &mut Body) -> Local {
+    stmts(b).find_map(|s| if let StmtKind::Observe { obs, .. } = &s.kind { Some(*obs) } else { None }).expect("an observation")
+}
+
+const ARENA_ENDS: &str = "whose kind it carries at the end of r1";
+
+#[test]
+fn a_root_counts_until_its_last_owner_ends() {
+    let own = |b: &mut Body, by| {
+        let a = arena(b, 1);
+        root(b, a, by);
+    };
+    accepted(ROOTED, |_| {});
+    refused(ROOTED, |b| own(b, ArenaTarget::Current), ARENA_ENDS);
+    // Rooted by the other arena, which is rooted outside, or in the block.
+    let chained = |b: &mut Body| {
+        let first = arena(b, 0);
+        own(b, ArenaTarget::Fresh(first.0));
+    };
+    accepted(ROOTED, chained);
+    refused(ROOTED, |b| (chained(b), { let first = arena(b, 0); root(b, first, ArenaTarget::Current) }).1, ARENA_ENDS);
+}
+
+#[test]
+fn a_new_instance_of_the_arena_does_not_keep_an_object_of_the_one_before() {
+    refused(
+        ROOTED,
+        |b| {
+            let a = arena(b, 1);
+            root(b, a, ArenaTarget::Current);
+            // Right before the read, `o` is an object of the first instance: the new one is rooted outside.
+            let o = named(b, "o");
+            let (i, j) = at(b, |s| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if p.local == o && !p.is_bare()));
+            insert(b, (i, j), StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: a });
+            insert(b, (i, j), StmtKind::ArenaCreateDynamic { dst: a, parent: ArenaTarget::Root, scoped: false });
+        },
+        ARENA_ENDS,
+    );
+}
+
+#[test]
+fn an_object_of_unknown_origin_ends_with_the_block_that_got_it() {
+    let block = "    val r: ArenaRef<Node> = if (true) {\n        val o = same(Node(7, None))\n        val h: ArenaRef<Node> = o\n        o.me = h\n        o.me\n    } else { None }\n    return idOf(r)\n}\n";
+    refused(block, without_rehome, ARENA_ENDS);
+    // The outer variable takes the object of the block, whatever its declaration says.
+    accepted(TWO_OWNERS, |_| {});
+    refused(
+        TWO_OWNERS,
+        |b| {
+            let (o, q) = (named(b, "o"), named(b, "q"));
+            let read = at(b, |s| s.region != RegionId(0) && matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if p.local == o && !p.is_bare()));
+            insert(b, read, StmtKind::Assign(Place::local(o), Rvalue::Use(Operand::Copy(Place::local(q)))));
+        },
+        ARENA_ENDS,
+    );
+}
+
+#[test]
+fn a_handle_does_not_cross_the_reset_of_the_region_its_object_ends_with() {
+    accepted(LOOP, |_| {});
+    refused(
+        LOOP,
+        |b| {
+            let r = named(b, "r");
+            let (i, j) = at(b, |s| s.region != RegionId(0) && matches!(&s.kind, StmtKind::Ref(RefOp::Store { slot, .. }) if *slot == Place::local(r)));
+            let store = b.blocks[i].stmts.remove(j);
+            let (i, j) = at(b, |s| matches!(s.kind, StmtKind::RegionReset { .. }));
+            b.blocks[i].stmts.insert(j + 1, store);
+        },
+        "whose kind it carries at the reset of r1",
+    );
+}
+
+#[test]
+fn an_observed_object_is_kept_by_its_observation_and_no_longer() {
+    accepted(OBSERVED, |_| {});
+    refused(OBSERVED, without_rehome, "outlives it at the end of r1");
+    let release_first = |b: &mut Body| {
+        let obs = observation(b);
+        b.blocks.iter_mut().for_each(|x| x.stmts.retain(|s| s.kind != StmtKind::ObservationRelease(obs)));
+        let rehome = at(b, is_rehome);
+        insert(b, rehome, StmtKind::ObservationRelease(obs));
+    };
+    refused(OBSERVED, release_first, "and outlives its release");
+    accepted(SAFE, |_| {});
+    refused(SAFE, without_rehome, "and outlives its release");
+    refused(SAFE, release_first, "and outlives its release");
+}
+
+/// The read of the variable `t` in the block.
+fn read_of_t(b: &Body) -> (usize, usize) {
+    let t = named(b, "t");
+    at(b, |s| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if *p == Place::local(t)))
+}
+
+#[test]
+fn a_new_observation_in_the_slot_does_not_renew_what_the_old_one_kept() {
+    accepted(HELD, |_| {});
+    let release = |b: &mut Body| {
+        let (obs, read) = (observation(b), read_of_t(b));
+        insert(b, read, StmtKind::ObservationRelease(obs));
+    };
+    refused(HELD, release, "is read after observation");
+    // The slot is taken again, by an observation that does hold its pin: `t` is still from the first one.
+    refused(
+        HELD,
+        |b| {
+            release(b);
+            let mut again = stmts(b).find(|s| matches!(s.kind, StmtKind::Observe { .. })).unwrap().kind.clone();
+            if let StmtKind::Observe { value, .. } = &mut again {
+                *value = Operand::Copy(Place::local(named(b, "m")));
+            }
+            let read = read_of_t(b);
+            insert(b, read, again);
+        },
+        "is read after observation",
+    );
+}
+
+#[test]
+fn in_a_loop_the_slot_of_an_observation_is_new_each_time() {
+    accepted(OBSERVED_IN_LOOP, |_| {});
+    // The next iteration reads what the one before got, first thing after it observed again.
+    refused(
+        OBSERVED_IN_LOOP,
+        |b| {
+            let (i, j) = read_of_t(b);
+            let (read, store) = (b.blocks[i].stmts.remove(j), b.blocks[i].stmts.remove(j));
+            let (i, j) = at(b, |s| matches!(s.kind, StmtKind::ObservationRegister { .. }));
+            b.blocks[i].stmts.splice(j + 1..j + 1, [read, store]);
+            // On the way into the loop `t` is `None`.
+            let (t, start) = (named(b, "t"), at(b, |s| s.kind == StmtKind::RegionEnter(RegionId(0))));
+            insert(b, (start.0, start.1 + 1), StmtKind::Assign(Place::local(t), Rvalue::Use(Operand::Const(Const::None))));
+        },
+        "is read after observation",
+    );
+}
