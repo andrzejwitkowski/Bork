@@ -397,6 +397,10 @@ impl Verifier<'_> {
     /// moved over from another captured variable is judged by what `x` still holds when the body returns. Whole-value copies and
     /// moves keep both what a value holds and the home of the object it names. A literal without captures is a constant.
     /// Aliases through fields, results and containers are not followed (#573).
+    ///
+    /// Transitional, not the model of how long an environment lives. What a program needs is that the environment outlives every
+    /// use through `x`; asking for `home(x)` itself is today's placement policy, sufficient and stricter. #573 takes the whole
+    /// question over and removes this rule, so that there is one source of truth.
     fn check_env_homes(&mut self) {
         let body = self.body;
         // The captures are the first arguments.

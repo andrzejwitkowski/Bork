@@ -58,11 +58,39 @@ In PR B:
   the builder named before: `bork check` answers as on `ee347c5` for every `.bork` file of the repository.
 - Aliases through fields, results, parameters and containers, and how long an environment lives once it leaves the body,
   stay with #573.
-- Still wrong, as on `ee347c5`: an object or a closure of the writing body taken by value into the closure it puts into a
-  captured variable (`val o = N(5); cb = move (o) { -> o.id }`) is read after it is freed. The environment is in the
-  right arena; what it holds is not. The nearest open issue is #578.
+- Two more `bork build` verdicts differ from `ee347c5`. A writing closure that moves a captured object into the closure
+  it stores (`val o = N(5); val g = { -> cb = move (o) { -> o.id } }`), with `o` in a block or at the top level, built
+  there and read freed memory under `-g`; it is now refused with the message `bork check` already gave on `ee347c5`. At
+  the top level the program is valid and the refusal is imprecise (#589).
 - Cost of the check (`verify_with` over all bodies, release, minimum of 15, two rounds, against `ee347c5`): a program of
   1601 bodies without closures within noise, the corpus (495 programs) +1.3 to +1.7 %, 400 writing closures +2.8 to +3.0 %.
+
+## Known use after free that this work does not fix
+
+Measured on `ee347c5` and on `2df1f66`, debug build with the lease audit; each is in the named issue with its program.
+
+| shape | on both | owner |
+|---|---|---|
+| a closure moved by value: `cb = move (f) { -> f() }`, in a block or through a writing closure | invalid read | #583 |
+| `b = move a`, `a` holding a capturing closure, `b` captured by address | invalid read; where both are captured by the writer, now refused with an internal error | #583 |
+| an object, an object holding a closure or a `Vec` of the writing body, moved into the closure it stores in a captured variable | invalid read | #589 |
+
+The last row is not #578 (no argument is involved) and not #583 (nothing forgets to copy: `handle_move_ok` answers that
+the source outlives `home(x)`, because `outlives` reads it as the region of `x`'s parameter in this body).
+
+Edited plans (`cases.tsv`, the `_scoped` rows, run with `../569/e0.rs` on `2df1f66`): only `s7_returns_scoped` is
+refused. The criterion of #565 that asks the verifier to refuse them is moved to #533.
+
+## The verifier rule is transitional
+
+`EnvHomes` (`mir/verify.rs`) knows one body and whole values. The requirement on a program is that an environment
+outlives every use through the variable it was put into; the rule asks for the variable's `home` itself, which is today's
+placement policy, sufficient and stricter. A plan that merged arenas or chose a longer-lived one would be refused, never
+wrongly accepted. #573 replaces the rule with a check of the lifetime relation and removes it.
+
+The change adds no decision on the kind of a reference (`Ref`, `ArenaRef`, `AdapRef`) and nothing to adaptive tracking,
+so it asks nothing of automatic classification, of removing `AdapRef` from the language or of proving tracking
+unnecessary.
 
 ## A write through a closure makes no edge
 
