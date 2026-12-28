@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""#591, PR A: each mutation breaks one rule and has to turn the named test red.
+
+Run in a clean worktree, as one guarded job: `scripts/guarded.sh python3 docs/mir/data/591/mutate.py [number..]`. The runner, and what it
+takes for `caught`, is that of #565."""
+import importlib.util
+import pathlib
+
+spec = importlib.util.spec_from_file_location("mutate_565", pathlib.Path(__file__).parent.parent / "565/mutate.py")
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+LEASE, ENDS = "src/mir/lease.rs", "src/mir/lease/ends.rs"
+LEAVE, OWN, MOD = "src/mir/build/leave.rs", "src/mir/build/own.rs", "src/mir/build/mod.rs"
+
+
+def mir(name):
+    return ["cargo", "test", "--no-default-features", "--test", "block_values", name], {}, name
+
+
+def unit(name):
+    return ["cargo", "test", "--no-default-features", "--lib", name], {}, name
+
+
+def runs(names):
+    return ["cargo", "test", "--features", "codegen", "--test", "block_values", "every_fixture"], {"BLOCK_VALUES": names}, "every_fixture_runs_clean_in_all_modes"
+
+
+ONCE = "only_a_handle_that_would_end_with_the_block_is_handed_out_and_only_once"
+SLOT = "a_new_observation_in_the_slot_does_not_renew_what_the_old_one_kept"
+REACHED = "what_is_reached_from_an_observed_object_depends_on_the_observation_too"
+IF = "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of) {"
+
+runner.MUTATIONS = [
+    # --- the verifier ---
+    ("a join keeps only what both paths know", ENDS,
+     "        if !b.contains_key(l) {\n            ends.extend(unknown_end());\n        }\n    }\n    out\n",
+     "        let _ = ends;\n    }\n    out.retain(|l, _| a.contains_key(l) && b.contains_key(l));\n    out\n", unit("a_join_with_a_path_that_knows_nothing_keeps_every_obligation")),
+    ("a path without an entry adds nothing", ENDS,
+     "out.entry(*l).or_insert_with(unknown_end).extend(ends);", "out.entry(*l).or_default().extend(ends);", unit("a_join_with_a_path_that_knows_nothing_keeps_every_obligation")),
+    ("a pin that ended stays a pin", ENDS,
+     "        ends.insert(End::Gone(o));", "        ends.insert(End::Pin(o));", unit("a_pin_that_ended_does_not_come_back_with_the_slot")),
+    ("a root counts, whoever ends it", LEASE,
+     ".map(|last| last.into_iter().chain([o]).collect()),", ".map(|_| Tg::from([o])),", mir("a_root_counts_until_its_last_owner_ends")),
+    ("the instance of the arena is not asked for", LEASE,
+     "let kept: Option<Tg> = match self.proven_place_owner(st, &Place::local(b)) {", "let kept: Option<Tg> = match st.f.get(&b).copied() {", mir("a_new_instance_of_the_arena_does_not_keep_an_object_of_the_one_before")),
+    ("what the object was made from is left out", LEASE,
+     "        c.extend(made_from.into_iter().flatten());\n", "", mir(REACHED)),
+    ("nothing known is no obligation", LEASE,
+     "            c.extend(self.body.local(b).map(|d| End::Arena(self.eff(d.region))));\n        }\n        c\n    }\n\n    /// What reading",
+     "        }\n        c\n    }\n\n    /// What reading", mir("the_region_of_the_variable_is_what_is_left")),
+    ("a copy of an object forgets where it is from", LEASE,
+     "            } else if let Some(p) = src_place.filter(|_| self.is_object(dst.local)) {", "            } else if let Some(p) = src_place.filter(|_| false) {", mir("an_object_of_unknown_origin_ends_with_the_block_that_got_it")),
+    ("a call result is no argument", LEASE,
+     "_ => args.iter().filter_map(Operand::place).filter(|p| self.is_object(p.local))", "_ => args.iter().filter_map(Operand::place).filter(|_| false)", mir(REACHED)),
+    ("a payload is as good as anything", LEASE,
+     "            TermKind::Match { scrutinee, .. } => self.object_ends(st, scrutinee.local),\n", "", mir(REACHED)),
+    ("an observed object is kept by nothing in particular", LEASE,
+     "                g.carrier = Some(BTreeSet::from([End::Pin(*obs)]));\n", "", mir("an_observed_object_is_kept_by_its_observation_and_no_longer")),
+    ("a release does not end the observation", LEASE,
+     "            StmtKind::ObservationRelease(o) => Self::end_observation(st, *o, \"its release\", rep, si),\n", "", mir("an_observed_object_is_kept_by_its_observation_and_no_longer")),
+    ("nor does the end of its region", LEASE,
+     "        for o in ending {\n", "        for o in ending.into_iter().filter(|_| false) {\n", mir("an_observed_object_is_kept_by_its_observation_and_no_longer")),
+    ("nor a new one in the slot", LEASE,
+     "            StmtKind::Observe { obs, .. } => Self::end_observation(st, *obs, \"it: the slot is taken again\", rep, si),\n", "", mir(SLOT)),
+    ("a read does not ask whether the observation is over", LEASE,
+     "        for o in c.iter().filter_map(|e| if let End::Gone(o) = e { Some(o) } else { None }) {", "        for o in c.iter().filter_map(|e| if let End::Gone(o) = e { Some(o) } else { None }).filter(|_| false) {", mir("in_a_loop_the_slot_of_an_observation_is_new_each_time")),
+    # --- the builder ---
+    ("nothing out of an `if`", LEAVE, IF, "for v in std::iter::once(then_block).chain(else_block).filter_map(value_of).filter(|_| false) {", runs("if_field")),
+    ("nothing out of a `when`", LEAVE,
+     "for v in arms.iter().filter_map(|a| value_of(&a.body)) {", "for v in arms.iter().filter_map(|a| value_of(&a.body)).filter(|_| false) {", runs("when_field")),
+    ("nothing out of `?:`", LEAVE,
+     "                self.note_leaf(lhs, at);\n                self.note_leaf(rhs, at);\n", "                let _ = (lhs, rhs);\n", runs("elvis_left,elvis_right")),
+    ("an inner block has the last word", LEAVE,
+     "if self.tcx.is_managed_ref(e.ty) && !self.leaves.contains_key(&e.id) {", "if self.tcx.is_managed_ref(e.ty) {", mir(ONCE)),
+    ("the handle is made for the place the value goes to", LEAVE,
+     "self.materialize(op, e.ty, &ArenaTarget::Region(at.region), span_of(e))", "self.materialize(op, e.ty, &self.sink.clone(), span_of(e))", mir(ONCE)),
+    ("every object ends with the block", LEAVE,
+     " || self.outlives_block(receiver, at) {", " {", mir(ONCE)),
+    ("no object ends with the block", LEAVE,
+     " || self.outlives_block(receiver, at) {", " || self.origin(receiver).is_some() {", mir(ONCE)),
+    ("a name of the block counts as one from before it", LEAVE,
+     "self.scopes[..at.scopes].iter()", "self.scopes.iter()", mir(ONCE)),
+    ("a payload has no origin", OWN,
+     "                self.note_origin(b.local, scrutinee);\n", "", mir(ONCE)),
+    ("the handle is made before the side is picked", OWN,
+     "            let is_none = self.temp(self.bool_ty);\n", "            let l = self.settle(lhs, l)?;\n            let is_none = self.temp(self.bool_ty);\n", mir("a_side_of_elvis_is_picked_before_its_handle_is_made")),
+]
+
+if __name__ == "__main__":
+    runner.main()

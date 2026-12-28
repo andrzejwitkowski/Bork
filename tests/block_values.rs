@@ -375,6 +375,23 @@ fn an_object_of_unknown_origin_ends_with_the_block_that_got_it() {
     );
 }
 
+/// An object nothing at all is known about: `o` is there on one path only, so not even its assignment counts.
+#[test]
+fn the_region_of_the_variable_is_what_is_left() {
+    let block = "    val r: ArenaRef<Node> = if (true) {\n        val o = Node(7, None)\n        val h: ArenaRef<Node> = o\n        o.me = h\n        o.me\n    } else { None }\n    return idOf(r)\n}\n";
+    accepted(block, |_| {});
+    refused(
+        block,
+        |b| {
+            // A buffer operation is no source of an object: whatever it leaves in `o` has no fact.
+            let o = named(b, "o");
+            let read = at(b, |s| matches!(&s.kind, StmtKind::Ref(RefOp::Clone { src: Operand::Copy(p), .. }) if p.local == o && !p.is_bare()));
+            insert(b, read, StmtKind::Promote { dst: Place::local(o), src: Place::local(o), arena: ArenaTarget::Region(RegionId(0)) });
+        },
+        ARENA_ENDS,
+    );
+}
+
 #[test]
 fn a_handle_does_not_cross_the_reset_of_the_region_its_object_ends_with() {
     accepted(LOOP, |_| {});
