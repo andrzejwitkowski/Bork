@@ -1,0 +1,16 @@
+// diag: `g` keeps an argument it is called with
+class N { id: i32 }
+class Inner { n: N }
+fun set(h: Inner, x: N) { h.n = move x }
+fun give(c: (N) -> i32): i32 {
+    val n = N(7)
+    return c(move n)
+}
+fun outer(c: (N) -> i32): i32 { return give(move c) }
+fun main(): i32 {
+    val keep = Inner(N(0))
+    val g: (N) -> i32 = move (keep) { x -> val old = keep.n.id
+        set(keep, move x)
+        old }
+    return outer(move g)
+}

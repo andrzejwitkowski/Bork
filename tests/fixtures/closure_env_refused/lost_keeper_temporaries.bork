@@ -1,0 +1,14 @@
+// diag: `g` keeps an argument it is called with
+// Ran clean before #589; refused until #575 can show it safe (group E). Expected then: the exit code below.
+// exit: 7
+class N { id: i32 }
+class Inner { n: N }
+fun apply(f: FnMut(N) -> i32): i32 {
+    val a = f(N(7))
+    return f(N(3)) }
+fun main(): i32 {
+    val keep = Inner(N(0))
+    val g: FnMut(N) -> i32 = move (keep) { x -> val old = keep.n.id
+        keep.n = move x
+        old }
+    return apply(move g) }

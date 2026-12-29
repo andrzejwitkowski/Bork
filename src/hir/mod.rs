@@ -198,6 +198,8 @@ pub struct HirCapture {
     pub name: String,
     pub ty: TyId,
     pub mode: CaptureMode,
+    /// The name in the `move (..)` list, for diagnostics.
+    pub span: Option<crate::span::Span>,
 }
 
 pub use crate::ty::ClosureKind;

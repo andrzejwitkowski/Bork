@@ -1,0 +1,13 @@
+// diag: `o` cannot be kept by a closure
+class N { id: i32 }
+class Tk { go: () -> i32 }
+fun main(): i32 {
+    var t = Tk({ -> 1 })
+    val g = { ->
+        val o = N(5)
+        t = Tk(move (o) { -> o.id })
+    }
+    g()
+    val z = N(9)
+    return t.go()
+}

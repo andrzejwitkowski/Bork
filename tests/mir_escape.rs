@@ -162,3 +162,18 @@ fn what_lives_long_enough_or_is_not_held_stays_accepted() {
     accepted("field of a returned var", &top("fun f(): Inner { var x = Inner(Node(0))\n x.n = Node(7)\n return x }", "var h = Holder(Inner(Node(0)))\n if (true) { h.b = f() }\n return h.b.n.id"));
     accepted("reference handed back", "class Node { id: i32 }\nclass C { r: ArenaRef<Node> }\nfun same(r: ArenaRef<Node>): ArenaRef<Node> { return r }\nfun main(): i32 { var c = C(None)\n if (true) { val n = Node(7)\n val a: ArenaRef<Node> = n\n c.r = same(a) }\n return 0 }\n");
 }
+
+/// #589: what a closure in a captured variable, a field or a callback holds. `lost_*`, `cb_call` and `move_mv_object` ran
+/// clean before and are accepted losses (#573, #575).
+#[test]
+fn closure_environment_fixtures_are_refused_with_their_diagnostic() {
+    let mut files = Vec::new();
+    collect(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closure_env_refused"), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let source = fs::read_to_string(&file).unwrap();
+        let wanted = source.lines().next().and_then(|l| l.strip_prefix("// diag: ")).unwrap();
+        let found: Vec<_> = bork::frontend::check(&source).diagnostics.into_iter().map(|d| (d.span.map_or(0, |s| s.start), d.message)).collect();
+        assert!(found.iter().any(|(at, m)| m.contains(wanted) && *at > 0), "{}: {found:?}", file.display());
+    }
+}

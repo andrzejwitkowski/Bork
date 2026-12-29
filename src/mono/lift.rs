@@ -106,7 +106,11 @@ fn lift_one(outer_span: crate::span::Span, outer_source: Option<&'static str>, n
     };
     let values = captures
         .iter()
-        .map(|c| HirExpr::new(HirExprKind::Ident { name: c.name.clone(), use_kind: use_kind(c) }, c.ty))
+        .map(|c| {
+            let mut value = HirExpr::new(HirExprKind::Ident { name: c.name.clone(), use_kind: use_kind(c) }, c.ty);
+            value.span = c.span;
+            value
+        })
         .collect();
     let mut make = HirExpr::new(HirExprKind::MakeClosure { function: name, captures: values, modes: env_modes, is_move }, ty);
     make.span = span;

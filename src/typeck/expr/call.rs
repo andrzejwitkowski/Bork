@@ -591,7 +591,13 @@ fn check_closure_body(
         let names: Vec<(String, TyId)> = used.iter().map(|(n, t, _)| (n.clone(), *t)).collect();
         check_capture_list(listed, &names, env);
     }
-    let captures: Vec<HirCapture> = used.into_iter().map(|(name, ty, mode)| HirCapture { name, ty, mode }).collect();
+    let captures: Vec<HirCapture> = used
+        .into_iter()
+        .map(|(name, ty, mode)| {
+            let span = closure.captures.iter().flatten().find(|listed| listed.name == name).map(|listed| listed.span);
+            HirCapture { name, ty, mode, span }
+        })
+        .collect();
     // Its own closure type, like a positional closure, so a view stays a view and its kind is kept.
     let ty = env.tcx.closure(param_tys.to_vec(), closure_ret, kind, closure.is_move, captures.iter().map(|c| c.ty).collect());
     if let crate::ty::TyData::Closure { id: cid, .. } = *env.tcx.data(ty) {

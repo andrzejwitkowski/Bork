@@ -73,7 +73,7 @@ impl<'a> FnBuilder<'a> {
     }
 
     /// Where `move` of a closure has to leave its environment; `None`: the destination takes the handle, as before (#583).
-    /// An object is not a destination: a copy would hide from `mir::escape` what the environment holds (#589). A raw
+    /// An object is not a destination: a copy would hide from `mir::escape` what the environment holds (#573). A raw
     /// `ResultSink` is `materialize_returned_local`'s.
     fn move_env_arena(&self) -> Option<ArenaTarget> {
         match &self.sink {
@@ -94,7 +94,10 @@ impl<'a> FnBuilder<'a> {
     fn move_handle(&mut self, place: Place, span: Span) -> Res<Operand> {
         let ok = self.handle_move_ok(&place, &self.sink.clone());
         if !ok {
-            return Err(BuildError::unsupported(Capability::MoveEscapesArena, span));
+            let captured = |l: Local| (l.0 as usize).checked_sub(1).is_some_and(|k| k < self.function.env_modes.len());
+            let between = captured(place.local) && matches!(self.sink, ArenaTarget::Home(h) if self.holds_captured(h));
+            let capability = if between { Capability::CaptureOrderUnknown } else { Capability::MoveEscapesArena };
+            return Err(BuildError::unsupported(capability, span));
         }
         Ok(Operand::Move(place))
     }
@@ -129,8 +132,10 @@ impl<'a> FnBuilder<'a> {
                     }
                     return Ok(Operand::Move(place));
                 }
-                // A `Vec` that cannot be passed on as a handle (it would die before its new owner) is copied instead.
-                if self.moves_handle(e.ty) && !(t.is_vec(e.ty) && !self.handle_move_ok(&place, &self.sink.clone())) {
+                // A `Vec` that cannot be passed on as a handle (it would die before its new owner) is copied instead; so is
+                // one for a captured variable, whose arena is no region of this body.
+                let captured = matches!(self.sink, ArenaTarget::Home(h) if self.holds_captured(h));
+                if self.moves_handle(e.ty) && !(t.is_vec(e.ty) && (captured || !self.handle_move_ok(&place, &self.sink.clone()))) {
                     return self.move_handle(place, span);
                 }
                 if !(t.is_nullable(e.ty) || t.is_string(e.ty) || t.is_array(e.ty) || t.is_vec(e.ty)) {

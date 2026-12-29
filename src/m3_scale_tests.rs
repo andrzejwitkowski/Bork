@@ -1286,7 +1286,7 @@ fn gate_w19_move_caps_implicit_move_blocks_linear() {
         assert!(w.hir_nodes_visited >= n * 3 && w.caps_emitted >= n && w.elems_copied == 0, "W19 mixed N={n}: {w:?}");
         mixed.push((n, w));
 
-        let cap_x = || vec![crate::hir::HirCapture { name: "x".into(), ty: fnonce, mode: crate::hir::CaptureMode::InPlace }];
+        let cap_x = || vec![crate::hir::HirCapture { name: "x".into(), ty: fnonce, mode: crate::hir::CaptureMode::InPlace, span: None }];
 
         // 7. N nested `move` closures capturing `x`, with 1 implicit MoveBlock at the leaf.
         let mut cur = mk_block(vec![HirStmt::MoveBlock { captures: None, body: mk_block(vec![HirStmt::Expr(ident_expr("x"))]) }]);

@@ -73,7 +73,7 @@ Measured on `ee347c5` and on `2df1f66`, debug build with the lease audit; each i
 |---|---|---|
 | a closure moved by value: `cb = move (f) { -> f() }`, in a block or through a writing closure | invalid read | #583 |
 | `b = move a`, `a` holding a capturing closure, `b` captured by address | invalid read; where both are captured by the writer, now refused with an internal error | #583 |
-| an object, an object holding a closure or a `Vec` of the writing body, moved into the closure it stores in a captured variable | invalid read | #589 |
+| an object or an object holding a closure of the writing body, moved into the closure it stores in a captured variable (a `Vec` is copied) | refused by `check` | #589 |
 
 The last row is not #578 (no argument is involved) and not #583 (nothing forgets to copy: `handle_move_ok` answers that
 the source outlives `home(x)`, because `outlives` reads it as the region of `x`'s parameter in this body).

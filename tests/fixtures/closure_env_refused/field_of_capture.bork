@@ -1,0 +1,12 @@
+// diag: `t` is freed before the value that stores it
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    val g = { ->
+        val k = 5
+        val t: () -> i32 = move (k) { -> k }
+        h.cb = move t
+    }
+    g()
+    return h.cb()
+}

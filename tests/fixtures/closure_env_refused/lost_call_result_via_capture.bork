@@ -1,0 +1,14 @@
+// diag: the closure returned by `wrap` cannot be stored in a captured variable
+// Ran clean before #589; refused until #573 can show it safe (group B). Expected then: the exit code below.
+// exit: 5
+class N { id: i32 }
+fun wrap(o: N): () -> i32 { return move (o) { -> o.id } }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val o = N(5)
+    val x = wrap(move o)
+    val g = { -> cb = move x }
+    g()
+    val z = N(9)
+    return cb()
+}

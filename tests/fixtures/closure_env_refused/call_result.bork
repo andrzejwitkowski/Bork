@@ -1,0 +1,13 @@
+// diag: the closure returned by `wrap` cannot be stored in a captured variable
+class N { id: i32 }
+fun wrap(o: N): () -> i32 { return move (o) { -> o.id } }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val g = { ->
+        val o = N(5)
+        cb = wrap(move o)
+    }
+    g()
+    val z = N(9)
+    return cb()
+}

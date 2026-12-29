@@ -1,0 +1,20 @@
+// diag: keeps an argument it is called with
+class N { id: i32 }
+class Inner { n: N }
+fun set(h: Inner, x: N) { h.n = move x }
+fun give(c: (N) -> i32): i32 {
+    val n = N(7)
+    return c(move n)
+}
+fun main(): i32 {
+    val keep = Inner(N(0))
+    var v = Vec::<(N) -> i32>()
+    v.push(move (keep) { x ->
+        val old = keep.n.id
+        set(keep, move x)
+        old })
+    val c = v[0]
+    val a = give(c)
+    val last = v[0]
+    return last(N(1))
+}

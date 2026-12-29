@@ -1,0 +1,11 @@
+// diag: `t` cannot be kept by a closure
+// Ran clean before #589; refused until #573 can show it safe (group D). Expected then: the exit code below.
+// exit: 5
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val k = 5
+    val t: () -> i32 = move (k) { -> k }
+    val g = { -> cb = move (t) { -> t() } }
+    g()
+    return cb()
+}

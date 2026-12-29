@@ -1,0 +1,13 @@
+// diag: `o` cannot be kept by a closure
+class N { id: i32 }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val g: FnMut() -> i32 = move (cb) { ->
+        val old = cb()
+        val o = N(old + 4)
+        cb = move (o) { -> o.id }
+        old }
+    val a = g()
+    val z = N(9)
+    return g()
+}

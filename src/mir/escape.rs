@@ -41,6 +41,9 @@ pub enum Dst {
     Ret,
     /// The result holds it.
     InRet,
+    /// The callable argument may outlive the call, or be called with an object this body made. Absent from a listed
+    /// body's settled summary only if neither happens.
+    Kept,
 }
 
 /// For each body (by name) what it does with what it is given, directly or through its calls. The only escape contract of
@@ -96,7 +99,7 @@ const LOCAL: u8 = 2;
 enum Made<'a> {
     Alloc(&'a ArenaTarget),
     Closure(&'a ArenaTarget, bool),
-    /// A closure read from a buffer: no depth is known (its environment is #589).
+    /// A closure read from a buffer: no depth is known (its environment is #573's).
     Load(Local),
     /// `sink` is `hidden[1]`: the builder pushes the caller parent first and the result sink only if there is one.
     Call { sink: Option<&'a ArenaTarget>, callable: bool },
@@ -242,7 +245,7 @@ impl<'a> Cx<'a> {
     }
 
     /// What the argument `p` holds that a callee may write into: nothing through a read-only borrow. Not closure
-    /// environments (#589). The links in `skip` are not followed.
+    /// environments (#573). The links in `skip` are not followed.
     fn below(&self, f: &Facts, p: &Place, skip: &Edges) -> Set {
         if place_ty(self.body, self.tcx, p).is_some_and(|ty| self.tcx.is_ref(ty) && !self.tcx.is_rw_ref(ty)) {
             return Set::new();
@@ -327,6 +330,7 @@ impl<'a> Cx<'a> {
                         f.may(p.local, &v);
                     }
                 }
+                Dst::Kept => {}
                 Dst::Ret | Dst::InRet => {
                     let Some((b, dest)) = result else { continue };
                     let (res, content) = (Obj::Res(b), Obj::Content(b));
@@ -544,11 +548,24 @@ impl<'a> Cx<'a> {
             _ => None,
         };
         let held = |from: &Set| -> Set { f.walk(&from.iter().flat_map(|o| f.holds.get(o).into_iter().flatten().copied()).collect(), false, &none) };
+        let left = leaves(self.body);
         for j in 0..self.args.len() as u32 {
             for (root, dst) in [(Obj::Arg(j), Dst::Arg(j)), (Obj::Under(j), Dst::Under(j))] {
                 // Argument `j` into itself says nothing. What it holds, stored into something else it holds, does: that may be
                 // the older one. (`j` itself cannot go into what it holds: a by-value layout has no cycle.)
                 out.extend(held(&Set::from([root])).into_iter().filter_map(param).filter(|&(s, i)| i != j || (s, dst) == (Src::Under(j), Dst::Under(j))).map(|(s, _)| (s, dst)));
+            }
+            if self.body.local(self.args[j as usize]).is_some_and(|d| self.tcx.is_callable(d.ty)) {
+                let is = |l: Local| f.of(l).contains(&Obj::Arg(j));
+                let handed_on = left.iter().any(|&(_, l, to)| {
+                    is(l) && to.is_none_or(|(c, k)| self.stores.get(c).is_none_or(|p| p.contains(&(Src::Arg(k), Dst::Kept))))
+                });
+                let given_own = self.body.blocks.iter().any(|b| matches!(&b.term, Some(Terminator { kind: TermKind::CallClosure { callee, args, .. }, .. })
+                    if callee.place().is_some_and(|c| is(c.local))
+                        && args.iter().filter_map(Operand::place).any(|a| self.val(&f, a).iter().any(|&o| param(o).is_none() && !self.synthetic(&f, o)))));
+                if handed_on || given_own {
+                    out.insert((Src::Arg(j), Dst::Kept));
+                }
             }
             if self.body.env_modes.get(j as usize) == Some(&CaptureMode::ByAddress) {
                 let variable = f.walk(&f.of(self.args[j as usize]), false, &none);
@@ -572,6 +589,49 @@ impl<'a> Cx<'a> {
         }
         (out, open)
     }
+}
+
+/// `T` behind `T?`.
+fn peeled(tcx: &TyCtx, ty: TyId) -> TyId {
+    if tcx.is_nullable(ty) { tcx.enum_args(ty).and_then(|(_, a)| a.first().copied()).unwrap_or(ty) } else { ty }
+}
+
+/// A copy of `ty` duplicates it: a scalar, text, a reference (its lease is its own), or an array of those.
+fn plain(tcx: &TyCtx, ty: TyId) -> bool {
+    let ty = peeled(tcx, ty);
+    tcx.is_managed_ref(ty) || !(tcx.holds_object(ty) || tcx.is_callable(ty) || tcx.array_elem(ty).is_some_and(|e| !plain(tcx, e)))
+}
+
+/// Every use of a local other than being called or copied into a plain local of this body; for an argument of a direct
+/// call, the callee and the position. Read off the exhaustive MIR walkers, so a use nobody listed is a leak.
+fn leaves<'b>(body: &'b Body) -> Vec<(Span, Local, Option<(&'b str, u32)>)> {
+    let captures: Vec<usize> = body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).map(|(i, _)| i).take(body.env_modes.len()).collect();
+    let capture = |l: Local| captures.contains(&(l.0 as usize));
+    let plain_local = |d: &Place| d.is_bare() && d.local != body.ret && !capture(d.local);
+    let read = |u: Use<'_>| match u {
+        Use::Op(o) => o.place().map(|p| p.local),
+        Use::Read(p) | Use::Consume(p) => Some(p.local),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for block in &body.blocks {
+        for (si, s) in block.stmts.iter().enumerate() {
+            match &s.kind {
+                StmtKind::Assign(d, Rvalue::Use(_) | Rvalue::Cast(..)) | StmtKind::Move { dst: d, .. } | StmtKind::CopyInto { dst: d, .. } | StmtKind::Borrow { dst: d, .. } if plain_local(d) => {}
+                kind => {
+                    let at = located(block, si);
+                    kind.walk(&mut |u| out.extend(read(u).map(|l| (at, l, None))));
+                }
+            }
+        }
+        let Some(t) = &block.term else { continue };
+        match &t.kind {
+            TermKind::Call { callee, args, .. } => out.extend(args.iter().enumerate().filter_map(|(i, a)| a.place().map(|p| (t.span, p.local, Some((callee.as_str(), i as u32)))))),
+            TermKind::CallClosure { args, .. } => out.extend(args.iter().filter_map(Operand::place).map(|p| (t.span, p.local, None))),
+            kind => kind.walk(&mut |u| out.extend(read(u).map(|l| (t.span, l, None)))),
+        }
+    }
+    out
 }
 
 pub fn stores_of(bodies: &[&Body], tcx: &TyCtx) -> Stores {
@@ -750,7 +810,7 @@ struct Judge<'c, 'a> {
     at: HashMap<(u32, usize), Vec<RegionId>>,
     /// The objects a local is known to be: allocations, closure literals and callable call results, through whole-local
     /// copies and borrows. The rule from before #578 judges these only: it is kept for callables (the lifetime of their
-    /// environments is #589, E2d takes it over), for what a callback nothing is known about is handed, and for the loop
+    /// environments is #573's), for what a callback nothing is known about is handed, and for the loop
     /// rule of `return`.
     own: HashMap<Local, Set>,
 }
@@ -883,7 +943,7 @@ impl Judge<'_, '_> {
     }
 
     /// The loop flag of the violation, if `value` or anything it holds dies before one of `owners`. A closure that is
-    /// only held does not count: how long its environment lives is #589.
+    /// only held does not count here: what a captured variable's environment holds is checked in `check`.
     fn outlived(&self, owners: &Depths, value: &Set, skip: &Edges) -> Option<bool> {
         let mut reached = self.f.walk(value, false, skip);
         reached.retain(|o| value.contains(o) || !matches!(self.cx.made.get(o), Some(Made::Closure(..) | Made::Call { callable: true, .. })));
@@ -928,7 +988,7 @@ impl Judge<'_, '_> {
 
     /// Any argument of a call nothing is known about into any other, or into the callee's environment. The environment,
     /// and a destination that is a parameter, are judged as before #578 (only what was allocated here is an owner), so a
-    /// local object can be handed to a callback. A callback that keeps it is #589's.
+    /// local object can be handed to a callback. A callback that keeps it is refused in `check` (`Dst::Kept`, #575's).
     fn unknown(&self, callee: Option<&Place>, args: &[Operand], out: &mut Vec<(Local, bool)>) {
         let places: Vec<&Place> = args.iter().filter_map(Operand::place).filter(|p| place_ty(self.cx.body, self.cx.tcx, p).is_none_or(|ty| carries(self.cx.tcx, ty))).collect();
         for (n, src) in places.iter().enumerate() {
@@ -957,7 +1017,18 @@ impl Judge<'_, '_> {
     }
 }
 
+/// The span of statement `si`, or of the next one that has any (a closure literal and a `return` move have none).
+fn located(block: &Block, si: usize) -> Span {
+    let own = block.stmts.get(si).map(|s| s.span);
+    let later = block.stmts.iter().skip(si + 1).map(|s| s.span).chain(block.term.iter().map(|t| t.span));
+    own.into_iter().chain(later).find(|sp| sp.start != sp.end).or(own).unwrap_or_default()
+}
+
 /// `(span of the storing statement, message)` in the wording of `escape.rs`.
+pub(crate) fn captured_msg(name: &str) -> String {
+    format!("`{name}` cannot be kept by a closure stored in a captured variable: it is not known to live as long as that variable")
+}
+
 pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
     let mut found = Vec::new();
     let stored_msg = |name: &str, in_loop: bool| {
@@ -1061,10 +1132,12 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     }
                 }
                 StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if fields(dst) > 0 && retains(body, tcx, &s.kind, src) => {
-                    // The environment of a callable is #589's: a direct store of one is judged as before #578, by what is
-                    // known to have been allocated for the two locals.
+                    // A stored callable: its environment, allocated here, against whatever may own the field (#573).
                     if place_ty(body, tcx, src).is_some_and(|ty| tcx.is_callable(ty)) {
-                        if let (true, Some(in_loop), Some(name)) = (src.is_bare(), judge.known(dst.local, src.local), body.local(src.local).and_then(|l| l.name.clone())) {
+                        let mut owners = judge.f.of(dst.local);
+                        owners.extend(cx.targets(&judge.f, dst));
+                        let dies = judge.own.get(&src.local).and_then(|v| violation(&judge.of(&owners, true), &judge.of(v, false)));
+                        if let (true, Some(in_loop), Some(name)) = (src.is_bare(), dies, body.local(src.local).and_then(|l| l.name.clone())) {
                             found.push((s.span, stored_msg(&name, in_loop)));
                         }
                         continue;
@@ -1094,7 +1167,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                 }
                 StmtKind::Assign(_, Rvalue::Closure { function, captures, .. }) => {
                     // A closure literal has no span of its own: point at the next statement that has one.
-                    span = std::iter::once(s.span).chain(block.stmts[si + 1..].iter().map(|n| n.span)).chain(block.term.iter().map(|t| t.span)).find(|sp| sp.start != sp.end).or(Some(s.span));
+                    span = Some(located(block, si));
                     let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
                     if let Some(pairs) = stores.get(function) {
                         judge.pairs(pairs, &caps, &[], stack, |_, _| true, &mut bad);
@@ -1125,13 +1198,117 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
             }
         }
         for (l, in_loop) in bad {
-            // As before #578, a callable nobody named is not reported: a pair of its environment is #589's.
+            // As before #578, a callable nobody named is not reported: a pair of its environment is #573's.
             let nameless = body.local(l).is_some_and(|d| d.name.is_none() && tcx.is_callable(d.ty)) && !named.contains_key(&l) && block.stmts.get(si).is_none();
             if let Some(span) = span.filter(|_| !nameless) {
                 found.push((span, stored_msg(&name_of(l), in_loop)));
             }
         }
     }
+    }
+    // Why `src` may bring into a captured variable something no copy of an environment keeps alive.
+    let unkept = |src: &Place, callable: bool| -> Vec<String> {
+        let (mut work, mut seen): (Vec<Obj>, HashSet<Obj>) = (cx.val(&judge.f, src).into_iter().collect(), HashSet::new());
+        // No summary looks into an environment, so what a call returned is unknown, not empty.
+        if let Some(&o) = work.iter().find(|o| callable && matches!(cx.made.get(o), Some(Made::Call { .. } | Made::Load(_)))) {
+            let callee = match o {
+                Obj::Res(b) => match &body.blocks[b as usize].term {
+                    Some(Terminator { kind: TermKind::Call { callee, .. }, .. }) => format!("`{callee}`"),
+                    _ => "a call".to_string(),
+                },
+                _ => "a buffer read".to_string(),
+            };
+            return vec![format!("the closure returned by {callee} cannot be stored in a captured variable: what it holds is not known")];
+        }
+        let mut out = Vec::new();
+        while let Some(o) = work.pop() {
+            if !seen.insert(o) {
+                continue;
+            }
+            work.extend(judge.f.holds.get(&o).into_iter().flatten().copied());
+            let Obj::Site(b, i) = o else { continue };
+            let Some(StmtKind::Assign(_, Rvalue::Closure { captures, .. })) = body.blocks[b as usize].stmts.get(i as usize).map(|s| &s.kind) else { continue };
+            for p in captures.iter().filter_map(Operand::place) {
+                let Some(ty) = place_ty(body, tcx, p) else { continue };
+                let kept = if tcx.is_callable(peeled(tcx, ty)) {
+                    // Only a literal of this body shows what it holds.
+                    let inner = cx.val(&judge.f, p);
+                    work.extend(inner.iter().copied());
+                    inner.iter().all(|o| matches!(cx.made.get(o), Some(Made::Closure(..))))
+                } else {
+                    let ty = peeled(tcx, ty);
+                    plain(tcx, tcx.vec_elem(ty).unwrap_or(ty))
+                };
+                if !kept {
+                    out.push(captured_msg(&name_of(p.local)));
+                }
+            }
+        }
+        out
+    };
+    let is_callable = |p: &Place| place_ty(body, tcx, p).is_some_and(|t| tcx.is_callable(peeled(tcx, t)));
+    for block in &body.blocks {
+        for (si, s) in block.stmts.iter().enumerate() {
+            match &s.kind {
+                StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } => {
+                    let captured = cx.args.iter().position(|a| *a == dst.local).and_then(|k| body.env_modes.get(k)).is_some_and(|m| *m != CaptureMode::ByValue);
+                    if dst.is_bare() && captured {
+                        found.extend(unkept(src, is_callable(src)).into_iter().map(|m| (s.span, m)));
+                    }
+                }
+                // What a writer moves from one captured variable to another is what this body put there.
+                StmtKind::Assign(_, Rvalue::Closure { function, captures, .. }) => {
+                    let span = located(block, si);
+                    for &(from, to) in stores.get(function).into_iter().flatten() {
+                        let (Src::Arg(i) | Src::Under(i), Dst::Var(j)) = (from, to) else { continue };
+                        let at = |k: u32| captures.get(k as usize).and_then(Operand::place);
+                        if let (Some(src), Some(_)) = (at(i), at(j).filter(|p| is_callable(p))) {
+                            found.extend(unkept(src, true).into_iter().map(|m| (span, m)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // A closure that keeps an argument it is called with: called here, or handed to a call that gives it nothing of its own.
+    let mut keepers: Set = Set::new();
+    for (bi, block) in body.blocks.iter().enumerate() {
+        for (si, s) in block.stmts.iter().enumerate() {
+            let StmtKind::Assign(_, Rvalue::Closure { function, captures, .. }) = &s.kind else { continue };
+            let n = captures.len() as u32;
+            let keeps = stores.get(function).is_some_and(|pairs| pairs.iter().any(|&(s, d)| {
+                matches!(s, Src::Arg(i) | Src::Under(i) if i >= n)
+                    && matches!(d, Dst::Arg(j) | Dst::Under(j) | Dst::Var(j) if j < n && captures[j as usize].place().and_then(|p| place_ty(body, tcx, p)).is_some_and(|t| !tcx.is_callable(t)))
+            }));
+            if keeps {
+                keepers.insert(Obj::Site(bi as u32, si as u32));
+            }
+        }
+    }
+    for (span, l, to) in leaves(body) {
+        let Some(site) = judge.f.of(l).into_iter().find(|o| keepers.contains(o)) else { continue };
+        let callee = to.and_then(|(c, k)| stores.get(c).map(|p| (c, k, p))).filter(|(_, k, p)| !p.contains(&(Src::Arg(*k), Dst::Kept)));
+        let Some((c, k, pairs)) = callee else {
+            let name = body.local(l).and_then(|d| d.name.clone()).or_else(|| named.get(&l).cloned()).map_or("this closure".to_string(), |n| format!("`{n}`"));
+            found.push((span, format!("{name} keeps an argument it is called with, so it may only be called here")));
+            continue;
+        };
+        // What the callee passes into it must live as long as what the closure holds.
+        let held: Set = judge.f.env.get(&site).cloned().unwrap_or_default();
+        for block in &body.blocks {
+            let Some(Terminator { kind: TermKind::Call { callee, args, .. }, span: at, .. }) = &block.term else { continue };
+            for &(src, dst) in pairs.iter().filter(|_| callee == c) {
+                let (Src::Arg(i) | Src::Under(i)) = src else { continue };
+                if !matches!(dst, Dst::Arg(j) | Dst::Under(j) if j == k) {
+                    continue;
+                }
+                let Some(a) = args.get(i as usize).and_then(Operand::place) else { continue };
+                if let Some(in_loop) = judge.outlived(&judge.of(&held, true), &cx.val(&judge.f, a), &Edges::new()) {
+                    found.push((*at, stored_msg(&name_of(a.local), in_loop)));
+                }
+            }
+        }
     }
     let mut once = HashSet::new();
     found.retain(|(sp, m)| once.insert((sp.start, sp.end, m.clone())));
@@ -1277,6 +1454,23 @@ mod tests {
     }
 
     const CLASSES: &str = "class Node { id: i32 }\nclass Inner { n: Node }\nclass Holder { b: Inner }\n";
+
+    #[test]
+    fn a_callback_is_kept_unless_it_is_only_called_with_what_the_caller_gave() {
+        let node = "class Node { id: i32 }\n";
+        // `call` makes `main` reach `f`; only what is reached is specialised.
+        let kept = |decls: &str, call: &str| summary_of(&format!("{node}{decls}\nfun main(): i32 {{ val r = {call}\n return 0 }}\n"), "f").contains(&(Src::Arg(0), Dst::Kept));
+        let one = "f({ x -> x.id })";
+        let two = "f({ x -> x.id }, Node(1))";
+        assert!(!kept("fun f(c: (Node) -> i32, n: Node): i32 { val d = move c\n return d(move n) }", two));
+        assert!(kept("fun f(c: (Node) -> i32): i32 { val n = Node(7)\n return c(move n) }", one));
+        // Handed to a callee nothing is known about.
+        assert!(kept("fun f(c: (Node) -> i32, run: ((Node) -> i32) -> i32): i32 { return run(move c) }", "f({ x -> x.id }, { d -> 1 })"));
+        assert!(kept("fun g(c: (Node) -> i32): i32 { val n = Node(7)\n return c(move n) }\nfun f(c: (Node) -> i32): i32 { return g(move c) }", one));
+        assert!(!kept("fun g(c: (Node) -> i32, n: Node): i32 { return c(move n) }\nfun f(c: (Node) -> i32, n: Node): i32 { return g(move c, move n) }", two));
+        // Through a cycle: the least fixed point finds the one use that keeps it.
+        assert!(kept("fun g(c: (Node) -> i32, k: i32): i32 { if (k > 0) { return f(move c, k - 1) }\n val n = Node(7)\n return c(move n) }\nfun f(c: (Node) -> i32, k: i32): i32 { return g(move c, k) }", "f({ x -> x.id }, 2)"));
+    }
 
     #[test]
     fn a_reference_brings_no_obligation() {
