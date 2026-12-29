@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::body::*;
-use super::event::{as_use, Depth, Event};
+use super::event::{as_use, By, Callee, Depth, Event, LeaseOp, Of, Slot, Src, WriteKind};
 
 mod storage;
 mod calls;
@@ -1654,136 +1654,84 @@ pub(super) fn place_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, p: 
     class_field_id(body, tcx, sums, p).map_or(FieldEffects::Unknown, |f| FieldEffects::Known(BTreeSet::from([f])))
 }
 
-fn operand_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, op: &Operand) -> FieldEffects {
-    match op {
-        Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => FieldEffects::empty(),
-        Operand::Move(p) => place_field_effect(body, tcx, sums, p),
-    }
-}
-
-fn rvalue_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, r: &Rvalue) -> FieldEffects {
-    match r {
-        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_field_effect(body, tcx, sums, a),
-        Rvalue::Binary(_, a, b) => {
-            let mut fx = operand_field_effect(body, tcx, sums, a);
-            fx.join(&operand_field_effect(body, tcx, sums, b));
-            fx
-        }
-        Rvalue::Len(_) => FieldEffects::empty(),
-        Rvalue::Slice { base, lo, hi } => {
-            let mut fx = operand_field_effect(body, tcx, sums, base);
-            fx.join(&operand_field_effect(body, tcx, sums, lo));
-            fx.join(&operand_field_effect(body, tcx, sums, hi));
-            fx
-        }
-        Rvalue::Closure { .. } => FieldEffects::Unknown,
-    }
-}
-
-fn ref_op_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, op: &RefOp) -> FieldEffects {
-    let mut fx = FieldEffects::empty();
-    match op {
-        RefOp::Create { dst, object, .. } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, object));
-        }
-        RefOp::Clone { dst, src } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, src));
-        }
-        RefOp::Rehome { dst, value, .. } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, value));
-        }
-        RefOp::Store { slot, value, .. } => {
-            fx.join(&place_field_effect(body, tcx, sums, slot));
-            fx.join(&operand_field_effect(body, tcx, sums, value));
-        }
-        RefOp::MoveOut { dst, src } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&place_field_effect(body, tcx, sums, src));
-        }
-        RefOp::Drop(v) => {
-            if let Some(p) = v.place() {
-                fx.join(&place_field_effect(body, tcx, sums, p));
+/// #489: class-field write effect of one event of the instruction: what it writes, takes out of or releases.
+fn event_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, e: Event<'_>) -> FieldEffects {
+    let of = |p: &Place| place_field_effect(body, tcx, sums, p);
+    match e {
+        Event::Write { to: Slot::Place(p), from, kind } => match kind {
+            WriteKind::Env { .. } => FieldEffects::Unknown,
+            WriteKind::Promote => {
+                if p.is_bare() {
+                    FieldEffects::empty()
+                } else {
+                    FieldEffects::Unknown
+                }
             }
-        }
-        RefOp::Eq { dst, lhs, rhs } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, lhs));
-            fx.join(&operand_field_effect(body, tcx, sums, rhs));
-        }
-        RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, value));
-        }
+            // `*x = ..` of an `Assign` on a class handle redefines `x`, it writes no field.
+            WriteKind::Assign | WriteKind::Cast | WriteKind::Rvalue | WriteKind::Slice => {
+                if class_handle_slot(body, tcx, p).is_some() {
+                    FieldEffects::empty()
+                } else {
+                    of(p)
+                }
+            }
+            WriteKind::Borrow { rw } => {
+                let mut fx = of(p);
+                if let (true, Some(Src::Place(src))) = (rw, from) {
+                    fx.join(&of(src));
+                }
+                fx
+            }
+            WriteKind::Zero
+            | WriteKind::Move
+            | WriteKind::CopyInto
+            | WriteKind::Bind
+            | WriteKind::Alloc { .. }
+            | WriteKind::Create
+            | WriteKind::Clone
+            | WriteKind::MoveOut
+            | WriteKind::Rehome
+            | WriteKind::Store
+            | WriteKind::Intrinsic(_)
+            | WriteKind::Computed
+            | WriteKind::Observed
+            | WriteKind::CallResult => of(p),
+        },
+        Event::Consume { from, .. } => match from {
+            Src::Op(o) => o.place().map_or_else(FieldEffects::empty, of),
+            Src::Place(p) => of(p),
+            // Buffer slots are no class-object fields.
+            Src::Cell(_) | Src::Ret => FieldEffects::empty(),
+        },
+        Event::Lease(LeaseOp::Register { slot: Slot::Place(p), .. }, _) => of(p),
+        Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().map_or_else(FieldEffects::empty, of),
+        Event::Write { .. } | Event::Lease(..) | Event::Read { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Observe(_) | Event::Invoke { .. } | Event::Nothing(_) => FieldEffects::empty(),
     }
+}
+
+pub(super) fn stmt_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, s: &StmtKind) -> FieldEffects {
+    let mut fx = FieldEffects::empty();
+    s.events(&mut |e| fx.join(&event_field_effect(body, tcx, sums, e)));
     fx
 }
 
-fn stmt_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, s: &StmtKind) -> FieldEffects {
-    match s {
-        StmtKind::StorageLive(_)
-        | StmtKind::StorageDead(_)
-        | StmtKind::RegionEnter(_)
-        | StmtKind::RegionExit(_)
-        | StmtKind::RegionReset { .. }
-        | StmtKind::ArenaCreateDynamic { .. }
-        | StmtKind::ObservationRegister { .. }
-        | StmtKind::ObservationRelease(_)
-        | StmtKind::RegisterStrongRoot { .. }
-        | StmtKind::CollectionSafepoint => FieldEffects::empty(),
-        StmtKind::Observe { value, .. } => operand_field_effect(body, tcx, sums, value),
-        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place_field_effect(body, tcx, sums, place),
-        StmtKind::Borrow { dst, src, rw } => {
-            let mut fx = place_field_effect(body, tcx, sums, dst);
-            if *rw {
-                fx.join(&place_field_effect(body, tcx, sums, src));
-            }
+/// What the terminator itself writes. Only a call writes: its result and what it moves out of; a closure call may write anything.
+pub(super) fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
+    let mut fx = FieldEffects::empty();
+    let mut called = None;
+    t.events(&mut |e| match e {
+        Event::Invoke { callee, dest, .. } => called = Some((callee, dest)),
+        e @ (Event::Read { .. } | Event::Consume { .. } | Event::Write { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Lease(..) | Event::Observe(_) | Event::Nothing(_)) => {
+            fx.join(&event_field_effect(body, tcx, sums, e))
+        }
+    });
+    match called {
+        None => FieldEffects::empty(),
+        Some((Callee::Value(_), _)) => FieldEffects::ClosureUnknown,
+        Some((Callee::Named(_), dest)) => {
+            fx.join(&place_field_effect(body, tcx, sums, dest));
             fx
         }
-        StmtKind::Move { dst, src } => {
-            let mut fx = place_field_effect(body, tcx, sums, dst);
-            fx.join(&place_field_effect(body, tcx, sums, src));
-            fx
-        }
-        StmtKind::Assign(dst, r) => {
-            let mut fx = if class_handle_slot(body, tcx, dst).is_some() { FieldEffects::empty() } else { place_field_effect(body, tcx, sums, dst) };
-            fx.join(&rvalue_field_effects(body, tcx, sums, r));
-            fx
-        }
-        StmtKind::Ref(op) => ref_op_field_effects(body, tcx, sums, op),
-        // Buffer intrinsics (`SlotStore`/`SlotTake`/`SlotDrop`/`BufGrow`/`SegGrow`) mutate raw buffer slots, not class-object fields;
-        // any projected `dst` or moved operand is still recorded. `intrinsic_preserves_fields` stays false for those 5 for buffer revivals.
-        StmtKind::Intrinsic { dst, args, .. } => {
-            let mut fx = dst.as_ref().map_or_else(FieldEffects::empty, |p| place_field_effect(body, tcx, sums, p));
-            for a in args {
-                fx.join(&operand_field_effect(body, tcx, sums, a));
-            }
-            fx
-        }
-        StmtKind::CopyInto { dst, .. } => place_field_effect(body, tcx, sums, dst),
-        StmtKind::Promote { dst, .. } => {
-            if dst.is_bare() {
-                FieldEffects::empty()
-            } else {
-                FieldEffects::Unknown
-            }
-        }
-    }
-}
-
-fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
-    match t {
-        TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => FieldEffects::empty(),
-        TermKind::Call { args, dest, .. } => {
-            let mut fx = place_field_effect(body, tcx, sums, dest);
-            for a in args {
-                fx.join(&operand_field_effect(body, tcx, sums, a));
-            }
-            fx
-        }
-        TermKind::CallClosure { .. } => FieldEffects::ClosureUnknown,
     }
 }
 
@@ -2189,7 +2137,7 @@ fn intrinsic_preserves_fields(op: IntrinsicOp) -> bool {
     }
 }
 
-fn stmt_preserves_fields(s: &StmtKind) -> bool {
+pub(super) fn stmt_preserves_fields(s: &StmtKind) -> bool {
     match s {
         StmtKind::StorageLive(_)
         | StmtKind::StorageDead(_)
@@ -2215,7 +2163,7 @@ fn stmt_preserves_fields(s: &StmtKind) -> bool {
 /// Whether a terminator keeps every class field as it was: a `Call` only to a `field_preserving` callee, with preserving
 /// arguments and a bare destination (a projected one is a field write `block` does not apply to `fo`). Shared by the
 /// summary and the caller's transfer, so the two cannot disagree.
-fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
+pub(super) fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
     match t {
         TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => true,
         TermKind::Call { callee, args, dest, .. } => dest.is_bare() && sums.preserves_field_owners(callee) && args.iter().all(operand_preserves),

@@ -6,7 +6,7 @@ use super::access::{self, Access, World};
 use super::old;
 use super::*;
 use crate::hir::CaptureMode;
-use crate::ty::TyId;
+use crate::ty::{TyCtx, TyId};
 
 fn l(n: u32) -> Local {
     Local(n)
@@ -646,3 +646,62 @@ fn the_dictionary_has_no_wildcard_and_allocates_nothing() {
     assert!(!include_str!("access.rs").lines().any(|line| line.starts_with("use") && line.contains("event")), "the oracle may not use the dictionary");
 }
 
+
+// --- the classifiers of the consumers against the ones they replace ---
+
+const TYPED: &str = "class N { id: i32 }\nclass Holder {\n    n: N\n    i: i32\n}\n\
+fun keep(h: &rw Holder, n: N, i: i32): i32 { return i }\n\
+fun main(): i32 {\n    var h = Holder(N(1), 2)\n    return keep(&rw h, N(2), 3)\n}\n";
+
+/// A body with enough locals for every instance, and the types to give the source and the destination: what a place is typed as decides which
+/// field, if any, a write of it names.
+fn typed(mut f: impl FnMut(&TyCtx, &crate::mir::Summaries, &Body)) {
+    let mut c = crate::frontend::check(TYPED);
+    assert!(c.is_ok(), "{:?}", c.diagnostics);
+    let (hir, report) = (c.hir.take().unwrap(), c.report.take().unwrap());
+    let mono = crate::mono::monomorphize(&hir, &mut c.tcx, &report).unwrap();
+    let bodies = crate::mir::build::build_program(&mono, &c.tcx).unwrap();
+    let sums = crate::mir::Summaries::of(&bodies, &c.tcx);
+    let keep = bodies.iter().find(|b| b.name == "keep").unwrap();
+    let types: Vec<TyId> = keep.locals.iter().filter(|d| d.kind == LocalKind::Arg).map(|d| d.ty).collect();
+    assert_eq!(types.len(), 3, "a `&rw` class, a class and an integer");
+    let mut body = keep.clone();
+    body.locals.resize(40, body.locals[0].clone());
+    body.env_modes = vec![CaptureMode::InPlace, CaptureMode::ByAddress];
+    body.locals[1].kind = LocalKind::Arg;
+    body.locals[2].kind = LocalKind::Arg;
+    for &src in &types {
+        for &dst in &types {
+            (body.locals[1].ty, body.locals[2].ty) = (src, dst);
+            f(&c.tcx, &sums, &body);
+        }
+    }
+}
+
+/// The product with every terminator also calling a callee the summaries know.
+fn typed_product(mut stmt: impl FnMut(&StmtKind), mut term: impl FnMut(&TermKind)) {
+    product_stmts(&mut stmt);
+    product_terms(|t| {
+        term(t);
+        if let TermKind::Call { args, hidden, dest, target, ret_borrows, vec_method, ret_origin, callee: _ } = t.clone() {
+            term(&TermKind::Call { callee: "keep".into(), args, hidden, dest, target, ret_borrows, vec_method, ret_origin });
+        }
+    });
+}
+
+#[test]
+fn field_effects_are_what_they_were() {
+    use crate::mir::lease::{stmt_field_effects, term_direct_field_effects, FieldEffects};
+    let mut named = 0;
+    typed(|tcx, sums, body| {
+        typed_product(
+            |k| {
+                let now = stmt_field_effects(body, tcx, sums, k);
+                named += usize::from(matches!(&now, FieldEffects::Known(fields) if !fields.is_empty()));
+                assert_eq!(now, old::stmt_field_effects(body, tcx, sums, k), "{k:?}");
+            },
+            |t| assert_eq!(term_direct_field_effects(t, body, tcx, sums), old::term_direct_field_effects(t, body, tcx, sums), "{t:?}"),
+        );
+    });
+    assert!(named > 0, "no instance writes a field the classifier can name");
+}
