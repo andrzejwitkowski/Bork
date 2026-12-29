@@ -1029,7 +1029,7 @@ pub(super) fn read_only_captures(body: &Body, tcx: &TyCtx) -> Vec<bool> {
                 Slot::Place(p) => mark(p.local),
                 Slot::Local(l) => mark(l),
                 Slot::Cell(c) => c.buf.place().into_iter().for_each(|p| mark(p.local)),
-                Slot::Env(_) => {}
+                Slot::Env(_) | Slot::Contents(_) => {}
             }
             if let (WriteKind::Borrow { rw: true }, Some(Src::Place(src))) = (kind, from) {
                 mark(src.local);
@@ -1941,7 +1941,7 @@ fn event_preserves_fields(e: Event<'_>) -> bool {
         Event::Write { to, from, kind } => {
             let bare = match to {
                 Slot::Place(p) => p.is_bare(),
-                Slot::Local(_) | Slot::Env(_) => true,
+                Slot::Local(_) | Slot::Env(_) | Slot::Contents(_) => true,
                 Slot::Cell(_) => false,
             };
             match kind {

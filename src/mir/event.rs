@@ -1,7 +1,6 @@
 //! The memory events of MIR (RFC 0009 §3, #572): the one place that says what a statement or terminator does to memory.
 //!
-//! An event sequence states what the lowered instruction does, in an order it really has. It does not say: that a new buffer of references is
-//! registered for release (see [`WriteKind::Intrinsic`]), that the fields of an environment that own nothing are written (the value of the closure
+//! An event sequence states what the lowered instruction does, in an order it really has. It does not say that the fields of an environment that own nothing are written (the value of the closure
 //! covers them), and it names `hi` of a slice, the receiver of a view and the arena of a closure without captures, which the lowering never
 //! touches. The access oracle (`access`) lists each. What an analysis may rely on:
 //! - the operands an instruction names are read or consumed before its effects, and on an edge of a `Match` each binding is read
@@ -80,6 +79,8 @@ pub enum Slot<'a> {
     Cell(Cell<'a>),
     /// Field `i` of the environment the statement makes.
     Env(u32),
+    /// Every slot of a handle inside the value the statement makes in this place: the elements of a new buffer, what a deep copy made.
+    Contents(&'a Place),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,7 +107,7 @@ pub enum WriteKind<'a> {
     MoveOut,
     Rehome,
     Store,
-    /// The result of an intrinsic, or the slot it writes. A new buffer of references starts with `None` slots and is released with its arena.
+    /// The result of an intrinsic, or the slot it writes. The slots of a new buffer of references are `None`.
     Intrinsic(IntrinsicOp),
     /// The result of an operation on references (`Eq`, `Count`, `IsNone`).
     Computed,
@@ -164,8 +165,8 @@ pub enum LeaseOp<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum When<'a> {
     Always,
-    /// The element of this buffer is a `Ref` or an `ArenaRef`.
-    RefElement(&'a Operand),
+    /// The element of the buffer named here is a `Ref` or an `ArenaRef`.
+    RefElement(Src<'a>),
     /// The value in this place holds handles, or an object whose arena has to be rooted. For a closure the answer is "may".
     HoldsHandles(&'a Place),
     /// The kind of this handle is known only at run time.
@@ -225,7 +226,7 @@ const REF_SLOT: &DropGlue = &DropGlue::RefSlot;
 
 impl StmtKind {
     /// Operand reads come first, then the effects in the order the lowering has them.
-    pub fn events<'a>(&'a self, f: &mut dyn FnMut(Event<'a>)) {
+    pub fn events<'a>(&'a self, f: &mut impl FnMut(Event<'a>)) {
         match self {
             StmtKind::Assign(dst, rvalue) => {
                 let (from, kind) = rvalue_events(rvalue, f);
@@ -247,6 +248,8 @@ impl StmtKind {
                 f(name(arena));
                 f(Event::Read { from: Src::Place(src), depth: Depth::Target });
                 f(Event::Lease(LeaseOp::Link { to: Slot::Place(dst) }, When::HoldsHandles(src)));
+                // The copy registers the release of what it made with the arena it was made in.
+                f(Event::Lease(LeaseOp::Register { slot: Slot::Contents(dst), glue: REF_SLOT }, When::HoldsHandles(src)));
                 f(write(dst, Some(Src::Place(src)), WriteKind::CopyInto));
             }
             // Nothing lowers `Promote`, so what it does cannot be checked against code.
@@ -311,7 +314,8 @@ impl StmtKind {
     }
 }
 
-fn operand<'a>(op: &'a Operand, depth: Depth, f: &mut dyn FnMut(Event<'a>)) {
+#[inline]
+fn operand<'a>(op: &'a Operand, depth: Depth, f: &mut impl FnMut(Event<'a>)) {
     match op {
         Operand::Copy(_) | Operand::Reborrow(_) => f(Event::Read { from: Src::Op(op), depth }),
         Operand::Move(_) => f(Event::Consume { from: Src::Op(op), depth }),
@@ -319,16 +323,18 @@ fn operand<'a>(op: &'a Operand, depth: Depth, f: &mut dyn FnMut(Event<'a>)) {
     }
 }
 
+#[inline]
 fn name<'a>(a: &'a ArenaTarget) -> Event<'a> {
     Event::Arena(ArenaEvent::Name(a))
 }
 
+#[inline]
 fn write<'a>(to: &'a Place, from: Option<Src<'a>>, kind: WriteKind<'a>) -> Event<'a> {
     Event::Write { to: Slot::Place(to), from, kind }
 }
 
 /// Everything but the write of the destination, and what that write is.
-fn rvalue_events<'a>(rvalue: &'a Rvalue, f: &mut dyn FnMut(Event<'a>)) -> (Option<Src<'a>>, WriteKind<'a>) {
+fn rvalue_events<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(Event<'a>)) -> (Option<Src<'a>>, WriteKind<'a>) {
     match rvalue {
         Rvalue::Use(a) => {
             operand(a, Depth::Handle, f);
@@ -383,7 +389,7 @@ fn rvalue_events<'a>(rvalue: &'a Rvalue, f: &mut dyn FnMut(Event<'a>)) -> (Optio
 }
 
 impl RefOp {
-    fn events<'a>(&'a self, f: &mut dyn FnMut(Event<'a>)) {
+    fn events<'a>(&'a self, f: &mut impl FnMut(Event<'a>)) {
         let link = |to: Slot<'a>, when: When<'a>| Event::Lease(LeaseOp::Link { to }, when);
         let unlink = |of: Of<'a>, by: By, when: When<'a>| Event::Lease(LeaseOp::Unlink { of, by }, when);
         match self {
@@ -458,14 +464,14 @@ impl RefOp {
 }
 
 /// What a buffer intrinsic does to slots, after its operands are read. Returns the slot its result is read from, if it reads one out.
-fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place>, f: &mut dyn FnMut(Event<'a>)) -> Option<Src<'a>> {
+fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place>, f: &mut impl FnMut(Event<'a>)) -> Option<Src<'a>> {
     // A view is `(receiver, buf, i)`; everything else names the buffer first.
     let first = usize::from(matches!(op, IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw));
     let buf = args.get(first).unwrap_or(MISSING);
     let index = args.get(first + 1);
     let cell = Cell { buf, at: index.map_or(At::All, At::Index) };
     let slot = Slot::Cell(cell);
-    let refs = When::RefElement(buf);
+    let refs = When::RefElement(Src::Op(buf));
     let read = |from: Cell<'a>| Event::Read { from: Src::Cell(from), depth: Depth::Handle };
     match op {
         IntrinsicOp::SlotLoad => {
@@ -510,13 +516,23 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
             let all = Cell { buf, at: At::All };
             f(Event::Consume { from: Src::Cell(all), depth: Depth::Handle });
             if let Some(d) = dst {
+                // The new buffer is registered before anything moves into it.
+                f(Event::Lease(LeaseOp::Register { slot: Slot::Contents(d), glue: REF_SLOT }, refs));
                 f(Event::Lease(LeaseOp::Move { from: Of::Emptied(Slot::Cell(all)), to: Slot::Place(d) }, refs));
             }
             None
         }
         // The slots that are there stay where they are.
         IntrinsicOp::SegGrow => {
+            f(Event::Lease(LeaseOp::Register { slot: Slot::Cell(Cell { buf, at: At::Next }), glue: REF_SLOT }, refs));
             f(Event::Write { to: Slot::Cell(Cell { buf, at: At::Next }), from: None, kind: WriteKind::Intrinsic(op) });
+            None
+        }
+        // A buffer of references registers the release of its slots with its arena, inside the allocation.
+        IntrinsicOp::BufAlloc => {
+            if let Some(d) = dst {
+                f(Event::Lease(LeaseOp::Register { slot: Slot::Contents(d), glue: REF_SLOT }, When::RefElement(Src::Place(d))));
+            }
             None
         }
         IntrinsicOp::PrintInt
@@ -529,7 +545,6 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
         | IntrinsicOp::Concat
         | IntrinsicOp::StrongCount
         | IntrinsicOp::WeakCount
-        | IntrinsicOp::BufAlloc
         | IntrinsicOp::BufEmpty
         | IntrinsicOp::BufCap
         | IntrinsicOp::ArenaOf => None,
@@ -538,7 +553,7 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
 
 impl TermKind {
     /// What happens before an edge is chosen.
-    pub fn events<'a>(&'a self, f: &mut dyn FnMut(Event<'a>)) {
+    pub fn events<'a>(&'a self, f: &mut impl FnMut(Event<'a>)) {
         match self {
             TermKind::Goto(_) | TermKind::Unreachable | TermKind::Abort(_) => f(Event::Nothing(NoEvent::ControlFlow)),
             TermKind::Return => f(Event::Read { from: Src::Ret, depth: Depth::Target }),
@@ -556,16 +571,11 @@ impl TermKind {
 
     /// The call this terminator makes, if it is one.
     pub fn invocation(&self) -> Option<Call<'_>> {
-        if !self.is_call() {
-            return None;
+        match self {
+            TermKind::Call { callee, args, hidden, dest, target: _, ret_borrows: _, vec_method: _, ret_origin: _ } => Some(Call { callee: Callee::Named(callee), args, hidden, dest }),
+            TermKind::CallClosure { callee, args, hidden, dest, target: _ } => Some(Call { callee: Callee::Value(callee), args, hidden, dest }),
+            TermKind::Goto(_) | TermKind::Switch { value: _, cases: _, otherwise: _ } | TermKind::Match { scrutinee: _, arms: _ } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => None,
         }
-        let mut found = None;
-        self.events(&mut |e| {
-            if let Event::Invoke { callee, args, hidden, dest } = e {
-                found = Some(Call { callee, args, hidden, dest });
-            }
-        });
-        found
     }
 
     /// The number of `successors()`, without building them.
@@ -581,7 +591,7 @@ impl TermKind {
     }
 
     /// What happens on edge `i`, the `i`-th of `successors()`.
-    pub fn edge_events<'a>(&'a self, i: usize, f: &mut dyn FnMut(Event<'a>)) {
+    pub fn edge_events<'a>(&'a self, i: usize, f: &mut impl FnMut(Event<'a>)) {
         match self {
             TermKind::Match { scrutinee: _, arms } => {
                 if let Some(arm) = arms.get(i) {
@@ -609,7 +619,7 @@ impl TermKind {
     }
 }
 
-fn call<'a>(callee: Callee<'a>, args: &'a [Operand], hidden: &'a [ArenaTarget], dest: &'a Place, f: &mut dyn FnMut(Event<'a>)) {
+fn call<'a>(callee: Callee<'a>, args: &'a [Operand], hidden: &'a [ArenaTarget], dest: &'a Place, f: &mut impl FnMut(Event<'a>)) {
     for a in args {
         operand(a, Depth::Target, f);
     }
@@ -620,6 +630,7 @@ fn call<'a>(callee: Callee<'a>, args: &'a [Operand], hidden: &'a [ArenaTarget], 
 }
 
 /// The [`Use`] of an event of a statement, or of a terminator before its edges.
+#[inline]
 pub(super) fn as_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
     match e {
         Event::Read { from, depth: _ } => match from {
@@ -656,7 +667,7 @@ pub(super) fn as_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
             | WriteKind::Observed => match to {
                 Slot::Place(p) => f(Use::Def(p)),
                 Slot::Local(l) => f(Use::Local(l)),
-                Slot::Cell(_) | Slot::Env(_) => {}
+                Slot::Cell(_) | Slot::Env(_) | Slot::Contents(_) => {}
             },
         },
         Event::Expose { capture, function: _, index: _ } => f(Use::Op(capture)),
@@ -668,7 +679,7 @@ pub(super) fn as_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
         Event::Lease(op, _) => match op {
             LeaseOp::Register { slot, glue: _ } => match slot {
                 Slot::Place(p) => f(Use::Read(p)),
-                Slot::Local(_) | Slot::Cell(_) | Slot::Env(_) => {}
+                Slot::Local(_) | Slot::Cell(_) | Slot::Env(_) | Slot::Contents(_) => {}
             },
             LeaseOp::Link { to: _ } | LeaseOp::Unlink { of: _, by: _ } | LeaseOp::Move { from: _, to: _ } => {}
         },
@@ -685,6 +696,7 @@ pub(super) fn as_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
 }
 
 /// The [`Use`] of an event on an edge: a binding was reported before the place it reads. The result of a call came with its [`Event::Invoke`].
+#[inline]
 fn as_edge_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
     if let Event::Write { to: Slot::Local(l), from: Some(Src::Place(p)), kind: WriteKind::Bind } = e {
         f(Use::Local(l));

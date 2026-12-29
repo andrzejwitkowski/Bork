@@ -187,6 +187,7 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
             log.read(src);
             if w.holds_handles {
                 log.push(Access::Link(name(dst)));
+                log.push(Access::Register(format!("{}<contents>", name(dst))));
             }
             log.write(dst);
         }
@@ -304,14 +305,16 @@ fn intrinsic(log: &mut Log, op: IntrinsicOp, dst: Option<&Place>, args: &[Operan
     }
     let cell = |at: Option<&Operand>| format!("{}<{}>", args.get(usize::from(view)).map_or("const".to_string(), value), at.map_or("all".to_string(), value));
     let index = args.get(usize::from(view) + 1);
-    let new_buffer = |log: &mut Log| {
-        if w.ref_element {
-            log.push(Access::Register("new buffer".into()));
+    let to = dst.map(name);
+    // `buf_alloc` of a `Ref` element zeroes the slots and registers their release.
+    let registered = |log: &mut Log, slots: Option<String>| {
+        if let (true, Some(slots)) = (w.ref_element, slots) {
+            log.push(Access::Register(slots));
         }
     };
-    let to = dst.map(name);
+    let contents = dst.map(|d| format!("{}<contents>", name(d)));
     match op {
-        BufAlloc => new_buffer(log),
+        BufAlloc => registered(log, contents),
         SlotLoad => {
             log.push(Access::Load(cell(index)));
             if let (true, Some(to)) = (w.ref_element, to.clone()) {
@@ -341,15 +344,16 @@ fn intrinsic(log: &mut Log, op: IntrinsicOp, dst: Option<&Place>, args: &[Operan
         }
         // The one bitwise move: copy, then zero the old slots.
         BufGrow => {
-            new_buffer(log);
+            registered(log, contents);
             log.push(Access::Load(cell(None)));
             if let (true, Some(to)) = (w.ref_element, to.clone()) {
                 log.push(Access::Move(format!("emptied {}", cell(None)), to));
             }
         }
         SegGrow => {
-            new_buffer(log);
-            log.push(Access::Store(format!("{}<next>", args.first().map_or("const".to_string(), value))));
+            let next = format!("{}<next>", args.first().map_or("const".to_string(), value));
+            registered(log, Some(next.clone()));
+            log.push(Access::Store(next));
         }
         PrintInt | PrintlnInt | PrintStr | PrintlnStr | StringEq | Utf8Valid | StringFromUtf8 | Concat | StrongCount | WeakCount | BufEmpty | BufCap | ArenaOf => {}
     }

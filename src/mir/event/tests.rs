@@ -328,6 +328,7 @@ fn slot_path(s: Slot<'_>) -> String {
         Slot::Local(l) => format!("_{}", l.0),
         Slot::Cell(c) => cell(c),
         Slot::Env(i) => format!("env{i}"),
+        Slot::Contents(p) => format!("{}<contents>", path(p)),
     }
 }
 
@@ -451,7 +452,7 @@ fn normal(log: &[Access]) -> (Vec<Access>, BTreeSet<Access>, Vec<Access>) {
 
 /// The differences between a lowering and the events that are no mistake, each with what it removes from one of the logs. A test shows that each
 /// still happens.
-fn allow(k: &StmtKind, w: &World, events: &mut Vec<Access>, lowered: &mut Vec<Access>) {
+fn allow(k: &StmtKind, events: &mut Vec<Access>, lowered: &mut Vec<Access>) {
     match k {
         // The MIR names `hi`, the lowering does not load it: the length is part of the type.
         StmtKind::Assign(_, Rvalue::Slice { hi, .. }) => {
@@ -481,10 +482,6 @@ fn allow(k: &StmtKind, w: &World, events: &mut Vec<Access>, lowered: &mut Vec<Ac
                 }
             }
         }
-        // A buffer of references registers the release of its slots with its arena, inside the allocation.
-        StmtKind::Intrinsic { op: IntrinsicOp::BufAlloc | IntrinsicOp::SegGrow | IntrinsicOp::BufGrow, .. } if w.ref_element => {
-            lowered.retain(|a| !matches!(a, Access::Register(s) if s == "new buffer"));
-        }
         // The count pins the control record around the release of its operand.
         StmtKind::Ref(RefOp::Count { .. }) => {
             assert_eq!(lowered.iter().filter(|a| **a == Access::Pin).count(), lowered.iter().filter(|a| **a == Access::Unpin).count(), "unbalanced pins");
@@ -509,7 +506,7 @@ fn lowered_stmts() -> Vec<StmtKind> {
 /// `None`: the logs agree. Else what each side has.
 fn disagreement(k: &StmtKind, events: &[Event<'_>], w: &World) -> Option<String> {
     let (mut said, mut done) = (expected(events, w), access::stmt(k, w));
-    allow(k, w, &mut said, &mut done);
+    allow(k, &mut said, &mut done);
     (normal(&said) != normal(&done)).then(|| format!("{k:?} in {w:?}\n events: {said:?}\n lowered: {done:?}"))
 }
 
@@ -567,7 +564,6 @@ fn every_allowed_difference_is_one() {
                     StmtKind::Assign(_, Rvalue::Closure { captures, .. }) if captures.is_empty() => "constant closure",
                     StmtKind::Assign(_, Rvalue::Closure { .. }) => "plain captures",
                     StmtKind::Intrinsic { op: IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, .. } => "view receiver",
-                    StmtKind::Intrinsic { op: IntrinsicOp::BufAlloc | IntrinsicOp::SegGrow | IntrinsicOp::BufGrow, .. } => "buffer glue",
                     StmtKind::Ref(RefOp::Count { .. }) => "count pins",
                     _ => panic!("{k:?}: a difference with no name"),
                 };
@@ -575,7 +571,7 @@ fn every_allowed_difference_is_one() {
             }
         }
     }
-    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), ["buffer glue", "constant closure", "count pins", "plain captures", "slice hi", "view receiver"]);
+    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), ["constant closure", "count pins", "plain captures", "slice hi", "view receiver"]);
 }
 
 /// Events no log shows: nothing happens, or the dictionary names what the lowering never touches (the named differences).

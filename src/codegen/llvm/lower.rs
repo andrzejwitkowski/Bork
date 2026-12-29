@@ -1983,7 +1983,7 @@ fun main(): i32 { return make(1) }
             super::super::emit_module(&Context::create(), &mono, &tcx).expect("emit").print_to_string().to_string()
         };
         let ir = emitted(EVENT_ORDERS);
-        let claims: [(&str, &str, &[&str]); 8] = [
+        let claims: [(&str, &str, &[&str]); 9] = [
             ("the count is read after its operand is released", "@bork.make(", &["bork_arena_count_lease_retain", "bork_ref_drop_value_ptr", "bork_arena_strong_count", "bork_arena_count_lease_release"]),
             ("a fresh store zeroes the slot, then stores", "@bork.make(", &["bork_arena_alloc", "zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop"]),
             ("owned captures are stored and registered one by one", "@bork.make(", &["zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop", "zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop"]),
@@ -1991,6 +1991,7 @@ fun main(): i32 { return make(1) }
             ("a slot take moves out", "Vec.popRef<", &["bork_ref_move_out"]),
             ("a slot drop empties the slot", "Vec.clear<", &["bork_ref_drop"]),
             ("a grow registers a zeroed buffer, copies, then zeroes the old slots", "Vec.reserveExact<", &["llvm.memset.p0.i64", "bork_arena_alloc", "bork_arena_register_glue", "llvm.memcpy.p0.p0.i64", "llvm.memset.p0.i64"]),
+            ("a new buffer of references is zeroed and registered for release", "vecNew<", &["llvm.memset.p0.i64", "bork_arena_alloc", "bork_arena_register_glue"]),
             ("a deep copy makes a handle per element", "vecNew<", &["bork_ref_clone_same_owner_out", "zero", "bork_ref_store_take_ptr"]),
         ];
         for (claim, function, want) in claims {
