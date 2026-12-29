@@ -1,0 +1,18 @@
+// diag: `g` keeps an argument it is called with
+// at: B(move g)
+// Ran clean before #589; refused until #575 can show it safe (group E). Expected then: the exit code below.
+// exit: 7
+class N { id: i32 }
+class Inner { n: N }
+fun set(h: Inner, x: N) { h.n = move x }
+class B { cb: (N) -> i32 }
+fun main(): i32 {
+    val keep = Inner(N(0))
+    val g: (N) -> i32 = move (keep) { x -> val old = keep.n.id
+        set(keep, move x)
+        old }
+    val h = B(move g)
+    val n = N(7)
+    val a = h.cb(move n)
+    return h.cb(N(1))
+}

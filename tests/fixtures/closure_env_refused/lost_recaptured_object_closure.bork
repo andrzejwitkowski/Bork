@@ -1,0 +1,15 @@
+// diag: `o` cannot be kept by a closure
+// at: cb = move (t) { -> t() }
+// Ran clean before #589; refused until #573 can show it safe (group C). Expected then: the exit code below.
+// exit: 5
+class N { id: i32 }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val g = { ->
+        val o = N(5)
+        val t: () -> i32 = move (o) { -> o.id }
+        cb = move (t) { -> t() }
+    }
+    g()
+    return cb()
+}

@@ -1,0 +1,27 @@
+// diag: `n` is freed before the value that stores it
+// at: apply(move g, move n)
+// The closure handed over may be either of two: the older holder decides, whichever literal comes first.
+class N { id: i32 }
+class Inner { n: N }
+class H { b: Inner }
+fun set(h: Inner, x: N) { h.n = move x }
+fun apply(f: (N) -> i32, n: N): i32 { return f(move n) }
+fun main(): i32 {
+    val h = H(Inner(N(3)))
+    if (true) {
+        val young = Inner(N(0))
+        val o = h.b
+        val n = N(7)
+        var g: (N) -> i32 = move (young) { x -> set(young, move x)
+            0 }
+        if (h.b.n.id == 3) {
+            g = move (o) { x -> set(o, move x)
+            0 }
+        }
+        val r = apply(move g, move n)
+    }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+    return h.b.n.id
+}

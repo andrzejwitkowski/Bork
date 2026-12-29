@@ -9427,8 +9427,7 @@ fun main(): i32 {
     var h = H({ -> 1 })
     val put = { ->
         val k2 = k
-        val g: () -> i32 = move (k2) { -> k2?.id ?: 0 }
-        h.cb = move g
+        h.cb = move (k2) { -> k2?.id ?: 0 }
     }
     var i = 0
     while (i < 2) {
@@ -9438,6 +9437,10 @@ fun main(): i32 {
     return read(h.cb)
 }
 "#;
+                // #589: through a local of the writing body the environment stays in that body's region and dies with the call.
+        let through_local = loop_ct.replace("h.cb = move (k2) { -> k2?.id ?: 0 }", "val g: () -> i32 = move (k2) { -> k2?.id ?: 0 }\n        h.cb = move g");
+        let refused = crate::frontend::check(&through_local);
+        assert!(refused.diagnostics.iter().any(|d| d.message.contains("`g` is freed before the value that stores it")), "{:?}", refused.diagnostics);
         let (found, _, main) = check_main_with_only_scoped(loop_ct, &["Node(8"]);
         let read_bb = call_block(&main, "read");
         assert!(found.iter().any(|f| f.0 == read_bb && f.2.contains("Conf:")), "loop back-edge CallClosure must fail Conf on read: {found:?}");

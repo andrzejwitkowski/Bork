@@ -1,0 +1,14 @@
+// diag: `g` keeps an argument it is called with
+// at: apply(move g) }
+class Node { id: i32 }
+class Inner { n: Node }
+fun apply(f: FnMut(Node) -> i32): i32 {
+    if (true) { val n = Node(7)
+        val a = f(move n) }
+    return f(Node(3)) }
+fun main(): i32 {
+    val keep = Inner(Node(0))
+    val g: FnMut(Node) -> i32 = move (keep) { x -> val old = keep.n.id
+        keep.n = move x
+        old }
+    return apply(move g) }

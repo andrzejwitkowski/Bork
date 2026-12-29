@@ -1,0 +1,18 @@
+// diag: `g` keeps an argument it is called with
+// at: pong(move g, 2)
+class N { id: i32 }
+class Inner { n: N }
+fun set(h: Inner, x: N) { h.n = move x }
+fun ping(c: (N) -> i32, k: i32): i32 {
+    if (k > 0) { return pong(move c, k - 1) }
+    val n = N(7)
+    return c(move n)
+}
+fun pong(c: (N) -> i32, k: i32): i32 { return ping(move c, k) }
+fun main(): i32 {
+    val keep = Inner(N(0))
+    val g: (N) -> i32 = move (keep) { x -> val old = keep.n.id
+        set(keep, move x)
+        old }
+    return pong(move g, 2)
+}

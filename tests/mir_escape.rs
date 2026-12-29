@@ -152,6 +152,7 @@ fn what_lives_long_enough_or_is_not_held_stays_accepted() {
     accepted("borrow handed to a callback", &format!("{CLASSES}fun apply(f: (&Node) -> i32): i32 {{ val n = Node(7)\n return f(&n) }}\nfun main(): i32 {{ return apply({{ x -> x.id }}) }}\n"));
     accepted("reference handed to a callback", "class Node { id: i32 }\nfun go(f: (ArenaRef<Node>) -> i32, g: () -> ArenaRef<Node>): i32 { if (true) { val r = g()\n return f(r) }\n return 0 }\nfun main(): i32 { return go({ r -> 1 }, { -> None }) }\n");
     accepted("result that is the argument", &in_block("fun same(i: Inner): Inner { return i }", "var y = Inner(Node(1))\n var x = same(move y)\n set(&rw x, move n)"));
+    accepted("keeping callback beside another call of the same function", &format!("{CLASSES}fun set(h: Inner, x: Node) {{ h.n = move x }}\nfun apply(f: (Node) -> i32, n: Node): i32 {{ return f(move n) }}\nfun main(): i32 {{ val keep = Inner(Node(0))\n val g: (Node) -> i32 = move (keep) {{ x -> set(keep, move x)\n 0 }}\n val top = Node(7)\n val a = apply(move g, move top)\n if (true) {{ val m = Node(3)\n val b = apply({{ x -> x.id }}, move m) }}\n return a }}\n"));
     accepted("closure that reads its capture", &in_block("", "val f = { -> Inner(Node(n.id)) }\n h.b = f()"));
     let top = |decls: &str, main: &str| format!("{CLASSES}{decls}\nfun main(): i32 {{ {main} }}\n");
     accepted("owner in the result arena, value of the same block", &top("fun work(): Inner { var r = 0\n if (true) { val m = Node(3)\n var y = mk(Node(1))\n set(&rw y, move m)\n r = y.n.id }\n return Inner(Node(r)) }", "return work().n.id"));
@@ -161,4 +162,20 @@ fn what_lives_long_enough_or_is_not_held_stays_accepted() {
     accepted("returned construct in a loop", &top("fun f(): Holder { var i = 0\n while (i < 3) { if (i == 1) { return Holder(Inner(Node(1))) }\n i = i + 1 }\n return Holder(Inner(Node(0))) }", "return f().b.n.id"));
     accepted("field of a returned var", &top("fun f(): Inner { var x = Inner(Node(0))\n x.n = Node(7)\n return x }", "var h = Holder(Inner(Node(0)))\n if (true) { h.b = f() }\n return h.b.n.id"));
     accepted("reference handed back", "class Node { id: i32 }\nclass C { r: ArenaRef<Node> }\nfun same(r: ArenaRef<Node>): ArenaRef<Node> { return r }\nfun main(): i32 { var c = C(None)\n if (true) { val n = Node(7)\n val a: ArenaRef<Node> = n\n c.r = same(a) }\n return 0 }\n");
+}
+
+/// #589: what a closure in a captured variable, a field or a callback holds. `lost_*`, `cb_call` and `move_mv_object` ran
+/// clean before and are accepted losses (#573, #575).
+#[test]
+fn closure_environment_fixtures_are_refused_with_their_diagnostic() {
+    let mut files = Vec::new();
+    collect(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closure_env_refused"), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let source = fs::read_to_string(&file).unwrap();
+        let header = |n: usize, key| source.lines().nth(n).and_then(|l| l.strip_prefix(key)).unwrap();
+        let (wanted, at) = (header(0, "// diag: "), header(1, "// at: "));
+        let found: Vec<_> = bork::frontend::check(&source).diagnostics.into_iter().map(|d| (d.span.map_or(0, |s| s.start), d.message)).collect();
+        assert!(found.iter().any(|(start, m)| m.contains(wanted) && source[*start..].starts_with(at)), "{}: {found:?}", file.display());
+    }
 }

@@ -1,0 +1,15 @@
+// diag: `g` keeps an argument it is called with
+// at: B(move g)
+class N { id: i32 }
+class Inner { n: N }
+class B { cb: FnMut(N) -> i32 }
+fun main(): i32 {
+    val keep = Inner(N(0))
+    val g: FnMut(N) -> i32 = move (keep) { x -> val old = keep.n.id
+        keep.n = move x
+        old }
+    val h = B(move g)
+    if (true) { val n = N(7)
+        val a = h.cb(move n) }
+    return h.cb(N(3))
+}

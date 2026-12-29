@@ -1,0 +1,13 @@
+// exit: 5
+// #583: the environment is moved on to a second captured variable, the copy takes it along
+fun main(): i32 {
+    var a: () -> i32 = { -> 1 }
+    var b: () -> i32 = { -> 2 }
+    val g = { ->
+        val k = 5
+        a = move (k) { -> k }
+        b = move a
+    }
+    g()
+    return b()
+}

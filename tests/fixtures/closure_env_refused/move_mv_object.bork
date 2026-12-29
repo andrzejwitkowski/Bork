@@ -1,3 +1,6 @@
+// diag: `n` cannot be kept by a closure
+// at: a = move (n) { -> n.id }
+// Ran clean before #589; refused until #573 can show it safe (group A). Expected then: the exit code below.
 // exit: 5
 // #583: the environment holds an object, its arena is rooted by the copy
 fun other(a: i32): i32 {

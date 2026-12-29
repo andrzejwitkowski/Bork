@@ -2391,9 +2391,9 @@ mod oracle_tests {
                         body: inner_body,
                         is_move: false,
                         captures: vec![
-                            crate::hir::HirCapture { name: "x".into(), ty: int_ty, mode: CaptureMode::ByValue },
-                            crate::hir::HirCapture { name: "w".into(), ty: int_ty, mode: CaptureMode::ByAddress },
-                            crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::InPlace },
+                            crate::hir::HirCapture { name: "x".into(), ty: int_ty, mode: CaptureMode::ByValue, span: None },
+                            crate::hir::HirCapture { name: "w".into(), ty: int_ty, mode: CaptureMode::ByAddress, span: None },
+                            crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::InPlace, span: None },
                         ],
                     },
                     clo_once,
@@ -2415,7 +2415,7 @@ mod oracle_tests {
                         params: vec![],
                         body: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f0", fnonce_ty, &mut site))], ..HirBlock::default() },
                         is_move: false,
-                        captures: vec![crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::ByValue }],
+                        captures: vec![crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::ByValue, span: None }],
                     },
                     clo_fn,
                     Span { start: 210, end: 211 },
@@ -2426,7 +2426,7 @@ mod oracle_tests {
                         params: vec![],
                         body: HirBlock { stmts: vec![HirStmt::Expr(mk_consume("f1", fnonce_ty, &mut site))], ..HirBlock::default() },
                         is_move: true,
-                        captures: vec![crate::hir::HirCapture { name: "f1".into(), ty: fnonce_ty, mode: CaptureMode::InPlace }],
+                        captures: vec![crate::hir::HirCapture { name: "f1".into(), ty: fnonce_ty, mode: CaptureMode::InPlace, span: None }],
                     },
                     clo_move_once,
                     Span { start: 220, end: 221 },
@@ -2816,7 +2816,7 @@ mod oracle_tests {
                     id: crate::span::AstId::DUMMY,
                     params: vec![],
                     is_move: true,
-                    captures: vec![crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::InPlace }],
+                    captures: vec![crate::hir::HirCapture { name: "f0".into(), ty: fnonce_ty, mode: CaptureMode::InPlace, span: None }],
                     body: HirBlock {
                         stmts: vec![
                             HirStmt::MoveBlock {
@@ -2946,7 +2946,7 @@ mod oracle_tests {
         let looped = |stmts: Vec<HirStmt>| HirStmt::While { cond: HirExpr::new(HirExprKind::Bool { value: true }, bool_ty), body: block(stmts) };
         let mut closure = |at: usize, kind: ClosureKind, ty: TyId, mode: CaptureMode, stmts: Vec<HirStmt>| {
             let own = tcx.closure(vec![], int_ty, kind, false, vec![ty]);
-            let captures = vec![crate::hir::HirCapture { name: "f".into(), ty, mode }];
+            let captures = vec![crate::hir::HirCapture { name: "f".into(), ty, mode, span: None }];
             HirStmt::Expr(HirExpr::spanned(HirExprKind::Closure { id: crate::span::AstId::DUMMY, params: Vec::new(), body: block(stmts), is_move: false, captures }, own, span(at)))
         };
         use Decision::{AlreadyMoved, FnClosureCapturesFnOnce, InLoop};

@@ -1,0 +1,20 @@
+// diag: `t` is freed before the value that stores it
+// at: h.cb = move t
+class Node { id: i32 }
+class H { cb: () -> i32 }
+fun other(a: i32): i32 {
+    val q = Node(a + 90)
+    val h = move (q) { -> q.id }
+    return h()
+}
+fun main(): i32 {
+    var h = H({ -> 1 })
+    val g = { ->
+        val n = Node(5)
+        val t: () -> i32 = move (n) { -> n.id }
+        h.cb = move t
+    }
+    g()
+    val z = other(1)
+    return h.cb()
+}

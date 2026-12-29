@@ -1,0 +1,22 @@
+// diag: `v` cannot be kept by a closure
+// at: cb = move (v) { -> val c = v[0]
+class N { id: i32 }
+class Holder { n: N }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val g = { ->
+        val n = N(5)
+        val w = Holder(n)
+        var v = Vec::<() -> i32>()
+        v.push(move (w) { -> w.n.id })
+        cb = move (v) { -> val c = v[0]
+            c() }
+    }
+    g()
+    var z = 0
+    while (z < 50) {
+        val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1
+    }
+    return cb()
+}

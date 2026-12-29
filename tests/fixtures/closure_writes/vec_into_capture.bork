@@ -1,0 +1,12 @@
+// exit: 5
+// #589: a `Vec` of the writing body is copied into the captured variable
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val g = { ->
+        var v = Vec::<i32>()
+        v.push(5)
+        cb = move (v) { -> v[0] }
+    }
+    g()
+    return cb()
+}

@@ -1,0 +1,12 @@
+// diag: `o` cannot be kept by a closure
+// at: cb = move (o) { -> o.id }
+class N { id: i32 }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    val g = { ->
+        val o = N(5)
+        cb = move (o) { -> o.id }
+    }
+    g()
+    return cb()
+}

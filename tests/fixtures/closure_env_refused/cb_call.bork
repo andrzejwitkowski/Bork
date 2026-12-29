@@ -1,3 +1,6 @@
+// diag: the closure returned by `mk` cannot be stored in a captured variable
+// at: cb = mk(k) }
+// Ran clean before #589; refused until #573 can show it safe (group B). Expected then: the exit code below.
 // exit: 5
 fun mk(a: i32): () -> i32 { return move (a) { -> a } }
 fun other(a: i32): i32 {

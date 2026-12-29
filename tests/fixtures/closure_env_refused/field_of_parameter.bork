@@ -1,0 +1,14 @@
+// diag: `t` is freed before the value that stores it
+// at: h.cb = move t
+class N { id: i32 }
+class H { cb: () -> i32 }
+fun set(h: &rw H) {
+    val n = N(5)
+    val t: () -> i32 = move (n) { -> n.id }
+    h.cb = move t
+}
+fun main(): i32 {
+    var h = H({ -> 1 })
+    set(&rw h)
+    return h.cb()
+}

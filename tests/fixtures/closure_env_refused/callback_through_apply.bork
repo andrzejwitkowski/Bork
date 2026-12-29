@@ -1,0 +1,15 @@
+// diag: `n` is freed before the value that stores it
+// at: apply(move f, move n)
+class N { id: i32 }
+class Inner { n: N }
+fun apply(f: FnOnce(N) -> unit, n: N) { f(move n) }
+fun main(): i32 {
+    val h = Inner(N(0))
+    if (true) {
+        val n = N(7)
+        val f: FnOnce(N) -> unit = { m -> h.n = move m }
+        apply(move f, move n)
+    }
+    val z = N(9)
+    return h.n.id
+}

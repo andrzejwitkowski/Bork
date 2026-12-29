@@ -24863,6 +24863,7 @@ Arenas
         ├── n [Moved ← Block]
         └── f [Moved ← fun main]
 == programs/check_fail/classes/closure_returned_stores_arg_into_its_environment.bork
+Ownership Error [246..283] this closure keeps an argument it is called with, so it may only be called here
 Ownership Error [395..396] `n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of the function
 Arenas
 ├── fun make

@@ -1,0 +1,18 @@
+// diag: `w` cannot be kept by a closure
+// at: val g = { -> cb = move t }
+class N { id: i32 }
+class Holder { n: N }
+fun main(): i32 {
+    var cb: () -> i32 = { -> 1 }
+    if (true) {
+        val n = N(5)
+        val w = Holder(n)
+        val t: () -> i32 = move (w) { -> w.n.id }
+        val g = { -> cb = move t }
+        g()
+    }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+    return cb()
+}

@@ -136,11 +136,21 @@ This rule (`EnvHomes` in `mir/verify.rs`) is transitional and of limited scope. 
 
 One exception relies on the planner: where a construct written right into `return` stores the result of a direct call, what that callee put into the result (what it made and what it was passed) is not judged, because `via_call` (`mir/plan.rs`) keeps alive what reaches a returned value through a call. A store this body makes into the result is judged. It is not a general guarantee of the planner. #578 neither changes nor proves that a local of a callee survives `return mk(n)`.
 
-Depths have one source (`Judge::of`). What stays beside the facts, and who removes it: `own`, the objects a local is known to be, for the rules kept from before #578 (callables: #589 / E2d; a callback's arguments and environment: #575; the loop rule of `return`: E1 of #572); the decoding of statements in `flow` and `check` (#572); `Stores` (#575).
+Depths have one source (`Judge::of`). What stays beside the facts, and who removes it: `own`, the objects a local is known to be, for the rules kept from before #578 (callables: #573 / E2d; a callback's arguments and environment: #575; the loop rule of `return`: E1 of #572); the decoding of statements in `flow` and `check` (#572); `Stores` (#575).
 
-Judged as before #578, on purpose: a direct store or a pair of a callable (the lifetime of an environment is #589 / E2d; a closure that is only held does not count), what a callback nothing is known about is handed (so a local object can be passed to it; a callback that keeps it is a use after free recorded in #589), and the initialisation of a new object that is neither returned nor assigned to a `var` or a capture by address (judged where the object is stored). A copy the builder made (`CopyInto`) is judged by what it holds.
+Judged as before #578, on purpose: a direct store or a pair of a callable (the lifetime of an environment is E2d; a closure that is only held does not count), what a callback nothing is known about is handed (so a local object can be passed to it; a callback that keeps it is refused where the callback is made, #589), and the initialisation of a new object that is neither returned nor assigned to a `var` or a capture by address (judged where the object is stored). A copy the builder made (`CopyInto`) is judged by what it holds.
 
 Precision given up for now, to be judged again by #571 / #575: the result of an unknown call stored into a holder older than the region of the call; `h.b = f()` where `f` does `return mk(n)` with a local `n`; a local passed through a call into a construct that is returned but not written right into `return`. Fields are not told apart: `val w = Pair(top, n); h.n = w.a` is refused (#574). Each has a case in `tests/mir_escape.rs`. #572 takes over the decoding of statements, #575 takes over `Stores` with the same verdicts on these tests and removes it.
+
+**As implemented (#589).** What a closure holds once it outlives the body is refused unless it can be shown safe; nothing new is proven. No change to the planner, the verifier, the runtime, the ABI or the lowering. In `mir/escape.rs`:
+
+- *Contents.* A value that reaches a captured variable the body writes through, by a store or by the writer's pair at its creator, may hold only environments of closure literals whose captures a copy duplicates: scalars, text, references, arrays and `Vec`s of those, and literals that capture only such. A closure returned by a call or read from a buffer is unknown, not empty. The builder copies a `Vec` moved into such an environment.
+- *Fields.* A stored callable is judged against whatever may own the field, also a parameter or a capture.
+- *Callbacks.* `Dst::Kept`, as `(Arg j, Kept)` for a callable parameter only: `j` may outlive the call or be called with an object this body made. Every use read off `StmtKind::walk` and `TermKind::walk` counts, except calling it, aliasing it into a plain local, and passing it to a direct call whose summary has no `Kept` there. It is absent from a listed body's settled summary only if neither happens; a body with no summary counts as `Kept`. A literal that keeps an argument may only be called, or passed to a call without `Kept`.
+
+`Kept` and the callback rule are #575's; the contents and field rules are E2d's (#573); `leaves` is replaced by the events of #572. Each takes the fixtures of `tests/fixtures/closure_env_refused` with it, where the programs refused although they ran clean are marked.
+
+Not covered: a closure pushed into a captured `Vec` is no store into a variable, and what it holds behind a field is not checked.
 
 ## 8. B1: unified heap (E4)
 
