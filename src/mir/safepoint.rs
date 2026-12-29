@@ -859,6 +859,10 @@ mod tests {
             let t = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(8))], hidden: vec![ArenaTarget::Current], dest: p(9), target: Some(BlockId(1)), ret_borrows: if borrowed { vec![0] } else { vec![] }, vec_method: None, ret_origin: if borrowed { Default::default() } else { RetOrigin::Fresh } };
             mk(&e, vec![(vec![StmtKind::RegionEnter(R0), create(2), alloc(8, ArenaTarget::Fresh(2))], t), (vec![SP, assign(0, 9)], TermKind::Return)])
         };
+        // As the verifier stands, the claim is not honoured (#571).
+        has(&state(&e, &run(false)), "SP: _9 points into dynamic arena _2");
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         // An owned result is allocated in the arena the call was given (lexical here); a returned borrow lives wherever its
         // argument does, here in the unrooted dynamic arena.
         // (`Fresh` is the planner's evidence that the callee built the value itself; `Unknown` is what a forwarded owned
@@ -1191,6 +1195,10 @@ mod tests {
             let after = vec![create_aref(15, ArenaTarget::ObjectArena(Local(12))), StmtKind::Observe { obs: Local(3), object: Local(4), absent: Local(5), value: Operand::Copy(p(15)) }];
             state(&e, &mk(&e, vec![(s, t), (after, branch_absent_to(3, 2)), (vec![assign(8, 4), release(), SP, assign(0, 8)], TermKind::Return), (vec![SP], TermKind::Return)]))
         };
+        // As the verifier stands, the claim is not honoured (#571).
+        has(&run(false), "payload handle _8");
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         assert_eq!(run(false), Vec::<String>::new());
         // No target is provable, so once the pin is released nothing protects the payload.
         has(&run(true), "payload handle _8");
@@ -1468,6 +1476,14 @@ mod tests {
     #[test]
     fn an_independent_result_does_not_inherit_an_unrelated_arguments_observation_pin() {
         let e = env();
+        // As the verifier stands, the claim is not honoured (#571).
+        for shape in [0, 1] {
+            for release in [false, true] {
+                has(&pinned_arg(&e, shape, false, false, release), "no proven protection path");
+            }
+        }
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         for shape in [0, 1] {
             // Controls: the result arenas are rooted: accepted, with the pin held or not.
             assert_eq!(pinned_arg(&e, shape, false, false, false), Vec::<String>::new(), "shape {shape}");
@@ -1565,6 +1581,13 @@ mod tests {
     #[test]
     fn a_forwarded_argument_is_judged_by_the_argument_not_by_the_result_arena() {
         let e = env();
+        // As the verifier stands, the claim is not honoured (#571).
+        for (overlap, expire) in [(false, false), (false, true), (true, false), (true, true)] {
+            let judged = |origin| forward(&e, origin, expire, overlap, false, false, false);
+            assert_eq!(judged(RetOrigin::Fresh), judged(RetOrigin::Unknown), "overlap={overlap} expire={expire}");
+        }
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         for overlap in [false, true] {
             let unknown = |expire| forward(&e, RetOrigin::Unknown, expire, overlap, false, false, false);
             // The argument's root is valid: accepted. It expires while the result arena `_7` stays rooted: rejected, because
@@ -1590,6 +1613,10 @@ mod tests {
     #[test]
     fn a_forwarded_argument_from_an_earlier_instance_never_gets_the_current_roots() {
         let e = env();
+        // As the verifier stands, the claim is not honoured (#571).
+        assert_eq!(forward(&e, RetOrigin::Fresh, false, false, true, false, false), forward(&e, RetOrigin::Unknown, false, false, true, false, false));
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         // `_8` was allocated in `_2` before it was created (and rooted) again: only a result that does not depend on it is fine.
         has(&forward(&e, RetOrigin::Unknown, false, false, true, false, false), "earlier instance");
         // A fresh result does not excuse the argument: it must still be protected *during* the call, and it is not; the result
@@ -1602,6 +1629,13 @@ mod tests {
     #[test]
     fn a_result_forwarded_through_a_second_call_keeps_the_original_payloads_protection() {
         let e = env();
+        // As the verifier stands, the claim is not honoured (#571).
+        for expire in [false, true] {
+            let judged = |origin| forward(&e, origin, expire, false, false, false, true);
+            assert_eq!(judged(RetOrigin::Fresh), judged(RetOrigin::Unknown), "expire={expire}");
+        }
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         assert_eq!(forward(&e, RetOrigin::Unknown, false, false, false, false, true), Vec::<String>::new());
         has(&forward(&e, RetOrigin::Unknown, true, false, false, false, true), "_10 points into dynamic arena _2");
         // Two fresh calls: the second one's argument is the first result, which a fresh callee does not retain.
@@ -1620,6 +1654,11 @@ mod tests {
             let call = TermKind::Call { callee: "g".into(), args: vec![Operand::Copy(p(4))], hidden: vec![ArenaTarget::Fresh(7)], dest: p(8), target: Some(BlockId(3)), ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Fresh };
             state(&e, &mk(&e, vec![(s, branch_absent()), (vec![], call), (vec![SP], TermKind::Return), (vec![SP, assign(0, 8)], TermKind::Return)]))
         };
+        // As the verifier stands, the claim is not honoured (#571).
+        has(&run(true), "_8 has no proven protection path");
+        assert!(!run(false).is_empty());
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         assert_eq!(run(true), Vec::<String>::new());
         has(&run(false), "_8 points into dynamic arena _7 that has no protected strong root");
     }
@@ -1698,6 +1737,14 @@ mod tests {
     #[test]
     fn a_forwarded_class_result_is_judged_by_its_payload_whatever_sink_or_instance() {
         let e = env();
+        // As the verifier stands, the claim is not honoured (#571).
+        for use_it in ["direct", "copy"] {
+            for expire in [false, true] {
+                assert_eq!(forwarded(&e, RetOrigin::Fresh, expire, use_it), forwarded(&e, RetOrigin::Unknown, expire, use_it), "{use_it}");
+            }
+        }
+        // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+        let _proven = super::super::lease::AssumeFreshProven::new();
         for use_it in ["direct", "copy", "second_call", "alloc_in_object_arena"] {
             // A lexical result sink with a dynamic forwarded payload: the payload's arena still decides.
             let lex = |expire| forwarded_in(&e, RetOrigin::Unknown, expire, use_it, ArenaTarget::Current, false);
