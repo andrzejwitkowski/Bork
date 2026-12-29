@@ -1,0 +1,73 @@
+// exit: 0
+// stdout: 5\n5\n5\n5\n5\n5\n
+// Controls for #604: an object made after what it holds, used where both still live. No root can go from the older arena
+// to the newer one, and the verifier must not ask for one. (Where the object outlives what it holds, this still reads
+// freed memory: that is the second part of #604.)
+class N {
+    id: i32
+}
+class Box {
+    n: N
+}
+
+fun get(r: ArenaRef<Box>): i32 { return if val x = r { x.n.id } else { 1 } }
+fun mkn(k: i32): N { return N(k) }
+fun named_first(k: i32): Box {
+    val n = N(k)
+    return Box(n)
+}
+fun wrap(n: N): Box { return Box(n) }
+fun from_a_call(k: i32): Box {
+    val n = mkn(k)
+    return Box(n)
+}
+
+fun of_a_callee(): i32 {
+    val b = named_first(5)
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun wrapped(): i32 {
+    val n = N(5)
+    val b = wrap(n)
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun in_one_block(): i32 {
+    val n = N(5)
+    val b = Box(n)
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun observed_itself(): i32 {
+    val n = N(5)
+    val q: ArenaRef<N> = n
+    val b = Box(n)
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun of_a_call_in_a_val(): i32 {
+    val b = from_a_call(5)
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun seen(r: ArenaRef<N>): i32 { return if val x = r { x.id } else { 1 } }
+fun into_a_holder_of_an_inner_block(): i32 {
+    val n = N(5)
+    val q: ArenaRef<N> = n
+    var got = seen(q)
+    if (true) {
+        val b = Box(n)
+        got = b.n.id
+    }
+    return got
+}
+fun main(): i32 {
+    println(of_a_callee())
+    println(wrapped())
+    println(in_one_block())
+    println(observed_itself())
+    println(of_a_call_in_a_val())
+    println(into_a_holder_of_an_inner_block())
+    return 0
+}

@@ -3,7 +3,7 @@
 use super::expr::span_of;
 use super::{BuildError, FnBuilder, Res};
 use crate::ast::BinOp;
-use crate::hir::{HirArm, HirClassField, HirExpr, HirExprKind, HirPat, HirPatKind};
+use crate::hir::{HirArm, HirClassField, HirExpr, HirExprKind, HirPat, HirPatKind, NodeId};
 use crate::mir::plan::{ArenaClass, LifetimeDomain};
 use crate::mir::body::*;
 use crate::mir::capability::Capability;
@@ -72,6 +72,11 @@ impl<'a> FnBuilder<'a> {
         Ok(Operand::Copy(Place::local(dst)))
     }
 
+    /// The arena of the object that takes the value of `id` by its handle, while that object is what the sink names (#604).
+    pub(super) fn holder_sink(&self, id: NodeId) -> Option<ArenaTarget> {
+        (self.held.contains(&id) && matches!(self.sink, ArenaTarget::Fresh(_) | ArenaTarget::ObjectArena(_))).then(|| self.sink.clone())
+    }
+
     /// The arena a `Class(..)` / `Enum.V(..)` slot goes into, creating a dynamic one first when the plan says so.
     fn construct_arena(&mut self, e: &HirExpr) -> ArenaTarget {
         let span = span_of(e);
@@ -83,9 +88,11 @@ impl<'a> FnBuilder<'a> {
         match plan.class {
             ArenaClass::Lexical => self.sink.clone(),
             ArenaClass::Dynamic => {
-                let (owner, parent, scoped) = match plan.lifetime_domain {
-                    LifetimeDomain::Program => (sink_or_result, ArenaTarget::Root, false),
-                    LifetimeDomain::LexicalScope(_) => (ArenaTarget::Current, ArenaTarget::Current, true),
+                let (owner, parent, scoped) = match (self.holder_sink(e.id), plan.lifetime_domain) {
+                    // What an object takes is rooted in its arena, which is older, whatever the plan says of the scope (#604).
+                    (Some(holder), _) => (holder, ArenaTarget::Root, false),
+                    (None, LifetimeDomain::Program) => (sink_or_result, ArenaTarget::Root, false),
+                    (None, LifetimeDomain::LexicalScope(_)) => (ArenaTarget::Current, ArenaTarget::Current, true),
                 };
                 let dst = self.new_local(self.unit, LocalKind::Hidden(HiddenKind::DynamicArena), None);
                 self.stmt(StmtKind::ArenaCreateDynamic { dst, parent, scoped }, span, Some(e.id));
@@ -100,8 +107,9 @@ impl<'a> FnBuilder<'a> {
         let span = span_of(e);
         let arena = self.construct_arena(e);
         self.allocated.insert(e.id, arena.clone());
-        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let class = self.mono.hir.classes.iter().find(|c| c.name == class_name).ok_or_else(|| BuildError::Internal(format!("no class `{class_name}`")))?;
+        self.note_held(fields, &class.fields);
+        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let dst = self.temp(e.ty);
         let construct = DebugLabel { name: class_name.to_string(), ty: e.ty, span, source: self.function.source, declaration: false, argument: None, owner: None, index: None };
         self.stmt_with(StmtKind::Alloc { dst: Place::local(dst), kind: AllocKind::Object { class: class_name.to_string() }, arena: arena.clone() }, span, Some(e.id), Some(construct));
@@ -115,9 +123,10 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn enum_construct(&mut self, e: &HirExpr, enum_name: &str, variant: &str, fields: &[HirExpr]) -> Res<Operand> {
         let span = span_of(e);
         let arena = self.construct_arena(e);
-        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let index = self.variant_index(enum_name, variant)?;
         let decl = self.mono.hir.enums.iter().find(|x| x.name == enum_name).expect("variant_index found it");
+        self.note_held(fields, &decl.variants[index as usize].fields);
+        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let dst = self.temp(e.ty);
         // The label marks a source-level construct: its arena is named for the debug registry.
         let construct = DebugLabel { name: enum_name.to_string(), ty: e.ty, span, source: self.function.source, declaration: false, argument: None, owner: None, index: None };

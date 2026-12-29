@@ -5323,6 +5323,44 @@ impl Ctx<'_> {
         }
     }
 
+    /// #604: an object stored by its handle into a field or a payload has to live as long as the object that stores it: in its
+    /// arena, in a newer one that a chain of roots keeps for it, or in a scoped one whose scope it cannot leave. Asked only where
+    /// both arenas are proven and current (#533 and #575 have the rest). What is not newer than a holder in a free arena cannot
+    /// be rooted in it (I1), so nothing is asked of that either.
+    fn content_kept(&self, st: &S, region: RegionId, dst: &Place, src: &Place, rep: &mut Report, si: usize) {
+        let by_handle = self.place_ty(src).is_some_and(|t| self.tcx.holds_object(t) && !self.tcx.is_managed_ref(t) && !self.tcx.is_nullable(t) && !self.tcx.is_callable(t));
+        if !by_handle || matches!(dst.proj.last(), Some(Proj::Index(_))) || Self::slot_key(dst).is_none() {
+            return;
+        }
+        let Ident::Cur(holder) = self.ident(&ArenaTarget::ObjectArena(dst.local), region, st) else { return };
+        let Some(Own::Dyn(n)) = self.proven_place_owner(st, src) else { return };
+        let free = matches!(holder, Own::Dyn(h) if self.unscoped.contains(&h));
+        if holder == Own::Dyn(n) || (free && !st.older.get(&Own::Dyn(n)).is_some_and(|x| x.contains(&holder))) {
+            return;
+        }
+        let kept = match self.scoped_parent(Own::Dyn(n)) {
+            Some(q) => self.in_scope(holder, q),
+            // A root leads to a free holder or does not. Which of two other arenas lives longer is not asked here.
+            None => !free || Self::rooted_under(st, n, holder),
+        };
+        if !kept {
+            rep(Some(si), format!("Conf: the object of arena _{} stored into `{dst:?}` can end before the object that holds it", n.0));
+        }
+    }
+
+    /// Whether the strong roots lead from dynamic arena `n` to `holder`, or to the domain.
+    fn rooted_under(st: &S, mut n: Local, holder: Own) -> bool {
+        let mut seen = BTreeSet::new();
+        while seen.insert(n) {
+            match st.rooted.get(&n) {
+                Some(&o) if o == holder || o == Own::Root => return true,
+                Some(&Own::Dyn(m)) => n = m,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// `dst = src` for a plain use (assignment, move, borrow): the facts follow the value.
     #[allow(clippy::too_many_arguments)]
     fn copy(&self, st: &mut S, region: RegionId, dst: &Place, src: &Operand, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, revive: &mut Vec<BufKey>) {
@@ -5348,6 +5386,7 @@ impl Ctx<'_> {
             }
         } else if !dst.is_bare() && self.deref_class_handle_slot(dst).is_none() {
             if let Some(p) = src_place {
+                self.content_kept(st, region, dst, p, rep, si);
                 let (c, opq) = self.place_caps_full(st, p);
                 let param_opq = self.place_param_opaque(st, p);
                 self.store_caps_with_param(st, dst, &c, opq, param_opq, gens);
@@ -6974,6 +7013,93 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
 
     pub(super) const A: u32 = 20;
     pub(super) const B: u32 = 21;
+
+    // #604: a stored object has to be kept by the arena of the object that stores it. The holder is in the free arena `A`, the
+    // content in `B`, made after `A`; `M` is a third arena between them.
+
+    const M: u32 = 22;
+
+    fn with_content_fixture(f: impl FnOnce(&Ctx, Local, Local, &Statement)) {
+        with_field_fixture(|fixture, holder, x, _, store| {
+            let cx = Ctx { body: fixture.body, tcx: fixture.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::from([Local(A), Local(B), Local(M)]), by_address: BTreeSet::new(), site_base: site_bases(fixture.body), site_class: BTreeMap::new(), sums: fixture.sums, ret_buf: Default::default(), ret_refs: Default::default(), ret_caps: Default::default(), fx: Default::default(), sp: None, audit: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+            f(&cx, holder, x, store)
+        })
+    }
+
+    /// The state the store of `x` into `holder.f` runs in: each handle with the root state its pointer facts have.
+    fn content_state(holder: Local, x: Local, holder_root: Root, value_root: Root, rooted: &[(u32, Own)]) -> S {
+        let mut st = s();
+        for (l, n, root) in [(holder, A, holder_root), (x, B, value_root)] {
+            st.f.insert(l, Own::Dyn(Local(n)));
+            st.pv.insert(l, Pv::from([alt(&[(n, root)], &[])]));
+        }
+        for n in [A, M, B] {
+            let before = st.created.clone();
+            st.older.insert(Own::Dyn(Local(n)), before);
+            st.created.insert(Own::Dyn(Local(n)));
+        }
+        st.rooted.extend(rooted.iter().map(|(n, o)| (Local(*n), *o)));
+        st
+    }
+
+    fn refused(cx: &Ctx, st: &mut S, store: &Statement) -> bool {
+        run_stmt(cx, st, store).iter().any(|m| m.contains("that holds it"))
+    }
+
+    fn arena_made_again(cx: &Ctx, st: &mut S, store: &Statement, n: u32) {
+        let create = Statement { kind: StmtKind::ArenaCreateDynamic { dst: Local(n), parent: ArenaTarget::Root, scoped: false }, ..store.clone() };
+        run_stmt(cx, st, &create);
+    }
+
+    #[test]
+    fn a_stored_object_is_kept_only_by_a_chain_of_roots_that_leads_to_its_holder() {
+        with_content_fixture(|cx, holder, x, store| {
+            let by = || Root::By(BTreeSet::from([Own::Sink]));
+            let is_refused = |rooted: &[(u32, Own)]| refused(cx, &mut content_state(holder, x, by(), by(), rooted), store);
+            let (sink, a, b, m) = (Own::Sink, Own::Dyn(Local(A)), Own::Dyn(Local(B)), Own::Dyn(Local(M)));
+            assert!(is_refused(&[(A, sink), (B, sink)]), "beside the holder");
+            assert!(!is_refused(&[(A, sink), (B, a)]), "held by the holder");
+            assert!(!is_refused(&[(A, sink), (M, a), (B, m)]), "held through a third arena");
+            assert!(is_refused(&[(A, sink), (M, sink), (B, m)]), "a chain that does not reach the holder");
+            assert!(is_refused(&[(M, b), (B, m)]), "a cycle of roots");
+            assert!(!is_refused(&[(A, sink), (B, Own::Root)]), "never freed");
+        });
+    }
+
+    /// A root belongs to the instance it was registered for, in both directions.
+    #[test]
+    fn a_root_of_one_instance_says_nothing_about_another() {
+        with_content_fixture(|cx, holder, x, store| {
+            let by = || Root::By(BTreeSet::from([Own::Sink]));
+            let held = [(A, Own::Sink), (B, Own::Dyn(Local(A)))];
+            // The content's arena is made again: the root of the earlier instance is gone, the value is the earlier one.
+            let mut st = content_state(holder, x, by(), by(), &held);
+            arena_made_again(cx, &mut st, store, B);
+            assert_eq!(st.rooted.get(&Local(B)), None);
+            // The holder's arena is made again: what it owned is gone, and the old handle of the holder is `Old`.
+            let mut st = content_state(holder, x, by(), by(), &held);
+            arena_made_again(cx, &mut st, store, A);
+            assert_eq!(st.rooted.get(&Local(B)), None);
+            assert_eq!(cx.ident(&ArenaTarget::ObjectArena(holder), store.region, &st), Ident::Old(Local(A)));
+        });
+    }
+
+    /// Limits, not proofs: #533 has to judge these. Until then nothing is claimed about them, in either direction.
+    #[test]
+    fn an_earlier_instance_or_a_value_of_one_path_is_not_judged_yet() {
+        with_content_fixture(|cx, holder, x, store| {
+            let by = || Root::By(BTreeSet::from([Own::Sink]));
+            let beside = [(A, Own::Sink), (B, Own::Sink)];
+            assert!(!refused(cx, &mut content_state(holder, x, Root::Old(None), by(), &beside), store), "an earlier holder");
+            assert!(!refused(cx, &mut content_state(holder, x, by(), Root::Old(None), &beside), store), "earlier content");
+            let made = content_state(holder, x, by(), by(), &beside);
+            let mut not_made = content_state(holder, x, by(), by(), &[(A, Own::Sink)]);
+            not_made.end_instance(Own::Dyn(Local(B)));
+            not_made.f.remove(&x);
+            not_made.pv.remove(&x);
+            assert!(!refused(cx, &mut join(&made, &not_made), store), "made on one path only");
+        });
+    }
 
     #[test]
     fn a_value_read_from_a_field_lives_in_its_own_arena_not_the_holders() {

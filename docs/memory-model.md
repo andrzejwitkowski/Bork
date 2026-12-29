@@ -475,6 +475,10 @@ Lexical arenas still bulk-free on scope exit. A `ArenaRef<T>` that must outlive 
 - A callee's lexical arena is a child of the caller's current arena. An owned `String`, array, or `Ref` return is rebased into the caller-supplied sink, so it survives the callee `pop`.
 - Record-owned String and array fields are materialized into the record's arena. Ref-array copies clone each handle and register one drop per destination slot. Drop of `Ref` slots, including record fields and `[ArenaRef<T>; N]` elements, runs before the owner arena recycles its payload. Cycles through counted `Ref<T>` back edges are collected only by the opt-in collector (`BORK_ADAPTIVE_GC=tracing`, `rc` or `rc-hybrid`, off by default, no public `collect()`); `ArenaRef<T>` cycles cannot form because back edges are weak.
 
+### What an object keeps
+
+An object keeps the objects built into its fields, also where it leaves the function or the block: their arenas are rooted in its arena. A root is released only with the arena that owns it, so **an object replaced in a field stays until the holder ends**. In a loop of `b.n = N(i)` that takes an `ArenaRef<N>` each round, the peak is 208 bytes after 10 rounds and 1648 after 100; without the `ArenaRef` the same loop holds 1648 bytes too. Only the current content has to stay. The rest is a limit of the current arena model, not a cost the language asks for, and is to be judged again with the arena topology work after [RFC 0009](rfcs/0009-mir-analysis.md). An object made after what it holds does not keep it yet (#604).
+
 ### `strongCount` / `weakCount`
 
 - Diagnostic builtins: `strongCount(r): i32` and `weakCount(r): i32` for a `ArenaRef<T>` `r`. They read the strong and weak counters of the arena `r` points into; `None` reads as 0. The argument is released before the read, so the temporary copy of `r` is not counted.

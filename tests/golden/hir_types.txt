@@ -420,6 +420,64 @@ programs/build/arena_refs/elvis_weak.bork::src(c: Counter, r: ArenaRef<Node>) ->
 programs/build/arena_refs/elvis_weak.bork::fb(c: Counter, spare: ArenaRef<Node>) -> ArenaRef<Node>
 programs/build/arena_refs/elvis_weak.bork::main() -> i32
 programs/build/arena_refs/expired_weak_back_edge.bork::main() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::mk(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::mkn(k: i32) -> N
+programs/build/arena_refs/holder_keeps_a_result.bork::mkd(k: i32) -> Deep
+programs/build/arena_refs/holder_keeps_a_result.bork::through_a_call(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::forwarded(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::bound_first(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::chosen_by_if(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::chosen_call(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::chosen_by_when(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::from_a_closure(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::returned_choice(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::read_from_a_temporary(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::beside_a_scalar(k: i32) -> Two
+programs/build/arena_refs/holder_keeps_a_result.bork::maybe(k: i32) -> Maybe
+programs/build/arena_refs/holder_keeps_a_result.bork::mko(k: i32) -> N?
+programs/build/arena_refs/holder_keeps_a_result.bork::maybe_from_a_call(k: i32) -> Maybe
+programs/build/arena_refs/holder_keeps_a_result.bork::unwrapped(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::defaulted(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_a_result.bork::picked(k: i32) -> Picked
+programs/build/arena_refs/holder_keeps_a_result.bork::small(k: i32) -> Small
+programs/build/arena_refs/holder_keeps_a_result.bork::through_a_val() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::straight() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::scalar_only() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::built_in_place() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::three_levels() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::in_a_loop() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::held(make: i32) -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::next_to_a_scalar() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::optional(from_a_call: bool) -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::payload() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::main() -> i32
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::mkn(k: i32) -> N
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::assigned(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::assigned_in_a_loop(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::called_in_a_loop(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::mko(k: i32) -> N?
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::unwrapped_later(k: i32) -> Box
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::assigned_deep(k: i32) -> Deep
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::fill(h: Box, k: i32) -> Box
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::shallow(make: i32) -> i32
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::deep() -> i32
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::into_a_parameter() -> i32
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::from_an_inner_block() -> i32
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::from_an_inner_block_of_a_counted_holder() -> i32
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::main() -> i32
+programs/build/arena_refs/holder_of_older_content.bork::get(r: ArenaRef<Box>) -> i32
+programs/build/arena_refs/holder_of_older_content.bork::mkn(k: i32) -> N
+programs/build/arena_refs/holder_of_older_content.bork::named_first(k: i32) -> Box
+programs/build/arena_refs/holder_of_older_content.bork::wrap(n: N) -> Box
+programs/build/arena_refs/holder_of_older_content.bork::from_a_call(k: i32) -> Box
+programs/build/arena_refs/holder_of_older_content.bork::of_a_callee() -> i32
+programs/build/arena_refs/holder_of_older_content.bork::wrapped() -> i32
+programs/build/arena_refs/holder_of_older_content.bork::in_one_block() -> i32
+programs/build/arena_refs/holder_of_older_content.bork::observed_itself() -> i32
+programs/build/arena_refs/holder_of_older_content.bork::of_a_call_in_a_val() -> i32
+programs/build/arena_refs/holder_of_older_content.bork::seen(r: ArenaRef<N>) -> i32
+programs/build/arena_refs/holder_of_older_content.bork::into_a_holder_of_an_inner_block() -> i32
+programs/build/arena_refs/holder_of_older_content.bork::main() -> i32
 programs/build/arena_refs/none_arg_to_ref_param.bork::take(r: ArenaRef<Node>) -> i32
 programs/build/arena_refs/none_arg_to_ref_param.bork::main() -> i32
 programs/build/arena_refs/presence_int_result.bork::pick(r: ArenaRef<Node>) -> i32

@@ -348,6 +348,13 @@ impl<'a> FnBuilder<'a> {
         if self.returned.contains(&id) {
             return ArenaTarget::ResultSink;
         }
+        // The object that takes the result, or what is in it, by its handle keeps the arena it is built in (#604). A `Vec`
+        // is copied into the holder instead. The planner's input never makes this choice.
+        if !self.neutral() && self.moves_handle(ty) && !self.tcx.is_vec(ty) {
+            if let Some(holder) = self.holder_sink(id) {
+                return holder;
+            }
+        }
         // Planned `Local` by `sinks::local_loop_calls`: only called or matched, so it never leaves the iteration (#327).
         let local = self.planned_sinks.get(&id) == Some(&super::sinks::Sink::Local);
         // Outside any loop nothing resets the region before the caller sees the result; inside one a result `return`

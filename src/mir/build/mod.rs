@@ -234,6 +234,8 @@ pub(super) struct FnBuilder<'a> {
     origins: HashMap<Local, leave::Origin>,
     /// The expressions the value of a `return` goes through.
     returned: HashSet<NodeId>,
+    /// The expressions whose objects a field takes by their handles (`note_held`).
+    held: HashSet<NodeId>,
     /// The arena a call was given whose result an `if val` hands on.
     given: HashMap<NodeId, ArenaTarget>,
     /// The region that was innermost when a dynamic arena was made, the arena an object literal was allocated in, and the same for the `val` it is bound to.
@@ -279,6 +281,7 @@ impl<'a> FnBuilder<'a> {
             leaves: HashMap::new(),
             origins: HashMap::new(),
             returned: HashSet::new(),
+            held: HashSet::new(),
             given: HashMap::new(),
             made_with: HashMap::new(),
             allocated: HashMap::new(),
