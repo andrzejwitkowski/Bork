@@ -475,6 +475,26 @@ fn after_call(hidden: Vec<ArenaTarget>, origin: RetOrigin, v: &Pv, in_sink: bool
     (st.pv[&dest].clone(), st.f.get(&dest).copied(), sp)
 }
 
+/// #571: `placed` says the object is in the arena of its recorded owner, which takes a proof. A claimed `Fresh` is none.
+#[test]
+fn a_claimed_fresh_result_is_not_placed() {
+    let (tcx, bodies, sums) = check_src_bodies(CALLS);
+    let mut body = bodies.iter().find(|b| b.name == "main").unwrap().clone();
+    let bi = body.blocks.iter().position(|b| matches!(&b.term, Some(Terminator { kind: TermKind::Call { callee, .. }, .. }) if callee == "mk")).unwrap();
+    body.blocks[bi].stmts.clear();
+    let TermKind::Call { args, hidden, dest, ret_origin, .. } = &mut body.blocks[bi].term.as_mut().unwrap().kind else { unreachable!() };
+    args[0] = Operand::Const(Const::None);
+    (*hidden, *ret_origin) = (vec![ArenaTarget::Fresh(A)], RetOrigin::Fresh);
+    let dest = dest.local;
+    let cx = make_ctx(&body, &tcx, None, &sums);
+    let mut st = S::default();
+    st.rooted.insert(Local(A), Own::Root);
+    cx.block(bi, &mut st, &mut |_, _| {});
+    // One owner is recorded, so this is the branch that decides `placed`.
+    assert_eq!(st.f.get(&dest), Some(&Own::Dyn(Local(A))));
+    assert!(!st.placed.contains(&dest), "{:?}", st.placed);
+}
+
 /// The arena of a `Many` object, handed to a call as `Home` or `ObjectArena`: the result has no root, no instance, no static storage, and keeps the claims,
 /// also if the callee puts its result into another operand that is known (`ret_in_sink`), made again or not.
 #[test]
@@ -482,6 +502,13 @@ fn a_result_in_the_arena_of_a_many_object_is_many() {
     let nine: Pv = (0..9).map(|n| BTreeMap::from([(L, Pv::from([alt(&[(100 + n, by_root())], &[])]))])).reduce(|a, b| join_pv(&a, &b)).unwrap().remove(&L).unwrap();
     assert_eq!(nine, Pv::Many { claims: true }, "nine branches");
     let (object, home, known) = (ArenaTarget::ObjectArena(L), ArenaTarget::Home(L), ArenaTarget::Fresh(A));
+    // As the verifier stands, the claim is not honoured (#571).
+    for lost in LOST {
+        let judged = |origin| after_call(vec![ArenaTarget::Current, known.clone()], origin, &lost, true, true);
+        assert_eq!(judged(RetOrigin::Fresh), judged(RetOrigin::Unknown));
+    }
+    // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+    let _proven = AssumeFreshProven::new();
     for lost in LOST {
         for operand in [&object, &home] {
             for origin in [RetOrigin::Fresh, RetOrigin::Unknown] {
@@ -748,6 +775,21 @@ fn a_deep_read_counts_as_the_object_it_came_out_of() {
     let q = named(&body, "q");
     let bi = body.blocks.iter().position(|b| matches!(&b.term, Some(Terminator { kind: TermKind::Call { callee, .. }, .. }) if callee == "mk")).unwrap();
     body.blocks[bi].stmts.clear();
+    // As the verifier stands, the claim is not honoured (#571).
+    for lost in LOST {
+        let mut claimed = body.clone();
+        let TermKind::Call { args, hidden, dest, ret_origin, .. } = &mut claimed.blocks[bi].term.as_mut().unwrap().kind else { unreachable!() };
+        (args[0], *hidden, *ret_origin) = (Operand::Copy(deep(q, 2)), vec![ArenaTarget::Current, ArenaTarget::Fresh(A)], RetOrigin::Fresh);
+        let dest = dest.local;
+        let cx = make_ctx(&claimed, &tcx, None, &sums);
+        let mut st = S::default();
+        st.rooted.insert(Local(A), Own::Root);
+        st.pv.insert(q, lost);
+        cx.block(bi, &mut st, &mut |_, _| {});
+        assert_eq!(st.pv[&dest], Pv::Many { claims: true });
+    }
+    // Synthetic premise, not a fact: from here the claim counts as proven (#576 has to prove it).
+    let _proven = AssumeFreshProven::new();
     for (origin, fresh) in [(RetOrigin::Fresh, true), (RetOrigin::Unknown, false)] {
         let mut body = body.clone();
         let TermKind::Call { args, hidden, dest, ret_origin, .. } = &mut body.blocks[bi].term.as_mut().unwrap().kind else { unreachable!() };

@@ -310,7 +310,7 @@ pub enum TermKind {
         /// The method of the prelude `Vec` this call is (`push`), `None` for every other callee, a user class `Vec` included.
         vec_method: Option<String>,
         /// What the result may alias, as the allocation planner derived it from the callee's return paths. `Unknown` unless the
-        /// builder copied a `Fresh` from the plan: nothing in the MIR itself proves it (see `RetOrigin`).
+        /// builder copied a `Fresh` from the plan: a claim nothing in the MIR proves, which the verifier does not honour (see `RetOrigin`).
         ret_origin: RetOrigin,
     },
     /// A call through a closure value (RFC 0007); `hidden` as for `Call`.
@@ -352,7 +352,8 @@ pub struct RegionInfo {
 
 /// What the result of a call to a *known* callee may alias (RFC 0008 A5, call-result contract). Derived by
 /// `mir::plan::derive_memory_plan` from the callee's return paths and copied into the call by the builder; every call built
-/// any other way (hand-written MIR, a callee the plan cannot name) is `Unknown`, so the verifier never assumes freshness.
+/// any other way (hand-written MIR, a callee the plan cannot name) is `Unknown`. `Fresh` is the planner's claim, not evidence: the
+/// verifier judges it like `Unknown` until it can prove it itself (#571, #576).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RetOrigin {
     /// The result may be, hold or point into any argument (a forwarded handle, a borrow, a value built from an argument) or

@@ -539,8 +539,8 @@ struct S {
     /// #530: an adaptive `Ref` into a scoped arena of this body may exist (may-fact: OR at joins, never cleared). While it is false
     /// none does (RFC 0008 §17.1), which is what `place_targets` narrows an unknown adaptive target with.
     adap_open: bool,
-    /// #530: the objects that are in the arena `f` names (must-fact): a parameter, an allocation of this body, a result its callee built. A
-    /// callee may also hand on an object of a caller's, and `f` then says where it was told to allocate.
+    /// #530: the objects that are in the arena `f` names (must-fact): a parameter, an allocation of this body, a result proven built
+    /// by its callee (none before #576). A callee may also hand on an object of a caller's, and `f` then says where it was told to allocate.
     placed: BTreeSet<Local>,
 }
 
@@ -2434,8 +2434,8 @@ enum Input {
 /// - `CallDependent`: a call result that may be, hold or point into an argument (`ret_borrows`, container method, a
 ///   closure call, a callee whose result origin is `Unknown`). Arena operands and **every** argument's provenance; the
 ///   known owner of `st.f` never overrides it.
-/// - `CallFresh`: a call result the callee built itself (`RetOrigin::Fresh`). Only the arenas the call was handed; an
-///   argument's pin, root state or unknown provenance neither protects nor poisons it.
+/// - `CallFresh`: a call result proven to be built by the callee (`fresh_proven`; none before #576). Only the arenas the call
+///   was handed; an argument's pin, root state or unknown provenance neither protects nor poisons it.
 ///
 /// A `Ref`/`ArenaRef` call result does not go through `derive`: its `pv` comes from `target_pairs` of its tracked target
 /// (`st.refs`), because a hidden result sink says where the handle lives, not where its target does (#473).
@@ -2458,6 +2458,31 @@ impl Derivation {
     /// argument does, so it does not.
     fn arena_decides(self) -> bool {
         matches!(self, Derivation::Alias | Derivation::Bind | Derivation::CallFresh)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by [`AssumeFreshProven`] only.
+    static FRESH_PROVEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A synthetic premise for the tests of the `CallFresh` transfer: while it lives, every `RetOrigin::Fresh` of this thread counts as
+/// proven. It shows what the transfer does with a proof, never that a program has one. #576 removes it.
+#[cfg(test)]
+pub(crate) struct AssumeFreshProven(bool);
+
+#[cfg(test)]
+impl AssumeFreshProven {
+    pub(crate) fn new() -> Self {
+        Self(FRESH_PROVEN.replace(true))
+    }
+}
+
+#[cfg(test)]
+impl Drop for AssumeFreshProven {
+    fn drop(&mut self) {
+        FRESH_PROVEN.set(self.0);
     }
 }
 
@@ -4555,13 +4580,13 @@ impl Ctx<'_> {
                 if let (true, 1, Some(End::Arena(only)), true) = (exact, c.len(), c.iter().next().copied(), self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty))) {
                     // An object or enum result lives in the one arena the call was given.
                     st.f.insert(*d, only);
-                    if matches!(t.kind, TermKind::Call { ret_origin: RetOrigin::Fresh, .. }) {
+                    if matches!(t.kind, TermKind::Call { ret_origin: RetOrigin::Fresh, .. }) && self.fresh_proven(&t.kind) {
                         st.placed.insert(*d);
                     }
                 } else if let TermKind::Call { callee, dest, ret_borrows, vec_method, .. } = &t.kind {
                     // #489: a verified callee whose every reachable return has proven `owner_fact == Own::Sink` (`ret_in_sink`) places its
                     // returned object handle itself in `hidden.last()`, even when `hidden` also carries an unused `caller_parent`.
-                    // This says where the handle lives, never what its fields reach (`RetOrigin` / `contained_fields` judge fields).
+                    // This says where the handle lives, never what its fields reach (`contained_fields` judges fields).
                     if dest.is_bare() && dest.local == *d && ret_borrows.is_empty() && vec_method.is_none() && self.sums.ret_in_sink.contains(callee) && self.body.local(*d).is_some_and(|l| !self.is_buf(l.ty)) {
                         if let Some(Some(sink_own)) = hidden_own.last().copied() {
                             st.f.insert(*d, sink_own);
@@ -4580,9 +4605,9 @@ impl Ctx<'_> {
         }
         t.kind.walk(&mut |u| inputs.extend(self.local_input(u)));
         let aliases_args = matches!(&t.kind, TermKind::Call { ret_borrows, vec_method, .. } if !ret_borrows.is_empty() || vec_method.is_some());
-        // The result origin is evidence from the planner (`RetOrigin`), never guessed from an empty `ret_borrows`.
+        // The result origin is a claim of the planner (`RetOrigin`), honoured only when proven here, never guessed from an empty `ret_borrows`.
         let how = match &t.kind {
-            TermKind::Call { ret_origin: RetOrigin::Fresh, .. } if !aliases_args => Derivation::CallFresh,
+            TermKind::Call { ret_origin: RetOrigin::Fresh, .. } if !aliases_args && self.fresh_proven(&t.kind) => Derivation::CallFresh,
             TermKind::Call { .. } | TermKind::CallClosure { .. } => Derivation::CallDependent,
             // A binding is the handle it was matched out of, in no arena of its own: out of a `Many` value it is that value (#570).
             _ if inputs.iter().any(|i| matches!(i, Input::Local(l) | Input::Unknown(l) if matches!(st.pv.get(l), Some(Pv::Many { .. })))) => Derivation::Alias,
@@ -4895,6 +4920,16 @@ impl Ctx<'_> {
                 st.ref_old.insert(*d, old);
             }
         }
+    }
+
+    /// #571: `RetOrigin::Fresh` is a claim of the planner and no fact here proves it, so it is not honoured: the call is judged
+    /// like one of an `Unknown` origin. #576 puts the proof here.
+    fn fresh_proven(&self, _call: &TermKind) -> bool {
+        #[cfg(test)]
+        if FRESH_PROVEN.get() {
+            return true;
+        }
+        false
     }
 
     /// Derives the provenance of `defs` from `inputs` under one [`Derivation`] category.
