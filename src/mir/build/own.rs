@@ -77,8 +77,42 @@ impl<'a> FnBuilder<'a> {
         (self.held.contains(&id) && matches!(self.sink, ArenaTarget::Fresh(_) | ArenaTarget::ObjectArena(_))).then(|| self.sink.clone())
     }
 
+    /// The names a construct takes objects by, also through the constructs in its fields.
+    fn named_content(&self, values: &[HirExpr], fields: &[HirClassField], out: &mut Vec<Local>) {
+        let by_handle = |f: &HirClassField| self.moves_handle(f.ty) && !self.tcx.is_nullable(f.ty) && !self.tcx.is_vec(f.ty);
+        for (value, _) in values.iter().zip(fields).filter(|(_, f)| by_handle(f)) {
+            match &value.kind {
+                HirExprKind::Ident { name, .. } => out.extend(self.lookup(name, span_of(value)).ok().filter(|l| !out.contains(l))),
+                HirExprKind::ObjectConstruct { class_name, fields } => {
+                    if let Some(class) = self.mono.hir.classes.iter().find(|c| c.name == *class_name) {
+                        self.named_content(fields, &class.fields, out);
+                    }
+                }
+                HirExprKind::EnumConstruct { enum_name, variant, fields } => {
+                    let decl = self.mono.hir.enums.iter().find(|x| x.name == *enum_name).and_then(|x| x.variants.iter().find(|v| v.name == *variant));
+                    if let Some(decl) = decl {
+                        self.named_content(fields, &decl.fields, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The arena of the one `val` with a lasting arena of its own whose object a construct takes (#604). Built beside it,
+    /// whoever keeps the holder keeps that content too, which no root could do: the content's arena is the older one (I1).
+    /// A parameter, a result, a field read or two different names leave the holder where it was.
+    fn beside_content(&self, values: &[HirExpr], fields: &[HirClassField]) -> Option<ArenaTarget> {
+        let mut names = Vec::new();
+        self.named_content(values, fields, &mut names);
+        match names[..] {
+            [local] if self.lasting_vals.contains(&local) => Some(ArenaTarget::ObjectArena(local)),
+            _ => None,
+        }
+    }
+
     /// The arena a `Class(..)` / `Enum.V(..)` slot goes into, creating a dynamic one first when the plan says so.
-    fn construct_arena(&mut self, e: &HirExpr) -> ArenaTarget {
+    fn construct_arena(&mut self, e: &HirExpr, values: &[HirExpr], fields: &[HirClassField]) -> ArenaTarget {
         let span = span_of(e);
         if self.neutral() {
             return self.sink.clone();
@@ -88,6 +122,14 @@ impl<'a> FnBuilder<'a> {
         match plan.class {
             ArenaClass::Lexical => self.sink.clone(),
             ArenaClass::Dynamic => {
+                // A holder that lives in a block ends before older content does; one built into another object goes where
+                // that one says.
+                if plan.lifetime_domain == LifetimeDomain::Program && !self.held.contains(&e.id) {
+                    if let Some(arena) = self.beside_content(values, fields) {
+                        self.lasting.insert(e.id);
+                        return arena;
+                    }
+                }
                 let (owner, parent, scoped) = match (self.holder_sink(e.id), plan.lifetime_domain) {
                     // What an object takes is rooted in its arena, which is older, whatever the plan says of the scope (#604).
                     (Some(holder), _) => (holder, ArenaTarget::Root, false),
@@ -98,6 +140,9 @@ impl<'a> FnBuilder<'a> {
                 self.stmt(StmtKind::ArenaCreateDynamic { dst, parent, scoped }, span, Some(e.id));
                 self.made_with.extend(self.innermost_pushed().map(|r| (dst, r)));
                 self.stmt(StmtKind::RegisterStrongRoot { owner, arena: dst }, span, Some(e.id));
+                if !scoped {
+                    self.lasting.insert(e.id);
+                }
                 ArenaTarget::Fresh(dst.0)
             }
         }
@@ -105,9 +150,9 @@ impl<'a> FnBuilder<'a> {
 
     pub(super) fn object_construct(&mut self, e: &HirExpr, class_name: &str, fields: &[HirExpr]) -> Res<Operand> {
         let span = span_of(e);
-        let arena = self.construct_arena(e);
-        self.allocated.insert(e.id, arena.clone());
         let class = self.mono.hir.classes.iter().find(|c| c.name == class_name).ok_or_else(|| BuildError::Internal(format!("no class `{class_name}`")))?;
+        let arena = self.construct_arena(e, fields, &class.fields);
+        self.allocated.insert(e.id, arena.clone());
         self.note_held(fields, &class.fields);
         let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let dst = self.temp(e.ty);
@@ -122,9 +167,9 @@ impl<'a> FnBuilder<'a> {
 
     pub(super) fn enum_construct(&mut self, e: &HirExpr, enum_name: &str, variant: &str, fields: &[HirExpr]) -> Res<Operand> {
         let span = span_of(e);
-        let arena = self.construct_arena(e);
         let index = self.variant_index(enum_name, variant)?;
         let decl = self.mono.hir.enums.iter().find(|x| x.name == enum_name).expect("variant_index found it");
+        let arena = self.construct_arena(e, fields, &decl.variants[index as usize].fields);
         self.note_held(fields, &decl.variants[index as usize].fields);
         let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let dst = self.temp(e.ty);

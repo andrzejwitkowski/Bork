@@ -1,0 +1,187 @@
+// exit: 0
+// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
+// #604: an object made after what it holds is built in the arena of that content, so whoever keeps the object keeps
+// both. The object used to get an arena of its own, and what it held was freed with the block that made it.
+class N {
+    id: i32
+}
+class Box {
+    n: N
+}
+class Mid {
+    n: N
+}
+class Deep {
+    m: Mid
+}
+class Two {
+    a: N
+    b: N
+}
+enum E {
+    A(n: N),
+    B
+}
+class Wrapped {
+    e: E
+}
+
+fun get(r: ArenaRef<Box>): i32 { return if val x = r { x.n.id } else { 1 } }
+fun named_first(k: i32): Box {
+    val n = N(k)
+    return Box(n)
+}
+fun nested(k: i32): Deep {
+    val n = N(k)
+    return Deep(Mid(n))
+}
+fun beside_a_new_one(k: i32): Two {
+    val n = N(k)
+    return Two(n, N(k))
+}
+fun twice(k: i32): Two {
+    val n = N(k)
+    return Two(n, n)
+}
+fun under_another_name(k: i32): Box {
+    val n = N(k)
+    val m = n
+    return Box(m)
+}
+fun in_an_enum(k: i32): Wrapped {
+    val e = E.A(N(k))
+    return Wrapped(e)
+}
+
+fun in_an_enum_in_a_field(k: i32): Wrapped {
+    val n = N(k)
+    return Wrapped(E.A(n))
+}
+
+fun from_a_callee(): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val b = named_first(5)
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun without_a_call(): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val n = N(5)
+        val b = Box(n)
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun three_levels(): i32 {
+    var keep: ArenaRef<Deep> = None
+    if (true) {
+        val b = nested(5)
+        keep = b
+    }
+    return if val x = keep { x.m.n.id } else { 1 }
+}
+fun three_levels_without_a_call(): i32 {
+    var keep: ArenaRef<Deep> = None
+    if (true) {
+        val n = N(5)
+        val b = Deep(Mid(n))
+        keep = b
+    }
+    return if val x = keep { x.m.n.id } else { 1 }
+}
+fun old_and_new(): i32 {
+    var keep: ArenaRef<Two> = None
+    if (true) {
+        val b = beside_a_new_one(5)
+        keep = b
+    }
+    return if val x = keep { x.a.id + x.b.id - 5 } else { 1 }
+}
+fun the_same_twice(): i32 {
+    var keep: ArenaRef<Two> = None
+    if (true) {
+        val b = twice(5)
+        keep = b
+    }
+    return if val x = keep { x.a.id + x.b.id - 5 } else { 1 }
+}
+fun aliased(): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val b = under_another_name(5)
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun enum_content(): i32 {
+    var keep: ArenaRef<Wrapped> = None
+    if (true) {
+        val b = in_an_enum(5)
+        keep = b
+    }
+    return if val x = keep {
+        when (x.e) {
+            A(n) => { n.id }
+            B => { 2 }
+        }
+    } else { 1 }
+}
+fun enum_built_in_place(): i32 {
+    var keep: ArenaRef<Wrapped> = None
+    if (true) {
+        val b = in_an_enum_in_a_field(5)
+        keep = b
+    }
+    return if val x = keep {
+        when (x.e) {
+            A(n) => { n.id }
+            B => { 2 }
+        }
+    } else { 1 }
+}
+fun shared(): i32 {
+    var first: ArenaRef<Box> = None
+    var second: ArenaRef<Box> = None
+    if (true) {
+        val n = N(5)
+        val a = Box(n)
+        val b = Box(n)
+        first = a
+        second = b
+    }
+    first = None
+    return if val x = second { x.n.id } else { 1 }
+}
+fun in_a_loop(): i32 {
+    var keep: ArenaRef<Box> = None
+    for (i in 0..6) {
+        val n = N(i)
+        val b = Box(n)
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun handed_on(): i32 {
+    val n = N(5)
+    val b = Box(n)
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun main(): i32 {
+    println(from_a_callee())
+    println(without_a_call())
+    println(three_levels())
+    println(three_levels_without_a_call())
+    println(old_and_new())
+    println(the_same_twice())
+    println(aliased())
+    println(enum_content())
+    println(enum_built_in_place())
+    println(shared())
+    println(in_a_loop())
+    println(handed_on())
+    return 0
+}

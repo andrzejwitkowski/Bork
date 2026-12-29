@@ -160,7 +160,11 @@ The lease verifier asks for part of this on the executable MIR, without the plan
 
 *Ledger.* Transitional: `content_kept` and `rooted_under`. Scope: a store of an object handle into a field or a payload. Facts used: `ident`, the owner facts, `older`, `rooted`. Target: the field write event (#572) and the relation of an object to its contents in the unified heap (#574). Removed when #574 refuses the same edited MIR. `note_held` stays.
 
-## 8. B1: unified heap (E4)
+**As implemented (#604, PR B).** A placement, with no new edge, operation or state of the verifier. A holder whose plan is dynamic and program-lived, built from exactly one `val` that has a lasting dynamic arena of its own in this body (also through nested constructs or an alias), is allocated in that arena (`beside_content` in `mir/build/own.rs`). The planner makes what such a holder takes under a `val` program-lived, where this body allocates it (`assign_field` in `mir/plan.rs`), along the existing `nested` relation. D3 stays open: no root goes from a newer arena to an older one.
+
+A parameter is left out on purpose. The body cannot know the caller's arena, and placing a holder beside an argument that lives in a block aborted programs that were correct (`programs/build/arena_refs/holder_of_content_from_elsewhere.bork`). The verifier still does not judge content older than a free holder. *Not fixed*, each a mandatory safety criterion before this RFC closes and before topology work: two different older objects, a field read and a later assignment (#574); a parameter, a result and a choice (#575).
+
+
 
 Replace all 36 field/poison facts, with Heap.cells keyed by (Site, field), HeapCell containing value/objs/holds, separate must-owner map and indexed Havoc. Preserve key identity (ClassKey etc). Single total read applies every relevant havoc, preserving obligations. Direct indexed range queries; no linear event history. Mirror exact scope and stickiness first, using shadow equality at reads + final verdicts, then remove old state in separate PR. Do not mix precision improvements into mechanical migration.
 

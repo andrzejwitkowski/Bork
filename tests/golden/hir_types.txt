@@ -471,6 +471,37 @@ programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::watched(k: i32
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::watch(w: Watched) -> N
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::an_option_of_a_ref() -> i32
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::main() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::wrap(n: N) -> Box
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::get(r: ArenaRef<Box>) -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::both(r: ArenaRef<Two>) -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::id(n: N) -> N
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::read_field(o: Box) -> Box
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::pair(n: N, m: N) -> Two
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::unread_after_the_block() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::read_inside_the_block() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::pushed_outward() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::through_a_callable(f: ()->N) -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::of_a_result() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::of_two_names() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::of_two_locals() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::of_a_field() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::of_a_call() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::assigned_later() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::built_into_a_holder_of_two() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::main() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::vecNew() -> Vec<T0>
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::vecWithCapacity(n: i32) -> Vec<T0>
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.reserveExact(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.reserveAtLeast(this: &Vec<T0>, cap: i32) -> unit
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.push(this: &Vec<T0>, v: T0) -> unit
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.pop(this: &Vec<T0>) -> T0?
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.popRef(this: &Vec<T0>) -> T0
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.get(this: &Vec<T0>, i: i32) -> T0
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.set(this: &Vec<T0>, i: i32, v: T0) -> unit
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.assignFrom(this: &Vec<T0>, src: &Vec<T0>) -> unit
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.len(this: &Vec<T0>) -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.capacity(this: &Vec<T0>) -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::Vec.clear(this: &Vec<T0>) -> unit
 programs/build/arena_refs/holder_of_older_content.bork::get(r: ArenaRef<Box>) -> i32
 programs/build/arena_refs/holder_of_older_content.bork::mkn(k: i32) -> N
 programs/build/arena_refs/holder_of_older_content.bork::named_first(k: i32) -> Box
@@ -484,6 +515,27 @@ programs/build/arena_refs/holder_of_older_content.bork::of_a_call_in_a_val() -> 
 programs/build/arena_refs/holder_of_older_content.bork::seen(r: ArenaRef<N>) -> i32
 programs/build/arena_refs/holder_of_older_content.bork::into_a_holder_of_an_inner_block() -> i32
 programs/build/arena_refs/holder_of_older_content.bork::main() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::get(r: ArenaRef<Box>) -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::named_first(k: i32) -> Box
+programs/build/arena_refs/holder_outlives_older_content.bork::nested(k: i32) -> Deep
+programs/build/arena_refs/holder_outlives_older_content.bork::beside_a_new_one(k: i32) -> Two
+programs/build/arena_refs/holder_outlives_older_content.bork::twice(k: i32) -> Two
+programs/build/arena_refs/holder_outlives_older_content.bork::under_another_name(k: i32) -> Box
+programs/build/arena_refs/holder_outlives_older_content.bork::in_an_enum(k: i32) -> Wrapped
+programs/build/arena_refs/holder_outlives_older_content.bork::in_an_enum_in_a_field(k: i32) -> Wrapped
+programs/build/arena_refs/holder_outlives_older_content.bork::from_a_callee() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::without_a_call() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::three_levels() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::three_levels_without_a_call() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::old_and_new() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::the_same_twice() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::aliased() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::enum_content() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::enum_built_in_place() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::shared() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::in_a_loop() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::handed_on() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::main() -> i32
 programs/build/arena_refs/none_arg_to_ref_param.bork::take(r: ArenaRef<Node>) -> i32
 programs/build/arena_refs/none_arg_to_ref_param.bork::main() -> i32
 programs/build/arena_refs/presence_int_result.bork::pick(r: ArenaRef<Node>) -> i32

@@ -9,7 +9,9 @@ programs/build/arena_refs/elvis_weak.bork
 programs/build/arena_refs/expired_weak_back_edge.bork
 programs/build/arena_refs/holder_keeps_a_result.bork
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork
 programs/build/arena_refs/holder_of_older_content.bork
+programs/build/arena_refs/holder_outlives_older_content.bork
 programs/build/arena_refs/none_arg_to_ref_param.bork
 programs/build/arena_refs/presence_int_result.bork
 programs/build/arena_refs/program_dynamic_across_blocks.bork

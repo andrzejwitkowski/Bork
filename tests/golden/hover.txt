@@ -56,7 +56,9 @@ programs/build/arena_refs/elvis_weak.bork: hits=213 hash=77d40dcb2c07d3b4
 programs/build/arena_refs/expired_weak_back_edge.bork: hits=82 hash=ee23d40c60b0f675
 programs/build/arena_refs/holder_keeps_a_result.bork: hits=380 hash=2d28ef7775f5cf47
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork: hits=183 hash=602b266dd3ba8112
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork: hits=267 hash=9305b71b02fdf91f
 programs/build/arena_refs/holder_of_older_content.bork: hits=117 hash=12ff097295cdd6af
+programs/build/arena_refs/holder_outlives_older_content.bork: hits=347 hash=ab32444ec76e8da9
 programs/build/arena_refs/none_arg_to_ref_param.bork: hits=5 hash=cf89498aee8dce0d
 programs/build/arena_refs/presence_int_result.bork: hits=46 hash=421fe7af5da19cdb
 programs/build/arena_refs/program_dynamic_across_blocks.bork: hits=118 hash=f089fdab02aa6a1e

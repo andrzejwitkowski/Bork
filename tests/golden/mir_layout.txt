@@ -191,9 +191,24 @@ class Deep size=16 align=8 fields=[0]
 class Watched size=16 align=8 fields=[0]
 enum Option<N> size=24 align=8 variants=[[0, 8], [0]]
 enum Option<ArenaRef<N>> size=32 align=8 variants=[[0, 8], [0]]
+== programs/build/arena_refs/holder_of_content_from_elsewhere.bork
+class N size=4 align=4 fields=[0]
+class Box size=16 align=8 fields=[0]
+class Two size=32 align=8 fields=[0, 16]
+class Tagged size=24 align=8 fields=[0, 16]
+class Pair size=32 align=8 fields=[0, 16]
+class Vec<ArenaRef<Box>> size=24 align=8 fields=[0, 16]
 == programs/build/arena_refs/holder_of_older_content.bork
 class N size=4 align=4 fields=[0]
 class Box size=16 align=8 fields=[0]
+== programs/build/arena_refs/holder_outlives_older_content.bork
+class N size=4 align=4 fields=[0]
+class Box size=16 align=8 fields=[0]
+class Mid size=16 align=8 fields=[0]
+class Deep size=16 align=8 fields=[0]
+class Two size=32 align=8 fields=[0, 16]
+class Wrapped size=16 align=8 fields=[0]
+enum E size=24 align=8 variants=[[0, 8], [0]]
 == programs/build/arena_refs/none_arg_to_ref_param.bork
 class Node size=4 align=4 fields=[0]
 == programs/build/arena_refs/presence_int_result.bork

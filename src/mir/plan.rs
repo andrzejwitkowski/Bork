@@ -1275,7 +1275,13 @@ impl Pass<'_> {
         };
         match dst.proj.last() {
             None => self.assign_local(s, dst.local, &value),
-            Some(Proj::Field(i)) => self.assign_field(dst.local, *i, &value, src_ty),
+            Some(Proj::Field(i)) => {
+                let src = match rv {
+                    Rvalue::Use(op) => op.place().filter(|p| p.is_bare()).map(|p| p.local),
+                    _ => None,
+                };
+                self.assign_field(dst.local, *i, &value, src_ty, src)
+            }
             Some(Proj::Index(_)) => self.assign_index(dst.local, &value, src_ty),
             Some(Proj::Some) => self.add(dst.local, &value),
             _ => {}
@@ -1305,7 +1311,7 @@ impl Pass<'_> {
     }
 
     /// A nested object stored in an object, or a `Ref` array stored in a field.
-    fn assign_field(&mut self, local: Local, field: u32, value: &Origins, src_ty: Option<TyId>) {
+    fn assign_field(&mut self, local: Local, field: u32, value: &Origins, src_ty: Option<TyId>, src: Option<Local>) {
         let tcx = self.tcx;
         if src_ty.is_some_and(|t| tcx.array_elem(t).is_some_and(|e| tcx.is_managed_ref(e))) {
             self.st.mark_program(value);
@@ -1315,13 +1321,38 @@ impl Pass<'_> {
             if owners.is_empty() {
                 self.add(local, value);
             }
+            // #604: what an object that outlives its block takes under a `val` has to live as long, so that the builder can
+            // build the object beside it. Only what this body allocates: an object a callee made keeps its own plan.
+            let named = src.is_some_and(|l| self.body.locals[l.0 as usize].kind == LocalKind::Val);
             for owner in owners {
+                if named && self.kept_past_its_block(owner) {
+                    let own: Origins = value.iter().copied().filter(|n| self.sites.contains_key(n) && !self.sites_of(*n).is_empty()).collect();
+                    self.st.mark_program_quiet(&own);
+                }
                 for inner in value {
                     self.st.hold(owner, Held::Object(*inner));
                     self.st.hold(owner, Held::ObjectsAt(field, &Origins::from([*inner])));
                 }
             }
         }
+    }
+
+    /// Whether `n`, or an object it is built into, lives past the block that made it.
+    fn kept_past_its_block(&self, n: NodeId) -> bool {
+        let mut at = vec![n];
+        let mut i = 0;
+        while let Some(&n) = at.get(i) {
+            if self.st.program.contains(&n) && self.st.dynamic.contains(&n) {
+                return true;
+            }
+            for (outer, inner) in self.st.obj.nested() {
+                if *inner == n && !at.contains(outer) {
+                    at.push(*outer);
+                }
+            }
+            i += 1;
+        }
+        false
     }
 
     /// An array literal carries the origins of its elements; a `Ref` element makes them program-lived.
