@@ -723,3 +723,31 @@ fn field_preservation_is_what_it_was() {
     });
     assert!(kept > 0 && lost > 0);
 }
+
+#[test]
+fn read_only_captures_are_what_they_were() {
+    use crate::mir::lease::read_only_captures;
+    let mut written = [0, 0];
+    typed(|tcx, _, body| {
+        let mut b = body.clone();
+        let at = b.blocks.iter().flat_map(|k| &k.stmts).next().expect("a statement to take the span of").clone();
+        let end = b.blocks.iter().find_map(|k| k.term.clone()).expect("a terminator");
+        b.blocks.truncate(1);
+        b.blocks[0] = Block { stmts: vec![at], term: Some(end) };
+        let (idle, stay) = (StmtKind::CollectionSafepoint, TermKind::Return);
+        let mut check = |b: &Body| {
+            let now = read_only_captures(b, tcx);
+            written.iter_mut().zip(&now).for_each(|(n, ro)| *n += usize::from(!ro));
+            assert_eq!(now, old::read_only_captures(b, tcx), "{:?}", (&b.blocks[0].stmts[0].kind, &b.blocks[0].term));
+        };
+        product_stmts(|k| {
+            (b.blocks[0].stmts[0].kind, b.blocks[0].term.as_mut().unwrap().kind) = (k.clone(), stay.clone());
+            check(&b);
+        });
+        product_terms(|t| {
+            (b.blocks[0].stmts[0].kind, b.blocks[0].term.as_mut().unwrap().kind) = (idle.clone(), t.clone());
+            check(&b);
+        });
+    });
+    assert!(written.iter().all(|n| *n > 0), "both captures are written by some instance: {written:?}");
+}

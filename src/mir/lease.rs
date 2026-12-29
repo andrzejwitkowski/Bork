@@ -20,7 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::body::*;
-use super::event::{as_use, By, Callee, Depth, Event, LeaseOp, Of, Slot, Src, WriteKind};
+use super::event::{as_use, ArenaEvent, At, By, Callee, Cell, Depth, Event, LeaseOp, ObserveEvent, Of, Slot, Src, WriteKind};
 
 mod storage;
 mod calls;
@@ -1011,199 +1011,66 @@ pub(super) fn read_only_captures(body: &Body, tcx: &TyCtx) -> Vec<bool> {
         cap_of[local_i] = Some(idx);
     }
     let mut ro = vec![true; capture_count];
-    let mark = |l: Local, ro: &mut [bool]| {
+    let mut mark = |l: Local| {
         count!(capture_ro_ops, 1);
         if let Some(Some(i)) = cap_of.get(l.0 as usize) {
             ro[*i] = false;
         }
     };
-    let mark_op_if_move = |op: &Operand, ro: &mut [bool]| {
-        count!(capture_ro_ops, 1);
-        if let Operand::Move(p) = op {
-            if let Some(Some(i)) = cap_of.get(p.local.0 as usize) {
-                ro[*i] = false;
-            }
-        }
+    // A call may write through a `&rw` it is lent.
+    let lent = |op: &Operand| match op {
+        Operand::Reborrow(p) => place_ty(body, tcx, p).is_some_and(|t| tcx.is_rw_ref(t)).then_some(p.local),
+        Operand::Copy(_) | Operand::Move(_) | Operand::Const(_) => None,
     };
-    let mark_op_if_rw_reborrow = |op: &Operand, ro: &mut [bool]| {
-        if let Operand::Reborrow(p) = op {
-            let is_rw = place_ty(body, tcx, p).is_some_and(|t| tcx.is_rw_ref(t));
-            if is_rw {
-                mark(p.local, ro);
+    // What an instruction writes, takes out, releases, lends or puts the address of; a slot of a buffer counts for its buffer.
+    let mut written = |e: Event<'_>| match e {
+        Event::Write { to, from, kind } => {
+            match to {
+                Slot::Place(p) => mark(p.local),
+                Slot::Local(l) => mark(l),
+                Slot::Cell(c) => c.buf.place().into_iter().for_each(|p| mark(p.local)),
+                Slot::Env(_) => {}
+            }
+            if let (WriteKind::Borrow { rw: true }, Some(Src::Place(src))) = (kind, from) {
+                mark(src.local);
             }
         }
+        Event::Consume { from, .. } => match from {
+            Src::Op(o) => o.place().into_iter().for_each(|p| mark(p.local)),
+            Src::Place(p) => mark(p.local),
+            Src::Cell(c) => c.buf.place().into_iter().for_each(|p| mark(p.local)),
+            Src::Ret => {}
+        },
+        Event::Read { from: Src::Cell(Cell { buf, at: At::Lend(_) }), .. } => buf.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Expose { capture, .. } => capture.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Arena(ArenaEvent::Dynamic(l) | ArenaEvent::Again { dst: l, .. }) => mark(l),
+        Event::Observe(ObserveEvent::Take(l)) => mark(l),
+        Event::Lease(LeaseOp::Unlink { of: Of::Emptied(Slot::Cell(c)), .. }, _) => c.buf.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Invoke { callee, args, dest, .. } => {
+            mark(dest.local);
+            let called = match callee {
+                Callee::Value(op) => Some(op),
+                Callee::Named(_) => None,
+            };
+            args.iter().chain(called).filter_map(lent).for_each(&mut mark);
+        }
+        Event::Read { .. }
+        | Event::Arena(ArenaEvent::Name(_) | ArenaEvent::Enter(_) | ArenaEvent::End(_) | ArenaEvent::Root(_))
+        | Event::Observe(ObserveEvent::Register(_) | ObserveEvent::Release(_))
+        | Event::Lease(..)
+        | Event::Nothing(_) => {}
     };
     for block in &body.blocks {
         for stmt in &block.stmts {
             count!(capture_ro_stmts, 1);
-            match &stmt.kind {
-                StmtKind::Assign(dst, rv) => {
-                    mark(dst.local, &mut ro);
-                    match rv {
-                        Rvalue::Closure { captures, modes, .. } => {
-                            for (c, &mode) in captures.iter().zip(modes) {
-                                count!(capture_ro_ops, 1);
-                                if mode == crate::hir::CaptureMode::ByAddress || matches!(c, Operand::Move(_)) {
-                                    if let Some(p) = c.place() {
-                                        mark(p.local, &mut ro);
-                                    }
-                                }
-                            }
-                        }
-                        Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) => mark_op_if_move(o, &mut ro),
-                        Rvalue::Binary(_, l, r) => {
-                            mark_op_if_move(l, &mut ro);
-                            mark_op_if_move(r, &mut ro);
-                        }
-                        Rvalue::Slice { base, lo, hi } => {
-                            mark_op_if_move(base, &mut ro);
-                            mark_op_if_move(lo, &mut ro);
-                            mark_op_if_move(hi, &mut ro);
-                        }
-                        Rvalue::Len(_) => {}
-                    }
-                }
-                StmtKind::Alloc { dst, .. }
-                | StmtKind::CopyInto { dst, .. }
-                | StmtKind::Promote { dst, .. } => mark(dst.local, &mut ro),
-                StmtKind::ArenaCreateDynamic { dst, .. }
-                | StmtKind::RegionReset { dst, .. } => mark(*dst, &mut ro),
-                StmtKind::Borrow { dst, src, rw } => {
-                    mark(dst.local, &mut ro);
-                    if *rw {
-                        mark(src.local, &mut ro);
-                    }
-                }
-                StmtKind::Move { dst, src } => {
-                    mark(dst.local, &mut ro);
-                    mark(src.local, &mut ro);
-                }
-                StmtKind::Ref(op) => match op {
-                    RefOp::Create { dst, object, .. } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(object, &mut ro);
-                    }
-                    RefOp::Clone { dst, src } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(src, &mut ro);
-                    }
-                    RefOp::MoveOut { dst, src } => {
-                        mark(dst.local, &mut ro);
-                        mark(src.local, &mut ro);
-                    }
-                    RefOp::Store { slot, value, .. } => {
-                        mark(slot.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                    RefOp::Rehome { dst, value, .. } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                    RefOp::Drop(v) => {
-                        count!(capture_ro_ops, 1);
-                        if let Some(p) = v.place() {
-                            mark(p.local, &mut ro);
-                        }
-                    }
-                    RefOp::Eq { dst, lhs, rhs } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(lhs, &mut ro);
-                        mark_op_if_move(rhs, &mut ro);
-                    }
-                    RefOp::Count { dst, value, .. } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                    RefOp::IsNone { dst, value } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                },
-                StmtKind::Observe { obs, object, absent, value } => {
-                    mark(*obs, &mut ro);
-                    mark(*object, &mut ro);
-                    mark(*absent, &mut ro);
-                    mark_op_if_move(value, &mut ro);
-                }
-                StmtKind::Intrinsic { dst, op, args, .. } => {
-                    if let Some(d) = dst {
-                        mark(d.local, &mut ro);
-                    }
-                    match op {
-                        IntrinsicOp::SlotStore
-                        | IntrinsicOp::SlotTake
-                        | IntrinsicOp::SlotDrop
-                        | IntrinsicOp::BufGrow
-                        | IntrinsicOp::SegGrow => {
-                            if let Some(p) = args.first().and_then(Operand::place) {
-                                mark(p.local, &mut ro);
-                            }
-                        }
-                        IntrinsicOp::SlotViewRw => {
-                            if let Some(p) = args.get(1).and_then(Operand::place) {
-                                mark(p.local, &mut ro);
-                            }
-                        }
-                        IntrinsicOp::PrintInt
-                        | IntrinsicOp::PrintlnInt
-                        | IntrinsicOp::PrintStr
-                        | IntrinsicOp::PrintlnStr
-                        | IntrinsicOp::StringEq
-                        | IntrinsicOp::Utf8Valid
-                        | IntrinsicOp::StringFromUtf8
-                        | IntrinsicOp::Concat
-                        | IntrinsicOp::StrongCount
-                        | IntrinsicOp::WeakCount
-                        | IntrinsicOp::BufAlloc
-                        | IntrinsicOp::BufEmpty
-                        | IntrinsicOp::SlotLoad
-                        | IntrinsicOp::SlotView
-                        | IntrinsicOp::BufCap
-                        | IntrinsicOp::ArenaOf => {}
-                    }
-                    for a in args {
-                        mark_op_if_move(a, &mut ro);
-                    }
-                }
-                StmtKind::RegisterStrongRoot { .. }
-                | StmtKind::ObservationRegister { .. }
-                | StmtKind::ObservationRelease(_)
-                | StmtKind::RegisterDrop { .. }
-                | StmtKind::RegionEnter(_)
-                | StmtKind::RegionExit(_)
-                | StmtKind::StorageLive(_)
-                | StmtKind::StorageDead(_)
-                | StmtKind::CollectionSafepoint => {}
-            }
+            stmt.kind.events(&mut written);
         }
         if let Some(term) = &block.term {
             count!(capture_ro_stmts, 1);
-            match &term.kind {
-                TermKind::Call { args, dest, .. } => {
-                    mark(dest.local, &mut ro);
-                    for a in args {
-                        mark_op_if_move(a, &mut ro);
-                        mark_op_if_rw_reborrow(a, &mut ro);
-                    }
-                }
-                TermKind::CallClosure { callee, args, dest, .. } => {
-                    mark(dest.local, &mut ro);
-                    mark_op_if_move(callee, &mut ro);
-                    mark_op_if_rw_reborrow(callee, &mut ro);
-                    for a in args {
-                        mark_op_if_move(a, &mut ro);
-                        mark_op_if_rw_reborrow(a, &mut ro);
-                    }
-                }
-                TermKind::Switch { value, .. } => mark_op_if_move(value, &mut ro),
-                TermKind::Match { arms, .. } => {
-                    for arm in arms {
-                        for (l, _) in &arm.bindings {
-                            mark(*l, &mut ro);
-                        }
-                    }
-                }
-                TermKind::Goto(_) | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => {}
+            term.kind.events(&mut written);
+            for i in 0..term.kind.edge_count() {
+                term.kind.edge_events(i, &mut written);
             }
         }
     }

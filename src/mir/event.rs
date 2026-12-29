@@ -195,7 +195,8 @@ pub enum Event<'a> {
     Nothing(NoEvent<'a>),
 }
 
-const NO_BUFFER: &Operand = &Operand::Const(Const::Unit);
+/// Stands for an operand an instruction should name and does not; the builder writes no such instruction.
+const MISSING: &Operand = &Operand::Const(Const::Unit);
 const REF_SLOT: &DropGlue = &DropGlue::RefSlot;
 
 impl StmtKind {
@@ -453,7 +454,7 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
         | IntrinsicOp::BufCap
         | IntrinsicOp::ArenaOf => return,
     };
-    let buf = args.get(first).unwrap_or(NO_BUFFER);
+    let buf = args.get(first).unwrap_or(MISSING);
     let index = args.get(first + 1);
     let at = match index {
         Some(i) => At::Index(i),
@@ -471,7 +472,7 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
             }
         }
         IntrinsicOp::SlotView => f(read(cell)),
-        IntrinsicOp::SlotViewRw => f(read(Cell { buf, at: index.map_or(At::All, At::Lend) })),
+        IntrinsicOp::SlotViewRw => f(read(Cell { buf, at: At::Lend(index.unwrap_or(MISSING)) })),
         IntrinsicOp::SlotTake => {
             f(Event::Consume { from: Src::Cell(cell), depth: Depth::Handle });
             if let Some(d) = dst {
