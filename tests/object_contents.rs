@@ -362,6 +362,14 @@ mod executables {
         run_all_modes("holder_of_older_content", include_str!("../programs/build/arena_refs/holder_of_older_content.bork"), 0);
         run_all_modes("holder_outlives_older_content", include_str!("../programs/build/arena_refs/holder_outlives_older_content.bork"), 0);
         run_all_modes("holder_of_content_from_elsewhere", include_str!("../programs/build/arena_refs/holder_of_content_from_elsewhere.bork"), 0);
+        // A reference that expires differently gives another value and still exits 0, so the values are compared too.
+        for source in [
+            include_str!("../programs/build/arena_refs/holder_outlives_older_content.bork"),
+            include_str!("../programs/build/arena_refs/holder_of_content_from_elsewhere.bork"),
+        ] {
+            let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");
+            assert_eq!(run_release(source).0, expected);
+        }
     }
 
     /// Standard output and error of a release build of `source`, run with arena statistics; it exits 0.
@@ -432,6 +440,15 @@ mod executables {
         assert_eq!(peak_live_bytes(&program(1)), 32, "one holder and its content at a time");
         assert_eq!(peak_live_bytes(&program(20)), peak_live_bytes(&program(40)));
         run_all_modes("holders_in_a_loop", &program(20), 0);
+    }
+
+    /// The planner gives a named content an arena of its own only where that changes nothing by itself: under a result arena
+    /// the content would be rooted there and pile up round after round, also where the holder is not moved (a call lies
+    /// between). The peak is that of `main`.
+    #[test]
+    fn a_holder_that_is_not_moved_does_not_make_its_content_live_longer() {
+        let source = "class N { id: i32 }\nclass Box { n: N }\nfun nothing(): i32 { return 0 }\nfun run(): Box {\n var keep: ArenaRef<Box> = None\n var i = 0\n while (i < 100) {\n  val n = N(i)\n  val z = nothing()\n  val b = Box(n)\n  keep = b\n  i = i + 1\n }\n return Box(N(5))\n}\nfun main(): i32 { return run().n.id - 5 }\n";
+        assert_eq!(peak_live_bytes(source), 1648);
     }
 
     /// Temporaries read while an object is built die with their iteration, whatever outlives the object.

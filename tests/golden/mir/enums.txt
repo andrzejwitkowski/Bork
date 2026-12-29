@@ -4722,11 +4722,11 @@ fn make (parent=true, sink=true) {
   let _0: A [Return]
   let _1: bool [Arg] flag
   let _2: unit [Hidden(DebugScope)]
-  let _3: unit [Hidden(DynamicArena)]
-  let _4: P [Temp]
-  let _5: P [Val] p
-  let _6: A [Temp]
-  let _7: unit [Hidden(DebugScope)]
+  let _3: P [Temp]
+  let _4: P [Val] p
+  let _5: A [Temp]
+  let _6: unit [Hidden(DebugScope)]
+  let _7: unit [Hidden(DynamicArena)]
   let _8: A [Temp]
   let _9: unit [Hidden(DebugScope)]
   let _10: unit [Hidden(DynamicArena)]
@@ -4738,18 +4738,18 @@ fn make (parent=true, sink=true) {
   bb0:
     storage_live _2
     region_enter r0
-    _3 = arena_create_dynamic parent=root scoped=false
-    register_strong_root result_sink <- _3
-    _4 = alloc Object { class: "P" } in fresh3  // label "P": P
-    _4.0 = 1  // label "P.n": i32 decl owner=fresh3
-    _5 = copy _4  // label "p": P decl
+    _3 = alloc Object { class: "P" } in result_sink  // label "P": P
+    _3.0 = 1  // label "P.n": i32 decl owner=result_sink
+    _4 = copy _3  // label "p": P decl
     switch copy _1 [ 1 -> bb1, else -> bb2]
   bb1:
-    storage_live _7
-    _8 = alloc Object { class: "A" } in object_arena(_5)  // label "A": A
-    _8.0 = copy _5  // label "A.x": P decl owner=object_arena(_5)
-    _6 = copy _8
-    storage_dead _7
+    storage_live _6
+    _7 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _7
+    _8 = alloc Object { class: "A" } in fresh7  // label "A": A
+    _8.0 = copy _4  // label "A.x": P decl owner=fresh7
+    _5 = copy _8
+    storage_dead _6
     goto bb3
   bb2:
     storage_live _9
@@ -4759,11 +4759,11 @@ fn make (parent=true, sink=true) {
     _11.0 = 2  // label "P.n": i32 decl owner=fresh10
     _12 = alloc Object { class: "A" } in fresh10  // label "A": A
     _12.0 = copy _11  // label "A.x": P decl owner=fresh10
-    _6 = copy _12
+    _5 = copy _12
     storage_dead _9
     goto bb3
   bb3:
-    _0 = copy _6
+    _0 = copy _5
     storage_dead _2
     region_exit r0
     collection_safepoint

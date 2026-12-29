@@ -3547,6 +3547,32 @@ Arenas
 │   │   │   └── y [Borrow ← presence guard]
 │   │   └── IfValNone
 │   └── IfValNone
+├── fun content_that_holds_a_reference
+│   ├── keep [Local]
+│   ├── got [Local]
+│   └── IfThen
+│       ├── t [Local]
+│       ├── h [Local]
+│       ├── b [Local]
+│       ├── IfThen
+│       │   └── x [Local]
+│       ├── IfValSome
+│       │   └── y [Borrow ← presence guard]
+│       └── IfValNone
+├── fun content_that_holds_a_closure
+│   ├── keep [Local]
+│   ├── got [Local]
+│   └── IfThen
+│       ├── t [Local]
+│       ├── c [Local]
+│       ├── b [Local]
+│       ├── IfThen
+│       │   └── x [Local]
+│       └── Closure (move)
+│           ├── t [Moved ← IfThen]
+│           ├── IfValSome
+│           │   └── y [Borrow ← presence guard]
+│           └── IfValNone
 ├── fun main
 │   └── Closure
 ├── fun vecNew (compacted 1 brace)

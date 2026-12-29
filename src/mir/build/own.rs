@@ -101,8 +101,9 @@ impl<'a> FnBuilder<'a> {
 
     /// The arena of the one `val` whose object a construct takes, when that is the newest free arena (#604). Built in it,
     /// whoever keeps the holder keeps that content too, which no root could do: the content's arena is the older one (I1).
-    /// With no arena made in between, the holder is as old against every other arena as one of its own would be, so no
-    /// reference changes between counted and weak. Anything else (a parameter, a result, a field read, two names, an
+    /// With no dynamic arena made in between, the holder is as old against every other one as an arena of its own would be, so
+    /// no reference between them changes between counted and weak. (A block opened in between has an older region arena than
+    /// the holder had; a reference it holds may now be weak, which its counters show. The content's arena outlives it.) Anything else (a parameter, a result, a field read, two names, an
     /// arena or a call since the `val`) leaves the holder where it was. Only the named content is covered: whatever else the
     /// holder takes is kept, or not, as before.
     fn beside_content(&self, values: &[HirExpr], fields: &[HirClassField]) -> Option<ArenaTarget> {

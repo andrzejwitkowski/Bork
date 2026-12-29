@@ -298,6 +298,8 @@ fun built_into_a_holder_of_two
 fun watched_from_between
 fun watched_from_a_call
 fun a_holder_of_a_newer_reference
+fun content_that_holds_a_reference
+fun content_that_holds_a_closure
 fun wrap
 fun get
 fun vecNew<ArenaRef<Box>>
@@ -315,6 +317,10 @@ class Tagged
 class Pair
 class Watcher
 class Watched
+class Holding
+class Around
+class Calls
+class AroundCalls
 class Vec<ArenaRef<Box>>
 == programs/build/arena_refs/ref_move_into_field_and_vec.bork
 fun main

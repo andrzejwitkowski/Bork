@@ -492,6 +492,8 @@ programs/build/arena_refs/holder_of_content_from_elsewhere.bork::watched_from_be
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::watcher() -> Watcher
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::watched_from_a_call() -> i32
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::a_holder_of_a_newer_reference() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::content_that_holds_a_reference() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::content_that_holds_a_closure() -> i32
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::main() -> i32
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::vecNew() -> Vec<T0>
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::vecWithCapacity(n: i32) -> Vec<T0>

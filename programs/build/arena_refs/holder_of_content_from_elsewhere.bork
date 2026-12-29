@@ -1,5 +1,5 @@
 // exit: 0
-// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
+// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
 // Controls for #604: content whose arena this body cannot know, because it is a parameter, a result, a field or
 // one of several. The holder keeps an arena of its own. Placing it beside such content aborted the first five.
 class N {
@@ -27,6 +27,20 @@ class Watcher {
 class Watched {
     n: N
     r: ArenaRef<N>
+}
+class Holding {
+    r: ArenaRef<N>
+}
+class Around {
+    h: Holding
+    tag: i32
+}
+class Calls {
+    f: () -> i32
+}
+class AroundCalls {
+    c: Calls
+    tag: i32
 }
 
 fun wrap(n: N): Box { return Box(n) }
@@ -175,6 +189,41 @@ fun a_holder_of_a_newer_reference(): i32 {
     }
     return if val x = keep { if val y = x.r { y.id } else { 5 } } else { 2 }
 }
+// The content holds a reference. An arena of its own would be younger than what it points at, and the reference weak.
+fun content_that_holds_a_reference(): i32 {
+    var keep: ArenaRef<Around> = None
+    var got = 0
+    if (true) {
+        var t: ArenaRef<N> = None
+        if (true) {
+            val x = N(5)
+            t = x
+        }
+        val h = Holding(t)
+        t = None
+        val b = Around(h, 3)
+        keep = b
+        got = if val y = h.r { y.id } else { 1 }
+    }
+    return got
+}
+// The same through a closure: its environment is built in the arena of the content that holds it.
+fun content_that_holds_a_closure(): i32 {
+    var keep: ArenaRef<AroundCalls> = None
+    var got = 0
+    if (true) {
+        var t: ArenaRef<N> = None
+        if (true) {
+            val x = N(5)
+            t = x
+        }
+        val c = Calls(move (t) { -> if val y = t { y.id } else { 1 } })
+        val b = AroundCalls(c, 3)
+        keep = b
+        got = c.f()
+    }
+    return got
+}
 fun main(): i32 {
     println(unread_after_the_block())
     println(read_inside_the_block())
@@ -190,5 +239,7 @@ fun main(): i32 {
     println(watched_from_between())
     println(watched_from_a_call())
     println(a_holder_of_a_newer_reference())
+    println(content_that_holds_a_reference())
+    println(content_that_holds_a_closure())
     return 0
 }

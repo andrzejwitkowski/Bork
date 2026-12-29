@@ -11,7 +11,7 @@ use closures::{Captures, Index, OUTSIDE};
 use objects::{Held, Identity, Objects};
 
 use super::body::*;
-use super::lease::{carries_caps, class_handle_slot, holders_of, place_ty};
+use super::lease::{carries_caps, class_handle_slot, holders_of, may_hold, place_ty};
 use crate::hir::NodeId;
 use crate::sema::ArenaNode;
 use crate::span::Span;
@@ -1322,8 +1322,13 @@ impl Pass<'_> {
                 self.add(local, value);
             }
             // #604: what an object that outlives its block takes under a `val` has to live as long, so that the builder can
-            // build the object beside it. Only what this body allocates: an object a callee made keeps its own plan.
-            let named = src.is_some_and(|l| self.body.locals[l.0 as usize].kind == LocalKind::Val);
+            // build the object beside it. Only what this body allocates: an object a callee made keeps its own plan. The
+            // builder need not move anything, so the promotion has to change nothing by itself. In a body without a result
+            // arena the content's own arena is rooted where the content would be anyway. An arena of its own is younger than
+            // the region's, though, and age decides whether a reference counts: content that may hold one stays as it is.
+            let named = src.is_some_and(|l| self.body.locals[l.0 as usize].kind == LocalKind::Val)
+                && !self.body.abi.result_sink
+                && !src_ty.is_some_and(|t| may_hold(self.body, tcx, t, |tcx, t| tcx.is_managed_ref(t) || tcx.is_callable(t)));
             for owner in owners {
                 if named && self.kept_past_its_block(owner) {
                     let own: Origins = value.iter().copied().filter(|n| self.sites.contains_key(n) && !self.sites_of(*n).is_empty()).collect();
