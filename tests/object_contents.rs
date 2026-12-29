@@ -226,6 +226,7 @@ fn a_field_that_takes_no_object_by_its_handle_holds_nothing() {
         ("ArenaRef<N>", "val n = N(k)\n val r: ArenaRef<N> = n\n return H(r)"),
         ("[i32; 2]", "return H([k, k])"),
         ("Vec<i32>", "var v = Vec::<i32>()\n v.push(k)\n return H(move v)"),
+        ("String", "return H(concat(\"ab\", \"cd\"))"),
     ] {
         let source = format!("class N {{ id: i32 }}\nclass H {{ f: {ty} }}\nfun mks(k: i32): H {{\n {make}\n}}\nfun put(h: H, k: i32): N {{\n h.f = mks(k).f\n return N(0)\n}}\nfun main(): i32 {{\n val h = mks(0)\n return put(h, 1).id\n}}\n");
         let (mut bodies, tcx) = built(&source);
@@ -280,6 +281,24 @@ mod executables {
         };
         let (ten, hundred) = (peak_live_bytes(&program(10)), peak_live_bytes(&program(100)));
         assert_eq!((ten, hundred), (208, 1648), "the accepted retention, and no more; less is good news for docs/memory-model.md");
+    }
+
+    /// What a field takes out of a temporary object keeps that object too (docs/memory-model.md). A limit of the arena model,
+    /// accepted until the topology work, not what the language asks for: the same per write, and gone with the holder.
+    #[test]
+    fn what_a_field_takes_from_a_temporary_is_bounded_and_released_with_the_holder() {
+        for (field, make, accepted) in [
+            ("N", "return H(N(k))", (368, 3248)),
+            ("Option<ArenaRef<N>>", "val n = N(k)\n val r: ArenaRef<N> = n\n return H(Some(r))", (720, 6480)),
+        ] {
+            let program = |holders: u32, writes: u32| {
+                format!("class N {{ id: i32 }}\nclass H {{ f: {field} }}\nfun mks(k: i32): H {{\n {make}\n}}\nfun put(h: H, k: i32): N {{\n h.f = mks(k).f\n return N(0)\n}}\nfun holder(): i32 {{\n val h = mks(0)\n var i = 0\n while (i < {writes}) {{\n  val z = put(h, i)\n  i = i + 1\n }}\n return 0\n}}\nfun main(): i32 {{\n var j = 0\n while (j < {holders}) {{\n  val q = holder()\n  j = j + 1\n }}\n return 0\n}}\n")
+            };
+            let (ten, hundred) = (peak_live_bytes(&program(1, 10)), peak_live_bytes(&program(1, 100)));
+            assert_eq!((ten, hundred), accepted, "{field}: the accepted retention, and no more; less is good news for docs/memory-model.md");
+            assert_eq!(peak_live_bytes(&program(20, 100)), hundred, "{field}: twenty holders one after another hold no more than one");
+            run_all_modes("taken_from_a_temporary", &program(20, 100), 0);
+        }
     }
 
     /// Temporaries read while an object is built die with their iteration, whatever outlives the object.
