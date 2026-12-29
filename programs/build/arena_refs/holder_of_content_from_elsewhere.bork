@@ -1,0 +1,245 @@
+// exit: 0
+// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
+// Controls for #604: content whose arena this body cannot know, because it is a parameter, a result, a field or
+// one of several. The holder keeps an arena of its own. Placing it beside such content aborted the first five.
+class N {
+    id: i32
+}
+class Box {
+    n: N
+}
+class Two {
+    a: N
+    b: N
+}
+
+class Tagged {
+    n: N
+    tag: i32
+}
+class Pair {
+    t: Tagged
+    c: N
+}
+class Watcher {
+    r: ArenaRef<Tagged>
+}
+class Watched {
+    n: N
+    r: ArenaRef<N>
+}
+class Holding {
+    r: ArenaRef<N>
+}
+class Around {
+    h: Holding
+    tag: i32
+}
+class Calls {
+    f: () -> i32
+}
+class AroundCalls {
+    c: Calls
+    tag: i32
+}
+
+fun wrap(n: N): Box { return Box(n) }
+fun get(r: ArenaRef<Box>): i32 { return if val x = r { x.n.id } else { 1 } }
+fun both(r: ArenaRef<Two>): i32 { return if val x = r { x.a.id + x.b.id - 5 } else { 1 } }
+fun id(n: N): N { return n }
+fun read_field(o: Box): Box { return Box(o.n) }
+fun pair(n: N, m: N): Two { return Two(n, m) }
+
+fun unread_after_the_block(): i32 {
+    val f = { -> N(5) }
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val x = f()
+        val b = wrap(x)
+        keep = b
+    }
+    keep = None
+    return 5
+}
+fun read_inside_the_block(): i32 {
+    val f = { -> N(5) }
+    var keep: ArenaRef<Box> = None
+    var got = 0
+    if (true) {
+        val x = f()
+        val b = wrap(x)
+        keep = b
+        got = get(keep)
+    }
+    return got
+}
+fun pushed_outward(): i32 {
+    val f = { -> N(5) }
+    var v = Vec::<ArenaRef<Box>>()
+    var got = 0
+    if (true) {
+        val x = f()
+        val b = wrap(x)
+        v.push(b)
+        got = b.n.id
+    }
+    return got
+}
+fun through_a_callable(f: () -> N): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val x = f()
+        val b = wrap(x)
+        keep = b
+    }
+    keep = None
+    return 5
+}
+fun of_a_result(): i32 {
+    val f = { -> N(5) }
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val x = f()
+        val b = Box(x)
+        keep = b
+    }
+    keep = None
+    return 5
+}
+fun of_two_names(): i32 {
+    val n = N(5)
+    val m = N(5)
+    val t = pair(n, m)
+    val r: ArenaRef<Two> = t
+    return both(r)
+}
+fun of_two_locals(): i32 {
+    val n = N(5)
+    val m = N(5)
+    val t = Two(n, m)
+    val r: ArenaRef<Two> = t
+    return both(r)
+}
+fun of_a_field(): i32 {
+    val o = Box(N(5))
+    val b = read_field(o)
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun of_a_call(): i32 {
+    val n = N(5)
+    val b = Box(id(n))
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+fun assigned_later(): i32 {
+    val o = Box(N(5))
+    val b = Box(N(1))
+    b.n = o.n
+    val r: ArenaRef<Box> = b
+    return get(r)
+}
+// The object built into another one stays where that one keeps it (#604, PR A), not beside what it holds.
+fun built_into_a_holder_of_two(): i32 {
+    var keep: ArenaRef<Pair> = None
+    var seen: ArenaRef<Tagged> = None
+    if (true) {
+        val m = N(1)
+        val c = N(2)
+        val p = Pair(Tagged(m, 5), c)
+        seen = p.t
+        keep = p
+    }
+    seen = None
+    return if val x = keep { x.t.tag } else { 1 }
+}
+// A holder takes its content's place in the age order only when nothing lies between: age decides whether a reference
+// counts. Moving past such an arena turned the reference to the holder weak in the first two, and the holder's own
+// reference strong in the third.
+fun watched_from_between(): i32 {
+    var keep: ArenaRef<Watcher> = None
+    if (true) {
+        val n = N(1)
+        val w = Watcher(None)
+        val b = Tagged(n, 5)
+        w.r = b
+        keep = w
+    }
+    return if val x = keep { if val y = x.r { y.tag } else { 1 } } else { 2 }
+}
+fun watcher(): Watcher { return Watcher(None) }
+fun watched_from_a_call(): i32 {
+    var keep: ArenaRef<Watcher> = None
+    if (true) {
+        val n = N(1)
+        val w = watcher()
+        val b = Tagged(n, 5)
+        w.r = b
+        keep = w
+    }
+    return if val x = keep { if val y = x.r { y.tag } else { 1 } } else { 2 }
+}
+fun a_holder_of_a_newer_reference(): i32 {
+    var keep: ArenaRef<Watched> = None
+    val n = N(1)
+    if (true) {
+        val t = N(7)
+        val b = Watched(n, t)
+        keep = b
+    }
+    return if val x = keep { if val y = x.r { y.id } else { 5 } } else { 2 }
+}
+// The content holds a reference. An arena of its own would be younger than what it points at, and the reference weak.
+fun content_that_holds_a_reference(): i32 {
+    var keep: ArenaRef<Around> = None
+    var got = 0
+    if (true) {
+        var t: ArenaRef<N> = None
+        if (true) {
+            val x = N(5)
+            t = x
+        }
+        val h = Holding(t)
+        t = None
+        val b = Around(h, 3)
+        keep = b
+        got = if val y = h.r { y.id } else { 1 }
+    }
+    return got
+}
+// The same through a closure: its environment is built in the arena of the content that holds it.
+fun content_that_holds_a_closure(): i32 {
+    var keep: ArenaRef<AroundCalls> = None
+    var got = 0
+    if (true) {
+        var t: ArenaRef<N> = None
+        if (true) {
+            val x = N(5)
+            t = x
+        }
+        val c = Calls(move (t) { -> if val y = t { y.id } else { 1 } })
+        val b = AroundCalls(c, 3)
+        keep = b
+        got = c.f()
+    }
+    return got
+}
+fun main(): i32 {
+    println(unread_after_the_block())
+    println(read_inside_the_block())
+    println(pushed_outward())
+    println(through_a_callable({ -> N(5) }))
+    println(of_a_result())
+    println(of_two_names())
+    println(of_two_locals())
+    println(of_a_field())
+    println(of_a_call())
+    println(assigned_later())
+    println(built_into_a_holder_of_two())
+    println(watched_from_between())
+    println(watched_from_a_call())
+    println(a_holder_of_a_newer_reference())
+    println(content_that_holds_a_reference())
+    println(content_that_holds_a_closure())
+    return 0
+}

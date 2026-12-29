@@ -3,6 +3,7 @@
 
 use bork::frontend::check;
 use bork::mir::build::build_program;
+use bork::mir::plan::{LifetimeDomain, MemoryPlan};
 use bork::mir::safepoint::verify_executable_with;
 use bork::mir::{AllocKind, ArenaTarget, Body, Local, RetOrigin, StmtKind, Summaries, TermKind};
 use bork::ty::TyCtx;
@@ -26,10 +27,16 @@ fn repro() -> String {
 }
 
 fn built(source: &str) -> (Vec<Body>, TyCtx) {
+    built_from(source, |_| {})
+}
+
+/// As [`built`], from a memory plan that `edit` has changed.
+fn built_from(source: &str, edit: impl FnOnce(&mut MemoryPlan)) -> (Vec<Body>, TyCtx) {
     let mut result = check(source);
     assert!(result.is_ok(), "frontend rejected: {:?}", result.diagnostics);
     let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
-    let mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+    let mut mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+    edit(&mut mono.memory_plan);
     let bodies = build_program(&mono, &result.tcx).expect("builds");
     (bodies, result.tcx)
 }
@@ -53,6 +60,19 @@ fn arenas_of(body: &Body, class: &str) -> Vec<u32> {
             _ => None,
         })
         .collect()
+}
+
+/// Where the last object of `class` in `body` is allocated.
+fn place_of(body: &Body, class: &str) -> ArenaTarget {
+    body.blocks
+        .iter()
+        .flat_map(|k| &k.stmts)
+        .rev()
+        .find_map(|s| match &s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { class: c }, arena, .. } if c == class => Some(arena.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no `{class}`"))
 }
 
 /// The owner of the strong root of dynamic arena `arena`.
@@ -243,17 +263,111 @@ fn the_choice_of_a_holder_does_not_feed_the_planner() {
     assert!(!body(&mut bodies, "mkn").blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(s.kind, StmtKind::ArenaCreateDynamic { .. })));
 }
 
+const OLDER: &str = "class N { id: i32 }\nclass Box { n: N }\nclass Mid { n: N }\nclass Deep { m: Mid }\nclass Two {\n a: N\n b: N\n}\n";
+
+/// `main` keeps an `ArenaRef<ty>` to the `b` that `body` makes past its block.
+fn kept(functions: &str, ty: &str, body: &str) -> String {
+    format!("{OLDER}{functions}\nfun main(): i32 {{\n var keep: ArenaRef<{ty}> = None\n if (true) {{\n  {body}\n  keep = b\n }}\n return 0\n}}\n")
+}
+
+#[test]
+fn a_holder_of_content_built_before_it_is_built_in_that_contents_arena() {
+    for (source, function, holder) in [
+        (kept("fun mk(k: i32): Box { val n = N(k)\n return Box(n) }", "Box", "val b = mk(5)"), "mk", "Box"),
+        (kept("", "Box", "val n = N(5)\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val n = N(5)\n val m = n\n val b = Box(m)"), "main", "Box"),
+        (kept("", "Deep", "val n = N(5)\n val b = Deep(Mid(n))"), "main", "Deep"),
+        (kept("", "Two", "val n = N(5)\n val b = Two(n, n)"), "main", "Two"),
+        // A `Vec` field takes a copy, so its name is not one of the contents.
+        (kept("class Has {\n n: N\n v: Vec<i32>\n}", "Has", "val v = Vec::<i32>()\n val n = N(5)\n val b = Has(n, move v)"), "main", "Has"),
+        // Only the named content is covered: a new object beside it is built for the holder, wherever that is.
+        (kept("fun mkn(k: i32): N { return N(k) }", "Two", "val n = N(5)\n val b = Two(n, mkn(1))"), "main", "Two"),
+    ] {
+        let (mut bodies, tcx) = built(&source);
+        let body = body(&mut bodies, function);
+        assert!(matches!(place_of(body, holder), ArenaTarget::ObjectArena(_)), "{source}");
+        assert!(matches!(place_of(body, "N"), ArenaTarget::Fresh(_)), "the content has a dynamic arena: {source}");
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new(), "{source}");
+    }
+}
+
+/// What the builder cannot know the arena of, and what nothing outlives, stays as it was.
+#[test]
+fn a_holder_stays_in_its_own_arena_when_that_of_its_content_is_not_known() {
+    for (source, function, holder) in [
+        (kept("fun wrap(n: N): Box { return Box(n) }", "Box", "val n = N(5)\n val b = wrap(n)"), "wrap", "Box"),
+        (kept("fun mkn(k: i32): N { return N(k) }", "Box", "val n = mkn(5)\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val o = Box(N(5))\n val n = o.n\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Two", "val n = N(5)\n val m = N(5)\n val b = Two(n, m)"), "main", "Two"),
+        // What lies between the content and the holder in the age order: an arena, a scoped one, a call, a loop.
+        (kept("", "Box", "val n = N(5)\n val m = N(1)\n var seen: ArenaRef<N> = None\n seen = m\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val n = N(5)\n val t = N(1)\n val q: ArenaRef<N> = t\n val b = Box(n)"), "main", "Box"),
+        (kept("fun nothing(): i32 { return 0 }", "Box", "val n = N(5)\n val z = nothing()\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val n = N(5)\n var i = 0\n while (i < 1) {\n i = i + 1\n }\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val n = N(5)\n for (i in 0..1) {\n }\n val b = Box(n)"), "main", "Box"),
+    ] {
+        let (mut bodies, _) = built(&source);
+        assert!(!matches!(place_of(body(&mut bodies, function), holder), ArenaTarget::ObjectArena(_)), "{source}");
+    }
+}
+
+/// The content here has a lasting arena, kept by a reference of an outer block, so only the holder decides.
+#[test]
+fn a_holder_that_needs_no_older_arena_does_not_move_beside_lasting_content() {
+    for (class, holder, construct) in [
+        // It lives in its block, so it ends before the content does.
+        ("", "Box", "val b = Box(n)\n  val r: ArenaRef<Box> = b"),
+        // A nullable field takes a copy of the `Option`, which roots what is in it by itself.
+        ("class May { n: N? }\n", "May", "val b = May(Some(n))\n  keep = b"),
+    ] {
+        let source = format!("{OLDER}{class}fun main(): i32 {{\n var seen: ArenaRef<N> = None\n var keep: ArenaRef<{holder}> = None\n if (true) {{\n  val n = N(5)\n  seen = n\n  {construct}\n }}\n return 0\n}}\n");
+        let (mut bodies, tcx) = built(&source);
+        let main = body(&mut bodies, "main");
+        assert!(matches!(place_of(main, "N"), ArenaTarget::Fresh(_)), "{source}");
+        assert!(!matches!(place_of(main, holder), ArenaTarget::ObjectArena(_)), "{source}");
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new(), "{source}");
+    }
+}
+
+/// The builder does not take it that the plan made the content live long: content in a scoped arena draws no holder.
+#[test]
+fn content_the_plan_keeps_in_its_block_draws_no_holder() {
+    let source = kept("", "Box", "val n = N(5)\n val b = Box(n)");
+    let (mut bodies, _) = built_from(&source, |plan| {
+        for a in plan.allocations.iter_mut().filter(|a| a.class_name == "N") {
+            a.lifetime_domain = LifetimeDomain::LexicalScope(0);
+        }
+    });
+    assert!(!matches!(place_of(body(&mut bodies, "main"), "Box"), ArenaTarget::ObjectArena(_)));
+}
+
+/// The planner keeps alive only what this body allocates and names: not an object a callee made.
+#[test]
+fn a_result_stored_under_a_name_is_not_made_longer_lived() {
+    let source = kept("fun mkn(k: i32): N { return N(k) }", "Box", "val n = mkn(5)\n val b = Box(n)");
+    let (mut bodies, _) = built(&source);
+    assert!(!body(&mut bodies, "mkn").blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(s.kind, StmtKind::ArenaCreateDynamic { .. })));
+}
+
 #[cfg(feature = "codegen")]
 mod executables {
-    use super::common::{run_all_modes, run_with_timeout, unique_scratch_dir};
+    use super::common::{run_all_modes, run_all_modes_printing, run_with_timeout, unique_scratch_dir};
     use std::process::Command;
     use std::time::Duration;
 
     #[test]
     fn holders_keep_their_contents_under_every_collector() {
-        run_all_modes("holder_keeps_a_result", include_str!("../programs/build/arena_refs/holder_keeps_a_result.bork"), 0);
-        run_all_modes("holder_keeps_what_is_stored_later", include_str!("../programs/build/arena_refs/holder_keeps_what_is_stored_later.bork"), 0);
-        run_all_modes("holder_of_older_content", include_str!("../programs/build/arena_refs/holder_of_older_content.bork"), 0);
+        // A reference that expires differently gives another value and still exits 0, so the values are compared too.
+        for (name, source) in [
+            ("holder_keeps_a_result", include_str!("../programs/build/arena_refs/holder_keeps_a_result.bork")),
+            ("holder_keeps_what_is_stored_later", include_str!("../programs/build/arena_refs/holder_keeps_what_is_stored_later.bork")),
+            ("holder_of_older_content", include_str!("../programs/build/arena_refs/holder_of_older_content.bork")),
+            ("holder_outlives_older_content", include_str!("../programs/build/arena_refs/holder_outlives_older_content.bork")),
+            ("holder_of_content_from_elsewhere", include_str!("../programs/build/arena_refs/holder_of_content_from_elsewhere.bork")),
+        ] {
+            let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");
+            run_all_modes_printing(name, source, 0, Some(&expected));
+        }
     }
 
     /// `peak_live_bytes` of a release build of `source`, which exits 0.
@@ -269,6 +383,15 @@ mod executables {
         let peak = stderr.split_whitespace().find_map(|w| w.strip_prefix("peak_live_bytes=")).expect("arena stats").parse().unwrap();
         let _ = std::fs::remove_dir_all(dir);
         peak
+    }
+
+    /// Placement policy, not a contract of the language: two holders of one `val` share its arena, and the counters belong
+    /// to the arena (docs/memory-model.md), so a reference to the first also counts the reference to the second. The leases
+    /// stay exact.
+    #[test]
+    fn holders_of_one_object_share_its_counters() {
+        let source = "class N { id: i32 }\nclass Box { n: N }\nfun main(): i32 {\n var keep: ArenaRef<Box> = None\n var other: ArenaRef<Box> = None\n if (true) {\n  val n = N(5)\n  val a = Box(n)\n  val b = Box(n)\n  keep = a\n  println(strongCount(keep))\n  other = b\n  println(strongCount(keep))\n }\n return 0\n}\n";
+        run_all_modes_printing("holders_share_counters", source, 0, Some("2\n3\n"));
     }
 
     /// A limit of the arena model, not a cost the language asks for: an object replaced in a field stays until its holder
@@ -299,6 +422,27 @@ mod executables {
             assert_eq!(peak_live_bytes(&program(20, 100)), hundred, "{field}: twenty holders one after another hold no more than one");
             run_all_modes("taken_from_a_temporary", &program(20, 100), 0);
         }
+    }
+
+    /// A holder built in a loop around an object from before the loop is not moved: every round's arenas lie between. It
+    /// retains nothing, and still loses its content where it outlives it (#574). The measurement is kept for #607.
+    #[test]
+    fn a_holder_in_a_loop_around_older_content_is_not_moved() {
+        let program = |owners: u32| {
+            format!("class N {{ id: i32 }}\nclass Box {{ n: N }}\nfun get(r: ArenaRef<Box>): i32 {{ return if val x = r {{ x.n.id }} else {{ 1 }} }}\nfun round(): i32 {{\n val n = N(5)\n var i = 0\n while (i < 100) {{\n  val b = Box(n)\n  val r: ArenaRef<Box> = b\n  val q = get(r)\n  i = i + 1\n }}\n return 0\n}}\nfun main(): i32 {{\n var j = 0\n while (j < {owners}) {{\n  val q = round()\n  j = j + 1\n }}\n return 0\n}}\n")
+        };
+        assert_eq!(peak_live_bytes(&program(1)), 32, "one holder and its content at a time");
+        assert_eq!(peak_live_bytes(&program(20)), peak_live_bytes(&program(40)));
+        run_all_modes("holders_in_a_loop", &program(20), 0);
+    }
+
+    /// The planner gives a named content an arena of its own only where that changes nothing by itself: under a result arena
+    /// the content would be rooted there and pile up round after round, also where the holder is not moved (a call lies
+    /// between). The peak is that of `main`.
+    #[test]
+    fn a_holder_that_is_not_moved_does_not_make_its_content_live_longer() {
+        let source = "class N { id: i32 }\nclass Box { n: N }\nfun nothing(): i32 { return 0 }\nfun run(): Box {\n var keep: ArenaRef<Box> = None\n var i = 0\n while (i < 100) {\n  val n = N(i)\n  val z = nothing()\n  val b = Box(n)\n  keep = b\n  i = i + 1\n }\n return Box(N(5))\n}\nfun main(): i32 { return run().n.id - 5 }\n";
+        assert_eq!(peak_live_bytes(source), 1648);
     }
 
     /// Temporaries read while an object is built die with their iteration, whatever outlives the object.

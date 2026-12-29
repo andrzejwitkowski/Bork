@@ -189,6 +189,12 @@ pub const ALL_MODES: [(&str, bool, bool, Option<&str>); 5] = [
 /// Builds `src` twice (release and `-g` debug) and runs the 5 configurations of [`ALL_MODES`] in separate processes and working directories.
 #[cfg(feature = "codegen")]
 pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
+    run_all_modes_printing(name, src, want_exit, None)
+}
+
+/// [`run_all_modes`] that also compares the standard output of every configuration, where `want_stdout` is given.
+#[cfg(feature = "codegen")]
+pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout: Option<&str>) {
     use std::os::unix::process::ExitStatusExt;
     use std::{fs, process::Command, time::Duration};
 
@@ -263,6 +269,9 @@ pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
             res.status.signal(),
             String::from_utf8_lossy(&res.stderr)
         );
+        if let Some(want) = want_stdout {
+            assert_eq!(String::from_utf8_lossy(&res.stdout), want, "{name} ({tag}) output mismatch");
+        }
         if audit {
             let stderr = String::from_utf8_lossy(&res.stderr);
             let report = parse_audit_report(&stderr)

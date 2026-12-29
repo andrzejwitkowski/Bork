@@ -175,6 +175,8 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn while_loop(&mut self, cond: &HirExpr, body: &HirBlock, span: Span) -> Res<()> {
+        // What an earlier iteration made is between the arenas from before the loop and what the loop builds.
+        self.newest_arena = None;
         // After a `return`/`break` the loop is dead code: its enter must not join the exit path's block.
         let pre = (!self.terminated()).then_some(self.cur);
         let header = self.new_block();
@@ -190,6 +192,7 @@ impl<'a> FnBuilder<'a> {
     }
 
     fn for_loop(&mut self, name: &str, iter: &HirExpr, body: &HirBlock, span: Span) -> Res<()> {
+        self.newest_arena = None;
         let HirExprKind::Binary { op: BinOp::RangeTo, lhs, rhs } = &iter.kind else {
             return Err(BuildError::unlowered("`for` over something other than a range", span_of(iter)));
         };

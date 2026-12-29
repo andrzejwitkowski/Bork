@@ -236,6 +236,9 @@ pub(super) struct FnBuilder<'a> {
     returned: HashSet<NodeId>,
     /// The expressions whose objects a field takes by their handles (`note_held`).
     held: HashSet<NodeId>,
+    /// The newest dynamic arena, while it is a free one and nothing since can have made another: not a call, not a loop.
+    /// A holder may then take its place beside what is in it without changing its age against any other arena (#604).
+    newest_arena: Option<Local>,
     /// The arena a call was given whose result an `if val` hands on.
     given: HashMap<NodeId, ArenaTarget>,
     /// The region that was innermost when a dynamic arena was made, the arena an object literal was allocated in, and the same for the `val` it is bound to.
@@ -282,6 +285,7 @@ impl<'a> FnBuilder<'a> {
             origins: HashMap::new(),
             returned: HashSet::new(),
             held: HashSet::new(),
+            newest_arena: None,
             given: HashMap::new(),
             made_with: HashMap::new(),
             allocated: HashMap::new(),
@@ -436,6 +440,9 @@ impl<'a> FnBuilder<'a> {
 
     pub(super) fn terminate(&mut self, kind: TermKind, span: Span, node: Option<NodeId>) {
         self.ensure_open();
+        if kind.is_call() {
+            self.newest_arena = None;
+        }
         let region = self.cur_region();
         self.blocks[self.cur.0 as usize].term = Some(Terminator { span, node, kind, region });
     }
