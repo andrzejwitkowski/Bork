@@ -9,9 +9,10 @@
 //! handed on for that one. Everything else is made for where the value goes: the result of the function if the block is the value of a `return`.
 
 use super::expr::span_of;
+use super::sinks::value_tails;
 use super::{FnBuilder, Res};
 use crate::ast::{BinOp, UnaryOp};
-use crate::hir::{HirBlock, HirExpr, HirExprKind, HirStmt};
+use crate::hir::{HirBlock, HirClassField, HirExpr, HirExprKind, HirStmt};
 use crate::mir::body::*;
 
 /// Where the outermost of these blocks stands that an expression is the value of.
@@ -79,6 +80,28 @@ impl<'a> FnBuilder<'a> {
         }
         for v in blocks_of(e).into_iter().filter_map(value_of) {
             self.note_returned(v);
+        }
+    }
+
+    /// Notes what a value for one of `fields` may be or be read out of, where the field takes it by its handle: the object
+    /// that has the field keeps what these build (#604). A condition or a statement of a block is none of them, and neither is
+    /// what a `Ref`, a text, an array or a `Vec` field is given: it takes a lease or a copy of its own.
+    pub(super) fn note_held(&mut self, values: &[HirExpr], fields: &[HirClassField]) {
+        let by_handle = |ty| self.tcx.is_callable(ty) || (self.moves_handle(ty) && !self.tcx.is_vec(ty));
+        let held: Vec<&HirExpr> = values.iter().zip(fields).filter(|(_, f)| by_handle(f.ty)).map(|(value, _)| value).collect();
+        for value in held {
+            self.note_taken(value);
+        }
+    }
+
+    fn note_taken(&mut self, value: &HirExpr) {
+        let mut tails = Vec::new();
+        value_tails(value, &mut tails);
+        for e in tails {
+            self.held.insert(e.id);
+            if let HirExprKind::ObjectField { receiver, .. } = &e.kind {
+                self.note_taken(receiver);
+            }
         }
     }
 

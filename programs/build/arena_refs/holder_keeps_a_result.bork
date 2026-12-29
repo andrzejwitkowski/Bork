@@ -1,0 +1,244 @@
+// exit: 0
+// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
+// #604: an object keeps the arena of what was built into it, however the object leaves the function and the block.
+// An `ArenaRef` to the object used to keep its own arena only, so what it held was freed with the block.
+class N {
+    id: i32
+}
+class Box {
+    n: N
+}
+class Mid {
+    n: N
+}
+class Deep {
+    m: Mid
+}
+class Small {
+    id: i32
+}
+class Two {
+    v: i32
+    n: N
+}
+class Maybe {
+    n: N?
+}
+enum E {
+    A(n: N),
+    B
+}
+class Call {
+    f: () -> i32
+}
+class Picked {
+    e: E
+}
+enum C {
+    X,
+    Y
+}
+
+fun mk(k: i32): Box { return Box(N(k)) }
+fun mkn(k: i32): N { return N(k) }
+fun mkd(k: i32): Deep { return Deep(Mid(N(k))) }
+fun through_a_call(k: i32): Box { return Box(mkn(k)) }
+fun forwarded(k: i32): Box { return mk(k) }
+fun bound_first(k: i32): Box {
+    val b = Box(N(k))
+    return b
+}
+fun chosen_by_if(k: i32): Box { return Box(if (k > 3) { N(k) } else { N(0) }) }
+fun chosen_call(k: i32): Box { return Box(if (k > 3) { mkn(k) } else { N(0) }) }
+fun chosen_by_when(k: i32): Box {
+    val c = C.X
+    return Box(when (c) {
+        X => { N(k) }
+        Y => { N(0) }
+    })
+}
+fun from_a_closure(k: i32): Box {
+    val f = { -> N(k) }
+    return Box(f())
+}
+fun returned_choice(k: i32): Box { return if (k > 3) { mk(k) } else { Box(N(0)) } }
+fun read_from_a_temporary(k: i32): Box { return Box(mk(k).n) }
+fun beside_a_scalar(k: i32): Two { return Two(mk(k).n.id, N(k)) }
+fun maybe(k: i32): Maybe { return Maybe(Some(N(k))) }
+fun mko(k: i32): N? { return Some(N(k)) }
+fun maybe_from_a_call(k: i32): Maybe { return Maybe(mko(k)) }
+fun unwrapped(k: i32): Box { return Box(mko(k)!!) }
+fun defaulted(k: i32): Box { return Box(mko(k) ?: N(0)) }
+fun picked(k: i32): Picked { return Picked(E.A(N(k))) }
+fun small(k: i32): Small { return Small(k) }
+fun counter(k: i32): Call { return Call(move (k) { -> k }) }
+fun closure_of_a_temporary(k: i32): Call { return Call(counter(k).f) }
+
+fun through_a_val(): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val b = mk(5)
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun straight(): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        keep = mk(5)
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun scalar_only(): i32 {
+    var keep: ArenaRef<Small> = None
+    if (true) {
+        val b = small(5)
+        keep = b
+    }
+    return if val x = keep { x.id } else { 1 }
+}
+fun built_in_place(): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        val b = Box(N(5))
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun three_levels(): i32 {
+    var keep: ArenaRef<Deep> = None
+    if (true) {
+        val b = mkd(5)
+        keep = b
+    }
+    return if val x = keep { x.m.n.id } else { 1 }
+}
+fun in_a_loop(): i32 {
+    var keep: ArenaRef<Box> = None
+    for (i in 0..6) {
+        val b = mk(i)
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun held(make: i32): i32 {
+    var keep: ArenaRef<Box> = None
+    if (true) {
+        if (make == 0) {
+            val b = through_a_call(5)
+            keep = b
+        }
+        if (make == 1) {
+            val b = forwarded(5)
+            keep = b
+        }
+        if (make == 2) {
+            val b = bound_first(5)
+            keep = b
+        }
+        if (make == 3) {
+            val b = chosen_by_if(5)
+            keep = b
+        }
+        if (make == 4) {
+            val b = chosen_call(5)
+            keep = b
+        }
+        if (make == 5) {
+            val b = chosen_by_when(5)
+            keep = b
+        }
+        if (make == 6) {
+            val b = from_a_closure(5)
+            keep = b
+        }
+        if (make == 7) {
+            val b = returned_choice(5)
+            keep = b
+        }
+        if (make == 8) {
+            val b = read_from_a_temporary(5)
+            keep = b
+        }
+        if (make == 9) {
+            val b = unwrapped(5)
+            keep = b
+        }
+        if (make == 10) {
+            val b = defaulted(5)
+            keep = b
+        }
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun next_to_a_scalar(): i32 {
+    var keep: ArenaRef<Two> = None
+    if (true) {
+        val b = beside_a_scalar(5)
+        keep = b
+    }
+    return if val x = keep { x.n.id } else { 1 }
+}
+fun optional(from_a_call: bool): i32 {
+    var keep: ArenaRef<Maybe> = None
+    if (true) {
+        if (from_a_call) {
+            val b = maybe_from_a_call(5)
+            keep = b
+        }
+        if (!from_a_call) {
+            val b = maybe(5)
+            keep = b
+        }
+    }
+    if val x = keep {
+        when (x.n) {
+            Some(n) => { return n.id }
+            None => { return 2 }
+        }
+    }
+    return 1
+}
+fun payload(): i32 {
+    var keep: ArenaRef<Picked> = None
+    if (true) {
+        val b = picked(5)
+        keep = b
+    }
+    return if val x = keep {
+        when (x.e) {
+            A(n) => { n.id }
+            B => { 2 }
+        }
+    } else { 1 }
+}
+fun a_closure(): i32 {
+    var keep: ArenaRef<Call> = None
+    if (true) {
+        val b = closure_of_a_temporary(5)
+        keep = b
+    }
+    return if val x = keep {
+        val g = x.f
+        g()
+    } else { 1 }
+}
+fun main(): i32 {
+    println(through_a_val())
+    println(straight())
+    println(scalar_only())
+    println(built_in_place())
+    println(three_levels())
+    println(in_a_loop())
+    var i = 0
+    while (i < 11) {
+        println(held(i))
+        i = i + 1
+    }
+    println(next_to_a_scalar())
+    println(optional(false))
+    println(optional(true))
+    println(payload())
+    println(a_closure())
+    return 0
+}

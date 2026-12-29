@@ -139,10 +139,11 @@ impl<'a> FnBuilder<'a> {
         let recv = self.expr(receiver)?;
         let object = self.operand_local(recv, receiver.ty, span);
         let arena = ArenaTarget::ObjectArena(object);
-        let v = self.with_sink(arena.clone(), |b| b.expr(value))?;
         let class = crate::mono::class_instance_name(self.tcx, receiver.ty)
             .and_then(|n| self.mono.hir.classes.iter().find(|c| c.name == n))
             .ok_or_else(|| BuildError::Internal("field assignment on a non-class".into()))?;
+        self.note_held(std::slice::from_ref(value), std::slice::from_ref(&class.fields[field_index]));
+        let v = self.with_sink(arena.clone(), |b| b.expr(value))?;
         let ty = class.fields[field_index].ty;
         let mut slot = Place::local(object);
         if self.tcx.is_managed_ref(self.tcx.deref_ty(receiver.ty)) {

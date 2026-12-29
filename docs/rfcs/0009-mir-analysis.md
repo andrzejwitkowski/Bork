@@ -152,6 +152,14 @@ Precision given up for now, to be judged again by #571 / #575: the result of an 
 
 Not covered: a closure pushed into a captured `Vec` is no store into a variable, and what it holds behind a field is not checked.
 
+**As implemented (#604, PR A).** An object keeps what is built into it. The builder roots the arena of an object that goes straight into a field of another one, built by a constructor or a call, also through a branch, `?:`, `!!`, `Some` or a field read, in the arena of that other object, not in the result sink or in the block (`note_held`, `holder_sink` in `mir/build/`). What is only read on the way keeps its own sink. The planner, its input (the neutral build), the ABI, the runtime and the lowering are unchanged.
+
+The lease verifier asks for part of this on the executable MIR, without the plan or `RetOrigin` (`content_kept` in `mir/lease.rs`). Where the holder and the stored object both have a proven current arena: a holder in a free dynamic arena keeps free content that is newer than it in its own arena or in one that strong roots lead to from it, and no holder outlives a scoped content arena. It adds findings and no state.
+
+*What the verifier does not see* (the builder is right there, a wrong plan would pass): the result of a call or a closure put into a field, also after `!!` or `?:` (#575, contracts of call results); a value whose owner a join of branches loses, and an earlier or unproven instance of either arena (#533); free content under a holder that is in a region, a scoped arena or a caller's arena (#574). `tests/object_contents.rs` and `mir::lease::tests` record these as accepted today. *Not fixed* (PR B of #604): an object made after what it holds.
+
+*Ledger.* Transitional: `content_kept` and `rooted_under`. Scope: a store of an object handle into a field or a payload. Facts used: `ident`, the owner facts, `older`, `rooted`. Target: the field write event (#572) and the relation of an object to its contents in the unified heap (#574). Removed when #574 refuses the same edited MIR. `note_held` stays.
+
 ## 8. B1: unified heap (E4)
 
 Replace all 36 field/poison facts, with Heap.cells keyed by (Site, field), HeapCell containing value/objs/holds, separate must-owner map and indexed Havoc. Preserve key identity (ClassKey etc). Single total read applies every relevant havoc, preserving obligations. Direct indexed range queries; no linear event history. Mirror exact scope and stickiness first, using shadow equality at reads + final verdicts, then remove old state in separate PR. Do not mix precision improvements into mechanical migration.

@@ -7,6 +7,9 @@ programs/build/arena_refs/chained_three_bindings_value.bork
 programs/build/arena_refs/count_of_last_reference.bork
 programs/build/arena_refs/elvis_weak.bork
 programs/build/arena_refs/expired_weak_back_edge.bork
+programs/build/arena_refs/holder_keeps_a_result.bork
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork
+programs/build/arena_refs/holder_of_older_content.bork
 programs/build/arena_refs/none_arg_to_ref_param.bork
 programs/build/arena_refs/presence_int_result.bork
 programs/build/arena_refs/program_dynamic_across_blocks.bork

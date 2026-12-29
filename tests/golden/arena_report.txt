@@ -3141,6 +3141,327 @@ Arenas
         ├── live_child [Borrow ← presence guard]
         └── IfValSome
             └── live_parent [Borrow ← presence guard]
+== programs/build/arena_refs/holder_keeps_a_result.bork
+Arenas
+├── fun mk
+│   └── k [Local]
+├── fun mkn
+│   └── k [Local]
+├── fun mkd
+│   └── k [Local]
+├── fun through_a_call
+│   └── k [Local]
+├── fun forwarded
+│   └── k [Local]
+├── fun bound_first
+│   ├── k [Local]
+│   └── b [Local]
+├── fun chosen_by_if
+│   ├── k [Local]
+│   ├── IfThen
+│   │   └── k [Copy]
+│   └── IfElse
+├── fun chosen_call
+│   ├── k [Local]
+│   ├── IfThen
+│   │   └── k [Copy]
+│   └── IfElse
+├── fun chosen_by_when
+│   ├── k [Local]
+│   ├── c [Local]
+│   ├── MatchArm
+│   │   └── k [Copy]
+│   └── MatchArm
+├── fun from_a_closure
+│   ├── k [Local]
+│   ├── f [Local]
+│   └── Closure
+│       └── k [Copy]
+├── fun returned_choice
+│   ├── k [Local]
+│   ├── IfThen
+│   │   └── k [Copy]
+│   └── IfElse
+├── fun read_from_a_temporary
+│   └── k [Local]
+├── fun beside_a_scalar
+│   └── k [Local]
+├── fun maybe
+│   └── k [Local]
+├── fun mko
+│   └── k [Local]
+├── fun maybe_from_a_call
+│   └── k [Local]
+├── fun unwrapped
+│   └── k [Local]
+├── fun defaulted
+│   └── k [Local]
+├── fun picked
+│   └── k [Local]
+├── fun small
+│   └── k [Local]
+├── fun counter
+│   ├── k [Local]
+│   └── Closure (move)
+│       └── k [Moved ← fun counter]
+├── fun closure_of_a_temporary
+│   └── k [Local]
+├── fun through_a_val
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun straight
+│   ├── keep [Local]
+│   ├── IfThen
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun scalar_only
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun built_in_place
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun three_levels
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun in_a_loop
+│   ├── keep [Local]
+│   ├── ForLoop (i)
+│   │   ├── i [Local]
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun held
+│   ├── make [Local]
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   ├── make [Copy]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   └── IfThen
+│   │       └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun next_to_a_scalar
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun optional
+│   ├── from_a_call [Local]
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   ├── from_a_call [Copy]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   └── IfThen
+│   │       └── b [Local]
+│   └── IfValSome
+│       ├── x [Borrow ← presence guard]
+│       ├── MatchArm
+│       │   └── n [Borrow ← pattern binding]
+│       └── MatchArm
+├── fun payload
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── MatchArm
+│   │   │   └── n [Borrow ← pattern binding]
+│   │   └── MatchArm
+│   └── IfValNone
+├── fun a_closure
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   └── g [Local]
+│   └── IfValNone
+└── fun main
+    ├── i [Local]
+    └── WhileLoop
+        └── i [Copy]
+== programs/build/arena_refs/holder_keeps_what_is_stored_later.bork
+Arenas
+├── fun mkn
+│   └── k [Local]
+├── fun assigned
+│   ├── k [Local]
+│   └── b [Local]
+├── fun assigned_in_a_loop
+│   ├── k [Local]
+│   ├── b [Local]
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun called_in_a_loop
+│   ├── k [Local]
+│   ├── b [Local]
+│   ├── i [Local]
+│   └── WhileLoop
+│       └── i [Copy]
+├── fun mko
+│   └── k [Local]
+├── fun unwrapped_later
+│   ├── k [Local]
+│   └── b [Local]
+├── fun assigned_deep
+│   ├── k [Local]
+│   └── b [Local]
+├── fun fill
+│   ├── h [Local]
+│   └── k [Local]
+├── fun shallow
+│   ├── make [Local]
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   ├── make [Copy]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   ├── IfThen
+│   │   │   └── b [Local]
+│   │   └── IfThen
+│   │       └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun deep
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun into_a_parameter
+│   ├── h [Local]
+│   └── IfThen
+│       ├── r [Local]
+│       ├── q [Local]
+│       ├── z [Local]
+│       └── h [Shared ← fun into_a_parameter]
+├── fun from_an_inner_block
+│   ├── b [Local]
+│   └── IfThen
+│       ├── q [Local]
+│       └── b [Shared ← fun from_an_inner_block]
+├── fun from_an_inner_block_of_a_counted_holder
+│   ├── b [Local]
+│   ├── h [Local]
+│   └── IfThen
+│       ├── q [Local]
+│       └── b [Shared ← fun from_an_inner_block_of_a_counted_holder]
+├── fun watched
+│   ├── k [Local]
+│   ├── n [Local]
+│   └── r [Local]
+├── fun watch
+│   └── w [Local]
+├── fun an_option_of_a_ref
+│   ├── w [Local]
+│   ├── IfThen
+│   │   ├── z [Local]
+│   │   └── w [Shared ← fun an_option_of_a_ref]
+│   ├── MatchArm
+│   │   ├── r [Local]
+│   │   ├── IfValSome
+│   │   │   └── x [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── MatchArm
+└── fun main
+    ├── i [Local]
+    └── WhileLoop
+        └── i [Copy]
+== programs/build/arena_refs/holder_of_older_content.bork
+Arenas
+├── fun get
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun mkn
+│   └── k [Local]
+├── fun named_first
+│   ├── k [Local]
+│   └── n [Local]
+├── fun wrap
+│   └── n [Local]
+├── fun from_a_call
+│   ├── k [Local]
+│   └── n [Local]
+├── fun of_a_callee
+│   ├── b [Local]
+│   └── r [Local]
+├── fun wrapped
+│   ├── n [Local]
+│   ├── b [Local]
+│   └── r [Local]
+├── fun in_one_block
+│   ├── n [Local]
+│   ├── b [Local]
+│   └── r [Local]
+├── fun observed_itself
+│   ├── n [Local]
+│   ├── q [Local]
+│   ├── b [Local]
+│   └── r [Local]
+├── fun of_a_call_in_a_val
+│   ├── b [Local]
+│   └── r [Local]
+├── fun seen
+│   ├── r [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
+│   └── IfValNone
+├── fun into_a_holder_of_an_inner_block
+│   ├── n [Local]
+│   ├── q [Local]
+│   ├── got [Local]
+│   └── IfThen
+│       ├── b [Local]
+│       └── n [Shared ← fun into_a_holder_of_an_inner_block]
+└── fun main
 == programs/build/arena_refs/none_arg_to_ref_param.bork
 Arenas
 ├── fun take

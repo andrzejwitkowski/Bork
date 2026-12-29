@@ -1469,6 +1469,3246 @@ fn main (parent=false, sink=false) {
     return
 }
 
+== arena_refs/holder_keeps_a_result.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: i32 [Temp]
+  let _3: i32 [Temp]
+  let _4: i32 [Temp]
+  let _5: i32 [Temp]
+  let _6: i32 [Temp]
+  let _7: i32 [Temp]
+  let _8: i32 [Var] i
+  let _9: bool [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: unit [Hidden(DebugScope)]
+  let _12: i32 [Temp]
+  let _13: i32 [Temp]
+  let _14: i32 [Temp]
+  let _15: i32 [Temp]
+  let _16: i32 [Temp]
+  let _17: i32 [Temp]
+  let _18: i32 [Temp]
+  region r0 Block
+  region r1 While in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = call through_a_val() +current -> bb1
+  bb1:
+    intrinsic PrintlnInt(copy _2)
+    _3 = call straight() +current -> bb2
+  bb2:
+    intrinsic PrintlnInt(copy _3)
+    _4 = call scalar_only() +current -> bb3
+  bb3:
+    intrinsic PrintlnInt(copy _4)
+    _5 = call built_in_place() +current -> bb4
+  bb4:
+    intrinsic PrintlnInt(copy _5)
+    _6 = call three_levels() +current -> bb5
+  bb5:
+    intrinsic PrintlnInt(copy _6)
+    _7 = call in_a_loop() +current -> bb6
+  bb6:
+    intrinsic PrintlnInt(copy _7)
+    _8 = 0  // label "i": i32 decl
+    storage_live _10
+    goto bb7
+  bb7:
+    _9 = lt(copy _8, 11)
+    switch copy _9 [ 1 -> bb8, else -> bb10]
+  bb8:
+    storage_live _11
+    _12 = call held(copy _8) +current -> bb11
+  bb9:
+    collection_safepoint
+    goto bb7
+  bb10:
+    storage_dead _10
+    _14 = call next_to_a_scalar() +current -> bb12
+  bb11:
+    intrinsic PrintlnInt(copy _12)
+    _13 = add(copy _8, 1)
+    _8 = copy _13
+    storage_dead _11
+    goto bb9
+  bb12:
+    intrinsic PrintlnInt(copy _14)
+    _15 = call optional(false) +current -> bb13
+  bb13:
+    intrinsic PrintlnInt(copy _15)
+    _16 = call optional(true) +current -> bb14
+  bb14:
+    intrinsic PrintlnInt(copy _16)
+    _17 = call payload() +current -> bb15
+  bb15:
+    intrinsic PrintlnInt(copy _17)
+    _18 = call a_closure() +current -> bb16
+  bb16:
+    intrinsic PrintlnInt(copy _18)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn through_a_val (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Box> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Box [Temp]
+  let _5: Box [Val] b
+  let _6: ArenaRef<Box> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<Box> [Temp]
+  let _9: unit [Temp]
+  let _10: &Box [Val]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Box> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call mk(5) +current +current -> bb3
+  bb2:
+    _8 = ref_clone copy _2
+    (_9, _10, _11) = observe copy _8
+    ref_drop move _8
+    switch copy _11 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = copy _4  // label "b": Box decl
+    _6 = ref_create source=home(_2) target=object_arena(_5) copy _5
+    ref_store _2 owner=home(_2) move _6
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _13
+    _7 = 1
+    storage_dead _13
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _12
+    observation_register current _9
+    _7 = copy _10.0.0
+    storage_dead _12
+    region_exit r2
+    collection_safepoint
+    goto bb4
+}
+
+fn straight (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Box> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Box [Temp]
+  let _5: ArenaRef<Box> [Temp]
+  let _6: i32 [Temp]
+  let _7: ArenaRef<Box> [Temp]
+  let _8: unit [Temp]
+  let _9: &Box [Val]
+  let _10: bool [Temp]
+  let _11: unit [Hidden(DebugScope)]
+  let _12: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Box> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call mk(5) +current +home(_2) -> bb3
+  bb2:
+    _7 = ref_clone copy _2
+    (_8, _9, _10) = observe copy _7
+    ref_drop move _7
+    switch copy _10 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = ref_create source=home(_2) target=object_arena(_4) copy _4
+    ref_store _2 owner=home(_2) move _5
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _6
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _12
+    _6 = 1
+    storage_dead _12
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _11
+    observation_register current _8
+    _6 = copy _9.0.0
+    storage_dead _11
+    region_exit r2
+    collection_safepoint
+    goto bb4
+}
+
+fn scalar_only (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Small> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Small [Temp]
+  let _5: Small [Val] b
+  let _6: ArenaRef<Small> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<Small> [Temp]
+  let _9: unit [Temp]
+  let _10: &Small [Val]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Small> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call small(5) +current +current -> bb3
+  bb2:
+    _8 = ref_clone copy _2
+    (_9, _10, _11) = observe copy _8
+    ref_drop move _8
+    switch copy _11 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = copy _4  // label "b": Small decl
+    _6 = ref_create source=home(_2) target=object_arena(_5) copy _5
+    ref_store _2 owner=home(_2) move _6
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _13
+    _7 = 1
+    storage_dead _13
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _12
+    observation_register current _9
+    _7 = copy _10.0
+    storage_dead _12
+    region_exit r2
+    collection_safepoint
+    goto bb4
+}
+
+fn built_in_place (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Box> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  let _7: Box [Val] b
+  let _8: ArenaRef<Box> [Temp]
+  let _9: i32 [Temp]
+  let _10: ArenaRef<Box> [Temp]
+  let _11: unit [Temp]
+  let _12: &Box [Val]
+  let _13: bool [Temp]
+  let _14: unit [Hidden(DebugScope)]
+  let _15: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = none  // label "keep": ArenaRef<Box> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = 5  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc Object { class: "Box" } in fresh4  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh4
+    _7 = copy _6  // label "b": Box decl
+    _8 = ref_create source=home(_2) target=object_arena(_7) copy _7
+    ref_store _2 owner=home(_2) move _8
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb2:
+    _10 = ref_clone copy _2
+    (_11, _12, _13) = observe copy _10
+    ref_drop move _10
+    switch copy _13 [ 1 -> bb4, else -> bb5]
+  bb3:
+    _0 = copy _9
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb4:
+    storage_live _15
+    _9 = 1
+    storage_dead _15
+    goto bb3
+  bb5:
+    region_enter r2
+    storage_live _14
+    observation_register current _11
+    _9 = copy _12.0.0
+    storage_dead _14
+    region_exit r2
+    collection_safepoint
+    goto bb3
+}
+
+fn three_levels (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Deep> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Deep [Temp]
+  let _5: Deep [Val] b
+  let _6: ArenaRef<Deep> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<Deep> [Temp]
+  let _9: unit [Temp]
+  let _10: &Deep [Val]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Deep> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call mkd(5) +current +current -> bb3
+  bb2:
+    _8 = ref_clone copy _2
+    (_9, _10, _11) = observe copy _8
+    ref_drop move _8
+    switch copy _11 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = copy _4  // label "b": Deep decl
+    _6 = ref_create source=home(_2) target=object_arena(_5) copy _5
+    ref_store _2 owner=home(_2) move _6
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _13
+    _7 = 1
+    storage_dead _13
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _12
+    observation_register current _9
+    _7 = copy _10.0.0.0
+    storage_dead _12
+    region_exit r2
+    collection_safepoint
+    goto bb4
+}
+
+fn in_a_loop (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Box> [Var] keep
+  let _3: i32 [Temp]
+  let _4: i32 [Var] i
+  let _5: unit [Hidden(DebugScope)]
+  let _6: bool [Temp]
+  let _7: unit [Hidden(RegionArena)]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: Box [Temp]
+  let _10: Box [Val] b
+  let _11: ArenaRef<Box> [Temp]
+  let _12: i32 [Temp]
+  let _13: ArenaRef<Box> [Temp]
+  let _14: unit [Temp]
+  let _15: &Box [Val]
+  let _16: bool [Temp]
+  let _17: unit [Hidden(DebugScope)]
+  let _18: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 For in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Box> decl
+    register_drop current _2 RefSlot
+    _3 = 6
+    _4 = 0  // label "i": i32 decl
+    region_enter r1
+    storage_live _5
+    goto bb1
+  bb1:
+    _6 = lt(copy _4, copy _3)
+    switch copy _6 [ 1 -> bb2, else -> bb4]
+  bb2:
+    storage_live _8
+    _9 = call mk(copy _4) +current +current -> bb5
+  bb3:
+    _4 = add(copy _4, 1)
+    _7 = region_reset r1
+    collection_safepoint
+    goto bb1
+  bb4:
+    storage_dead _5
+    region_exit r1
+    collection_safepoint
+    _13 = ref_clone copy _2
+    (_14, _15, _16) = observe copy _13
+    ref_drop move _13
+    switch copy _16 [ 1 -> bb7, else -> bb8]
+  bb5:
+    _10 = copy _9  // label "b": Box decl
+    _11 = ref_create source=home(_2) target=object_arena(_10) copy _10
+    ref_store _2 owner=home(_2) move _11
+    storage_dead _8
+    goto bb3
+  bb6:
+    _0 = copy _12
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb7:
+    storage_live _18
+    _12 = 1
+    storage_dead _18
+    goto bb6
+  bb8:
+    region_enter r2
+    storage_live _17
+    observation_register current _14
+    _12 = copy _15.0.0
+    storage_dead _17
+    region_exit r2
+    collection_safepoint
+    goto bb6
+}
+
+fn held (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] make
+  let _2: unit [Hidden(DebugScope)]
+  let _3: ArenaRef<Box> [Var] keep
+  let _4: unit [Hidden(DebugScope)]
+  let _5: bool [Temp]
+  let _6: unit [Hidden(DebugScope)]
+  let _7: Box [Temp]
+  let _8: Box [Val] b
+  let _9: ArenaRef<Box> [Temp]
+  let _10: bool [Temp]
+  let _11: unit [Hidden(DebugScope)]
+  let _12: Box [Temp]
+  let _13: Box [Val] b
+  let _14: ArenaRef<Box> [Temp]
+  let _15: bool [Temp]
+  let _16: unit [Hidden(DebugScope)]
+  let _17: Box [Temp]
+  let _18: Box [Val] b
+  let _19: ArenaRef<Box> [Temp]
+  let _20: bool [Temp]
+  let _21: unit [Hidden(DebugScope)]
+  let _22: Box [Temp]
+  let _23: Box [Val] b
+  let _24: ArenaRef<Box> [Temp]
+  let _25: bool [Temp]
+  let _26: unit [Hidden(DebugScope)]
+  let _27: Box [Temp]
+  let _28: Box [Val] b
+  let _29: ArenaRef<Box> [Temp]
+  let _30: bool [Temp]
+  let _31: unit [Hidden(DebugScope)]
+  let _32: Box [Temp]
+  let _33: Box [Val] b
+  let _34: ArenaRef<Box> [Temp]
+  let _35: bool [Temp]
+  let _36: unit [Hidden(DebugScope)]
+  let _37: Box [Temp]
+  let _38: Box [Val] b
+  let _39: ArenaRef<Box> [Temp]
+  let _40: bool [Temp]
+  let _41: unit [Hidden(DebugScope)]
+  let _42: Box [Temp]
+  let _43: Box [Val] b
+  let _44: ArenaRef<Box> [Temp]
+  let _45: bool [Temp]
+  let _46: unit [Hidden(DebugScope)]
+  let _47: Box [Temp]
+  let _48: Box [Val] b
+  let _49: ArenaRef<Box> [Temp]
+  let _50: bool [Temp]
+  let _51: unit [Hidden(DebugScope)]
+  let _52: Box [Temp]
+  let _53: Box [Val] b
+  let _54: ArenaRef<Box> [Temp]
+  let _55: bool [Temp]
+  let _56: unit [Hidden(DebugScope)]
+  let _57: Box [Temp]
+  let _58: Box [Val] b
+  let _59: ArenaRef<Box> [Temp]
+  let _60: i32 [Temp]
+  let _61: ArenaRef<Box> [Temp]
+  let _62: unit [Temp]
+  let _63: &Box [Val]
+  let _64: bool [Temp]
+  let _65: unit [Hidden(DebugScope)]
+  let _66: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfThen in r1
+  region r3 IfThen in r1
+  region r4 IfThen in r1
+  region r5 IfThen in r1
+  region r6 IfThen in r1
+  region r7 IfThen in r1
+  region r8 IfThen in r1
+  region r9 IfThen in r1
+  region r10 IfThen in r1
+  region r11 IfThen in r1
+  region r12 IfThen in r1
+  region r13 PresenceSome in r0
+  region r14 PresenceNone in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = none  // label "keep": ArenaRef<Box> decl
+    register_drop current _3 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _4
+    _5 = eq(copy _1, 0)
+    switch copy _5 [ 1 -> bb3, else -> bb4]
+  bb2:
+    _61 = ref_clone copy _3
+    (_62, _63, _64) = observe copy _61
+    ref_drop move _61
+    switch copy _64 [ 1 -> bb37, else -> bb38]
+  bb3:
+    region_enter r2
+    storage_live _6
+    _7 = call through_a_call(5) +current +current -> bb5
+  bb4:
+    _10 = eq(copy _1, 1)
+    switch copy _10 [ 1 -> bb6, else -> bb7]
+  bb5:
+    _8 = copy _7  // label "b": Box decl
+    _9 = ref_create source=home(_3) target=object_arena(_8) copy _8
+    ref_store _3 owner=home(_3) move _9
+    storage_dead _6
+    region_exit r2
+    collection_safepoint
+    goto bb4
+  bb6:
+    region_enter r3
+    storage_live _11
+    _12 = call forwarded(5) +current +current -> bb8
+  bb7:
+    _15 = eq(copy _1, 2)
+    switch copy _15 [ 1 -> bb9, else -> bb10]
+  bb8:
+    _13 = copy _12  // label "b": Box decl
+    _14 = ref_create source=home(_3) target=object_arena(_13) copy _13
+    ref_store _3 owner=home(_3) move _14
+    storage_dead _11
+    region_exit r3
+    collection_safepoint
+    goto bb7
+  bb9:
+    region_enter r4
+    storage_live _16
+    _17 = call bound_first(5) +current +current -> bb11
+  bb10:
+    _20 = eq(copy _1, 3)
+    switch copy _20 [ 1 -> bb12, else -> bb13]
+  bb11:
+    _18 = copy _17  // label "b": Box decl
+    _19 = ref_create source=home(_3) target=object_arena(_18) copy _18
+    ref_store _3 owner=home(_3) move _19
+    storage_dead _16
+    region_exit r4
+    collection_safepoint
+    goto bb10
+  bb12:
+    region_enter r5
+    storage_live _21
+    _22 = call chosen_by_if(5) +current +current -> bb14
+  bb13:
+    _25 = eq(copy _1, 4)
+    switch copy _25 [ 1 -> bb15, else -> bb16]
+  bb14:
+    _23 = copy _22  // label "b": Box decl
+    _24 = ref_create source=home(_3) target=object_arena(_23) copy _23
+    ref_store _3 owner=home(_3) move _24
+    storage_dead _21
+    region_exit r5
+    collection_safepoint
+    goto bb13
+  bb15:
+    region_enter r6
+    storage_live _26
+    _27 = call chosen_call(5) +current +current -> bb17
+  bb16:
+    _30 = eq(copy _1, 5)
+    switch copy _30 [ 1 -> bb18, else -> bb19]
+  bb17:
+    _28 = copy _27  // label "b": Box decl
+    _29 = ref_create source=home(_3) target=object_arena(_28) copy _28
+    ref_store _3 owner=home(_3) move _29
+    storage_dead _26
+    region_exit r6
+    collection_safepoint
+    goto bb16
+  bb18:
+    region_enter r7
+    storage_live _31
+    _32 = call chosen_by_when(5) +current +current -> bb20
+  bb19:
+    _35 = eq(copy _1, 6)
+    switch copy _35 [ 1 -> bb21, else -> bb22]
+  bb20:
+    _33 = copy _32  // label "b": Box decl
+    _34 = ref_create source=home(_3) target=object_arena(_33) copy _33
+    ref_store _3 owner=home(_3) move _34
+    storage_dead _31
+    region_exit r7
+    collection_safepoint
+    goto bb19
+  bb21:
+    region_enter r8
+    storage_live _36
+    _37 = call from_a_closure(5) +current +current -> bb23
+  bb22:
+    _40 = eq(copy _1, 7)
+    switch copy _40 [ 1 -> bb24, else -> bb25]
+  bb23:
+    _38 = copy _37  // label "b": Box decl
+    _39 = ref_create source=home(_3) target=object_arena(_38) copy _38
+    ref_store _3 owner=home(_3) move _39
+    storage_dead _36
+    region_exit r8
+    collection_safepoint
+    goto bb22
+  bb24:
+    region_enter r9
+    storage_live _41
+    _42 = call returned_choice(5) +current +current -> bb26
+  bb25:
+    _45 = eq(copy _1, 8)
+    switch copy _45 [ 1 -> bb27, else -> bb28]
+  bb26:
+    _43 = copy _42  // label "b": Box decl
+    _44 = ref_create source=home(_3) target=object_arena(_43) copy _43
+    ref_store _3 owner=home(_3) move _44
+    storage_dead _41
+    region_exit r9
+    collection_safepoint
+    goto bb25
+  bb27:
+    region_enter r10
+    storage_live _46
+    _47 = call read_from_a_temporary(5) +current +current -> bb29
+  bb28:
+    _50 = eq(copy _1, 9)
+    switch copy _50 [ 1 -> bb30, else -> bb31]
+  bb29:
+    _48 = copy _47  // label "b": Box decl
+    _49 = ref_create source=home(_3) target=object_arena(_48) copy _48
+    ref_store _3 owner=home(_3) move _49
+    storage_dead _46
+    region_exit r10
+    collection_safepoint
+    goto bb28
+  bb30:
+    region_enter r11
+    storage_live _51
+    _52 = call unwrapped(5) +current +current -> bb32
+  bb31:
+    _55 = eq(copy _1, 10)
+    switch copy _55 [ 1 -> bb33, else -> bb34]
+  bb32:
+    _53 = copy _52  // label "b": Box decl
+    _54 = ref_create source=home(_3) target=object_arena(_53) copy _53
+    ref_store _3 owner=home(_3) move _54
+    storage_dead _51
+    region_exit r11
+    collection_safepoint
+    goto bb31
+  bb33:
+    region_enter r12
+    storage_live _56
+    _57 = call defaulted(5) +current +current -> bb35
+  bb34:
+    storage_dead _4
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb35:
+    _58 = copy _57  // label "b": Box decl
+    _59 = ref_create source=home(_3) target=object_arena(_58) copy _58
+    ref_store _3 owner=home(_3) move _59
+    storage_dead _56
+    region_exit r12
+    collection_safepoint
+    goto bb34
+  bb36:
+    _0 = copy _60
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb37:
+    storage_live _66
+    _60 = 1
+    storage_dead _66
+    goto bb36
+  bb38:
+    region_enter r13
+    storage_live _65
+    observation_register current _62
+    _60 = copy _63.0.0
+    storage_dead _65
+    region_exit r13
+    collection_safepoint
+    goto bb36
+}
+
+fn next_to_a_scalar (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Two> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Two [Temp]
+  let _5: Two [Val] b
+  let _6: ArenaRef<Two> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<Two> [Temp]
+  let _9: unit [Temp]
+  let _10: &Two [Val]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Two> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call beside_a_scalar(5) +current +current -> bb3
+  bb2:
+    _8 = ref_clone copy _2
+    (_9, _10, _11) = observe copy _8
+    ref_drop move _8
+    switch copy _11 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = copy _4  // label "b": Two decl
+    _6 = ref_create source=home(_2) target=object_arena(_5) copy _5
+    ref_store _2 owner=home(_2) move _6
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _13
+    _7 = 1
+    storage_dead _13
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _12
+    observation_register current _9
+    _7 = copy _10.1.0
+    storage_dead _12
+    region_exit r2
+    collection_safepoint
+    goto bb4
+}
+
+fn optional (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: bool [Arg] from_a_call
+  let _2: unit [Hidden(DebugScope)]
+  let _3: ArenaRef<Maybe> [Var] keep
+  let _4: unit [Hidden(DebugScope)]
+  let _5: unit [Hidden(DebugScope)]
+  let _6: Maybe [Temp]
+  let _7: Maybe [Val] b
+  let _8: ArenaRef<Maybe> [Temp]
+  let _9: bool [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: Maybe [Temp]
+  let _12: Maybe [Val] b
+  let _13: ArenaRef<Maybe> [Temp]
+  let _14: ArenaRef<Maybe> [Temp]
+  let _15: unit [Temp]
+  let _16: &Maybe [Val]
+  let _17: bool [Temp]
+  let _18: unit [Hidden(DebugScope)]
+  let _19: &N [Val] n
+  let _20: unit [Hidden(DebugScope)]
+  let _21: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfThen in r1
+  region r3 IfThen in r1
+  region r4 PresenceSome in r0
+  region r5 MatchArm in r4
+  region r6 MatchArm in r4
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = none  // label "keep": ArenaRef<Maybe> decl
+    register_drop current _3 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _4
+    switch copy _1 [ 1 -> bb3, else -> bb4]
+  bb2:
+    _14 = ref_clone copy _3
+    (_15, _16, _17) = observe copy _14
+    ref_drop move _14
+    switch copy _17 [ 1 -> bb10, else -> bb11]
+  bb3:
+    region_enter r2
+    storage_live _5
+    _6 = call maybe_from_a_call(5) +current +current -> bb5
+  bb4:
+    _9 = Not(copy _1)
+    switch copy _9 [ 1 -> bb6, else -> bb7]
+  bb5:
+    _7 = copy _6  // label "b": Maybe decl
+    _8 = ref_create source=home(_3) target=object_arena(_7) copy _7
+    ref_store _3 owner=home(_3) move _8
+    storage_dead _5
+    region_exit r2
+    collection_safepoint
+    goto bb4
+  bb6:
+    region_enter r3
+    storage_live _10
+    _11 = call maybe(5) +current +current -> bb8
+  bb7:
+    storage_dead _4
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb8:
+    _12 = copy _11  // label "b": Maybe decl
+    _13 = ref_create source=home(_3) target=object_arena(_12) copy _12
+    ref_store _3 owner=home(_3) move _13
+    storage_dead _10
+    region_exit r3
+    collection_safepoint
+    goto bb7
+  bb9:
+    _0 = 1
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb10:
+    goto bb9
+  bb11:
+    region_enter r4
+    storage_live _18
+    observation_register current _15
+    match _16.0 {
+      Option#0(bind) _19=_16.0@0.0 -> bb13
+      Option#1() -> bb14
+    }
+  bb12:
+    storage_dead _18
+    region_exit r4
+    collection_safepoint
+    goto bb9
+  bb13:
+    storage_live _20
+    _0 = copy _19.0
+    storage_dead _20
+    storage_dead _18
+    storage_dead _2
+    region_exit r4
+    collection_safepoint
+    region_exit r0
+    collection_safepoint
+    return
+  bb14:
+    storage_live _21
+    _0 = 2
+    storage_dead _21
+    storage_dead _18
+    storage_dead _2
+    region_exit r4
+    collection_safepoint
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn payload (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Picked> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Picked [Temp]
+  let _5: Picked [Val] b
+  let _6: ArenaRef<Picked> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<Picked> [Temp]
+  let _9: unit [Temp]
+  let _10: &Picked [Val]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: i32 [Temp]
+  let _14: &N [Val] n
+  let _15: unit [Hidden(DebugScope)]
+  let _16: unit [Hidden(DebugScope)]
+  let _17: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 MatchArm in r2
+  region r4 MatchArm in r2
+  region r5 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Picked> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call picked(5) +current +current -> bb3
+  bb2:
+    _8 = ref_clone copy _2
+    (_9, _10, _11) = observe copy _8
+    ref_drop move _8
+    switch copy _11 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = copy _4  // label "b": Picked decl
+    _6 = ref_create source=home(_2) target=object_arena(_5) copy _5
+    ref_store _2 owner=home(_2) move _6
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _17
+    _7 = 1
+    storage_dead _17
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _12
+    observation_register current _9
+    match _10.0 {
+      E#0(bind) _14=_10.0@0.0 -> bb8
+      E#1() -> bb9
+    }
+  bb7:
+    _7 = copy _13
+    storage_dead _12
+    region_exit r2
+    collection_safepoint
+    goto bb4
+  bb8:
+    storage_live _15
+    _13 = copy _14.0
+    storage_dead _15
+    goto bb7
+  bb9:
+    storage_live _16
+    _13 = 2
+    storage_dead _16
+    goto bb7
+}
+
+fn a_closure (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Call> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Call [Temp]
+  let _5: Call [Val] b
+  let _6: ArenaRef<Call> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<Call> [Temp]
+  let _9: unit [Temp]
+  let _10: &Call [Val]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: ()->i32 [Val] g
+  let _14: i32 [Temp]
+  let _15: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Call> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call closure_of_a_temporary(5) +current +current -> bb3
+  bb2:
+    _8 = ref_clone copy _2
+    (_9, _10, _11) = observe copy _8
+    ref_drop move _8
+    switch copy _11 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = copy _4  // label "b": Call decl
+    _6 = ref_create source=home(_2) target=object_arena(_5) copy _5
+    ref_store _2 owner=home(_2) move _6
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _15
+    _7 = 1
+    storage_dead _15
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _12
+    observation_register current _9
+    _13 = copy _10.0  // label "g": ()->i32 decl
+    _14 = call_closure copy _13() +current -> bb7
+  bb7:
+    _7 = copy _14
+    storage_dead _12
+    region_exit r2
+    collection_safepoint
+    goto bb4
+}
+
+fn mk (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = copy _1  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _0 = copy _6
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn small (parent=true, sink=true) {
+  let _0: Small [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: Small [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "Small" } in fresh3  // label "Small": Small
+    _4.0 = copy _1  // label "Small.id": i32 decl owner=fresh3
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn mkd (parent=true, sink=true) {
+  let _0: Deep [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: N [Temp]
+  let _7: Mid [Temp]
+  let _8: Deep [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh4 <- _5
+    _6 = alloc Object { class: "N" } in fresh5  // label "N": N
+    _6.0 = copy _1  // label "N.id": i32 decl owner=fresh5
+    _7 = alloc Object { class: "Mid" } in fresh4  // label "Mid": Mid
+    _7.0 = copy _6  // label "Mid.n": N decl owner=fresh4
+    _8 = alloc Object { class: "Deep" } in fresh3  // label "Deep": Deep
+    _8.0 = copy _7  // label "Deep.m": Mid decl owner=fresh3
+    _0 = copy _8
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn through_a_call (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  let _5: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = call mkn(copy _1) +current +fresh3 -> bb1
+  bb1:
+    _5 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _5.0 = copy _4  // label "Box.n": N decl owner=fresh3
+    _0 = copy _5
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn forwarded (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = call mk(copy _1) +current +result_sink -> bb1
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn bound_first (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  let _7: Box [Val] b
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = copy _1  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _7 = copy _6  // label "b": Box decl
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn chosen_by_if (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: bool [Temp]
+  let _5: N [Temp]
+  let _6: unit [Hidden(DebugScope)]
+  let _7: unit [Hidden(DynamicArena)]
+  let _8: N [Temp]
+  let _9: unit [Hidden(DebugScope)]
+  let _10: unit [Hidden(DynamicArena)]
+  let _11: N [Temp]
+  let _12: Box [Temp]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfElse in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = gt(copy _1, 3)
+    switch copy _4 [ 1 -> bb1, else -> bb2]
+  bb1:
+    storage_live _6
+    _7 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _7
+    _8 = alloc Object { class: "N" } in fresh7  // label "N": N
+    _8.0 = copy _1  // label "N.id": i32 decl owner=fresh7
+    _5 = copy _8
+    storage_dead _6
+    goto bb3
+  bb2:
+    storage_live _9
+    _10 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _10
+    _11 = alloc Object { class: "N" } in fresh10  // label "N": N
+    _11.0 = 0  // label "N.id": i32 decl owner=fresh10
+    _5 = copy _11
+    storage_dead _9
+    goto bb3
+  bb3:
+    _12 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _12.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _0 = copy _12
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn chosen_call (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: bool [Temp]
+  let _5: N [Temp]
+  let _6: unit [Hidden(DebugScope)]
+  let _7: N [Temp]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(DynamicArena)]
+  let _10: N [Temp]
+  let _11: Box [Temp]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfElse in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = gt(copy _1, 3)
+    switch copy _4 [ 1 -> bb1, else -> bb2]
+  bb1:
+    storage_live _6
+    _7 = call mkn(copy _1) +current +fresh3 -> bb4
+  bb2:
+    storage_live _8
+    _9 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _9
+    _10 = alloc Object { class: "N" } in fresh9  // label "N": N
+    _10.0 = 0  // label "N.id": i32 decl owner=fresh9
+    _5 = copy _10
+    storage_dead _8
+    goto bb3
+  bb3:
+    _11 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _11.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _0 = copy _11
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb4:
+    _5 = copy _7
+    storage_dead _6
+    goto bb3
+}
+
+fn chosen_by_when (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: C [Temp]
+  let _4: C [Val] c
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: N [Temp]
+  let _7: unit [Hidden(DebugScope)]
+  let _8: unit [Hidden(DynamicArena)]
+  let _9: N [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: unit [Hidden(DynamicArena)]
+  let _12: N [Temp]
+  let _13: Box [Temp]
+  region r0 Block
+  region r1 MatchArm in r0
+  region r2 MatchArm in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = alloc EnumSlot { enum_name: "C", variant: 0 } in current  // label "C": C
+    _4 = copy _3  // label "c": C decl
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _5
+    match _4 {
+      C#0() -> bb2
+      C#1() -> bb3
+    }
+  bb1:
+    _13 = alloc Object { class: "Box" } in fresh5  // label "Box": Box
+    _13.0 = copy _6  // label "Box.n": N decl owner=fresh5
+    _0 = copy _13
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    storage_live _7
+    _8 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh5 <- _8
+    _9 = alloc Object { class: "N" } in fresh8  // label "N": N
+    _9.0 = copy _1  // label "N.id": i32 decl owner=fresh8
+    _6 = copy _9
+    storage_dead _7
+    goto bb1
+  bb3:
+    storage_live _10
+    _11 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh5 <- _11
+    _12 = alloc Object { class: "N" } in fresh11  // label "N": N
+    _12.0 = 0  // label "N.id": i32 decl owner=fresh11
+    _6 = copy _12
+    storage_dead _10
+    goto bb1
+}
+
+fn from_a_closure (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: closure#0()->N [Temp]
+  let _4: closure#0()->N [Val] f
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: N [Temp]
+  let _7: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = closure from_a_closure$closure0(copy _1) in current
+    _4 = copy _3  // label "f": closure#0()->N decl
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _5
+    _6 = call_closure copy _4() +current +fresh5 -> bb1
+  bb1:
+    _7 = alloc Object { class: "Box" } in fresh5  // label "Box": Box
+    _7.0 = copy _6  // label "Box.n": N decl owner=fresh5
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn returned_choice (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: bool [Temp]
+  let _4: Box [Temp]
+  let _5: unit [Hidden(DebugScope)]
+  let _6: Box [Temp]
+  let _7: unit [Hidden(DebugScope)]
+  let _8: unit [Hidden(DynamicArena)]
+  let _9: unit [Hidden(DynamicArena)]
+  let _10: N [Temp]
+  let _11: Box [Temp]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfElse in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = gt(copy _1, 3)
+    switch copy _3 [ 1 -> bb1, else -> bb2]
+  bb1:
+    storage_live _5
+    _6 = call mk(copy _1) +current +result_sink -> bb4
+  bb2:
+    storage_live _7
+    _8 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _8
+    _9 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh8 <- _9
+    _10 = alloc Object { class: "N" } in fresh9  // label "N": N
+    _10.0 = 0  // label "N.id": i32 decl owner=fresh9
+    _11 = alloc Object { class: "Box" } in fresh8  // label "Box": Box
+    _11.0 = copy _10  // label "Box.n": N decl owner=fresh8
+    _4 = copy _11
+    storage_dead _7
+    goto bb3
+  bb3:
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb4:
+    _4 = copy _6
+    storage_dead _5
+    goto bb3
+}
+
+fn read_from_a_temporary (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: Box [Temp]
+  let _5: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = call mk(copy _1) +current +fresh3 -> bb1
+  bb1:
+    _5 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _5.0 = copy _4.0  // label "Box.n": N decl owner=fresh3
+    _0 = copy _5
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn unwrapped (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N? [Temp]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = call mko(copy _1) +current +fresh3 -> bb1
+  bb1:
+    match _4 {
+      Some(bind) _5=_4.some -> bb2
+      None -> bb3
+    }
+  bb2:
+    _6 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _0 = copy _6
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb3:
+    abort NullUnwrap
+}
+
+fn defaulted (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  let _5: N? [Temp]
+  let _6: N [Temp]
+  let _7: unit [Hidden(DynamicArena)]
+  let _8: N [Temp]
+  let _9: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _5 = call mko(copy _1) +current +fresh3 -> bb4
+  bb1:
+    _4 = copy _6
+    goto bb3
+  bb2:
+    _7 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _7
+    _8 = alloc Object { class: "N" } in fresh7  // label "N": N
+    _8.0 = 0  // label "N.id": i32 decl owner=fresh7
+    _4 = copy _8
+    goto bb3
+  bb3:
+    _9 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _9.0 = copy _4  // label "Box.n": N decl owner=fresh3
+    _0 = copy _9
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb4:
+    match _5 {
+      Some(bind) _6=_5.some -> bb1
+      None -> bb2
+    }
+}
+
+fn beside_a_scalar (parent=true, sink=true) {
+  let _0: Two [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: Box [Temp]
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: N [Temp]
+  let _7: Two [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = call mk(copy _1) +current +result_sink -> bb1
+  bb1:
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _5
+    _6 = alloc Object { class: "N" } in fresh5  // label "N": N
+    _6.0 = copy _1  // label "N.id": i32 decl owner=fresh5
+    _7 = alloc Object { class: "Two" } in fresh3  // label "Two": Two
+    _7.0 = copy _4.0.0  // label "Two.v": i32 decl owner=fresh3
+    _7.1 = copy _6  // label "Two.n": N decl owner=fresh3
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn maybe_from_a_call (parent=true, sink=true) {
+  let _0: Maybe [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N? [Temp]
+  let _5: Maybe [Temp]
+  let _6: N? [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = call mko(copy _1) +current +fresh3 -> bb1
+  bb1:
+    _5 = alloc Object { class: "Maybe" } in fresh3  // label "Maybe": Maybe
+    _6 = copy_into _4 in fresh3
+    _5.0 = copy _6  // label "Maybe.n": N? decl owner=fresh3
+    _0 = copy _5
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn maybe (parent=true, sink=true) {
+  let _0: Maybe [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: N? [Temp]
+  let _7: Maybe [Temp]
+  let _8: N? [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = copy _1  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc EnumSlot { enum_name: "Option<N>", variant: 0 } in fresh3  // label "Option<N>": N?
+    _6@0.0 = copy _5  // label "Option<N>.Some.value": N decl owner=fresh3
+    _7 = alloc Object { class: "Maybe" } in fresh3  // label "Maybe": Maybe
+    _8 = copy_into _6 in fresh3
+    _7.0 = copy _8  // label "Maybe.n": N? decl owner=fresh3
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn picked (parent=true, sink=true) {
+  let _0: Picked [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: N [Temp]
+  let _7: E [Temp]
+  let _8: Picked [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh4 <- _5
+    _6 = alloc Object { class: "N" } in fresh5  // label "N": N
+    _6.0 = copy _1  // label "N.id": i32 decl owner=fresh5
+    _7 = alloc EnumSlot { enum_name: "E", variant: 0 } in fresh4  // label "E": E
+    _7@0.0 = copy _6  // label "E.A.n": N decl owner=fresh4
+    _8 = alloc Object { class: "Picked" } in fresh3  // label "Picked": Picked
+    _8.0 = copy _7  // label "Picked.e": E decl owner=fresh3
+    _0 = copy _8
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn closure_of_a_temporary (parent=true, sink=true) {
+  let _0: Call [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: Call [Temp]
+  let _5: Call [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = call counter(copy _1) +current +fresh3 -> bb1
+  bb1:
+    _5 = alloc Object { class: "Call" } in fresh3  // label "Call": Call
+    _5.0 = copy _4.0  // label "Call.f": ()->i32 decl owner=fresh3
+    _0 = copy _5
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn mkn (parent=true, sink=true) {
+  let _0: N [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
+    _4.0 = copy _1  // label "N.id": i32 decl owner=fresh3
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn mko (parent=true, sink=true) {
+  let _0: N? [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  let _5: N? [Temp]
+  let _6: N? [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
+    _4.0 = copy _1  // label "N.id": i32 decl owner=fresh3
+    _5 = alloc EnumSlot { enum_name: "Option<N>", variant: 0 } in result_sink  // label "Option<N>": N?
+    _5@0.0 = copy _4  // label "Option<N>.Some.value": N decl owner=result_sink
+    _6 = copy_into _5 in result_sink
+    _0 = copy _6
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn counter (parent=true, sink=true) {
+  let _0: Call [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: closure#1()->i32 [Temp]
+  let _5: Call [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = closure counter$closure0(copy _1) in fresh3
+    _5 = alloc Object { class: "Call" } in fresh3  // label "Call": Call
+    _5.0 = copy _4  // label "Call.f": ()->i32 decl owner=fresh3
+    _0 = copy _5
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn from_a_closure$closure0 (parent=true, sink=true) {
+  let _0: N [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = alloc Object { class: "N" } in result_sink  // label "N": N
+    _3.0 = copy _1  // label "N.id": i32 decl owner=result_sink
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn counter$closure0 (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _0 = copy _1
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+== arena_refs/holder_keeps_what_is_stored_later.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: i32 [Var] i
+  let _3: bool [Temp]
+  let _4: unit [Hidden(DebugScope)]
+  let _5: unit [Hidden(DebugScope)]
+  let _6: i32 [Temp]
+  let _7: i32 [Temp]
+  let _8: i32 [Temp]
+  let _9: i32 [Temp]
+  let _10: i32 [Temp]
+  let _11: i32 [Temp]
+  let _12: i32 [Temp]
+  region r0 Block
+  region r1 While in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = 0  // label "i": i32 decl
+    storage_live _4
+    goto bb1
+  bb1:
+    _3 = lt(copy _2, 4)
+    switch copy _3 [ 1 -> bb2, else -> bb4]
+  bb2:
+    storage_live _5
+    _6 = call shallow(copy _2) +current -> bb5
+  bb3:
+    collection_safepoint
+    goto bb1
+  bb4:
+    storage_dead _4
+    _8 = call deep() +current -> bb6
+  bb5:
+    intrinsic PrintlnInt(copy _6)
+    _7 = add(copy _2, 1)
+    _2 = copy _7
+    storage_dead _5
+    goto bb3
+  bb6:
+    intrinsic PrintlnInt(copy _8)
+    _9 = call into_a_parameter() +current -> bb7
+  bb7:
+    intrinsic PrintlnInt(copy _9)
+    _10 = call from_an_inner_block() +current -> bb8
+  bb8:
+    intrinsic PrintlnInt(copy _10)
+    _11 = call from_an_inner_block_of_a_counted_holder() +current -> bb9
+  bb9:
+    intrinsic PrintlnInt(copy _11)
+    _12 = call an_option_of_a_ref() +current -> bb10
+  bb10:
+    intrinsic PrintlnInt(copy _12)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn shallow (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: i32 [Arg] make
+  let _2: unit [Hidden(DebugScope)]
+  let _3: ArenaRef<Box> [Var] keep
+  let _4: unit [Hidden(DebugScope)]
+  let _5: bool [Temp]
+  let _6: unit [Hidden(DebugScope)]
+  let _7: Box [Temp]
+  let _8: Box [Val] b
+  let _9: ArenaRef<Box> [Temp]
+  let _10: bool [Temp]
+  let _11: unit [Hidden(DebugScope)]
+  let _12: Box [Temp]
+  let _13: Box [Val] b
+  let _14: ArenaRef<Box> [Temp]
+  let _15: bool [Temp]
+  let _16: unit [Hidden(DebugScope)]
+  let _17: Box [Temp]
+  let _18: Box [Val] b
+  let _19: ArenaRef<Box> [Temp]
+  let _20: bool [Temp]
+  let _21: unit [Hidden(DebugScope)]
+  let _22: Box [Temp]
+  let _23: Box [Val] b
+  let _24: ArenaRef<Box> [Temp]
+  let _25: i32 [Temp]
+  let _26: ArenaRef<Box> [Temp]
+  let _27: unit [Temp]
+  let _28: &Box [Val]
+  let _29: bool [Temp]
+  let _30: unit [Hidden(DebugScope)]
+  let _31: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 IfThen in r1
+  region r3 IfThen in r1
+  region r4 IfThen in r1
+  region r5 IfThen in r1
+  region r6 PresenceSome in r0
+  region r7 PresenceNone in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = none  // label "keep": ArenaRef<Box> decl
+    register_drop current _3 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _4
+    _5 = eq(copy _1, 0)
+    switch copy _5 [ 1 -> bb3, else -> bb4]
+  bb2:
+    _26 = ref_clone copy _3
+    (_27, _28, _29) = observe copy _26
+    ref_drop move _26
+    switch copy _29 [ 1 -> bb16, else -> bb17]
+  bb3:
+    region_enter r2
+    storage_live _6
+    _7 = call assigned(5) +current +current -> bb5
+  bb4:
+    _10 = eq(copy _1, 1)
+    switch copy _10 [ 1 -> bb6, else -> bb7]
+  bb5:
+    _8 = copy _7  // label "b": Box decl
+    _9 = ref_create source=home(_3) target=object_arena(_8) copy _8
+    ref_store _3 owner=home(_3) move _9
+    storage_dead _6
+    region_exit r2
+    collection_safepoint
+    goto bb4
+  bb6:
+    region_enter r3
+    storage_live _11
+    _12 = call assigned_in_a_loop(5) +current +current -> bb8
+  bb7:
+    _15 = eq(copy _1, 2)
+    switch copy _15 [ 1 -> bb9, else -> bb10]
+  bb8:
+    _13 = copy _12  // label "b": Box decl
+    _14 = ref_create source=home(_3) target=object_arena(_13) copy _13
+    ref_store _3 owner=home(_3) move _14
+    storage_dead _11
+    region_exit r3
+    collection_safepoint
+    goto bb7
+  bb9:
+    region_enter r4
+    storage_live _16
+    _17 = call called_in_a_loop(5) +current +current -> bb11
+  bb10:
+    _20 = eq(copy _1, 3)
+    switch copy _20 [ 1 -> bb12, else -> bb13]
+  bb11:
+    _18 = copy _17  // label "b": Box decl
+    _19 = ref_create source=home(_3) target=object_arena(_18) copy _18
+    ref_store _3 owner=home(_3) move _19
+    storage_dead _16
+    region_exit r4
+    collection_safepoint
+    goto bb10
+  bb12:
+    region_enter r5
+    storage_live _21
+    _22 = call unwrapped_later(5) +current +current -> bb14
+  bb13:
+    storage_dead _4
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb14:
+    _23 = copy _22  // label "b": Box decl
+    _24 = ref_create source=home(_3) target=object_arena(_23) copy _23
+    ref_store _3 owner=home(_3) move _24
+    storage_dead _21
+    region_exit r5
+    collection_safepoint
+    goto bb13
+  bb15:
+    _0 = copy _25
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb16:
+    storage_live _31
+    _25 = 1
+    storage_dead _31
+    goto bb15
+  bb17:
+    region_enter r6
+    storage_live _30
+    observation_register current _27
+    _25 = copy _28.0.0
+    storage_dead _30
+    region_exit r6
+    collection_safepoint
+    goto bb15
+}
+
+fn deep (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: ArenaRef<Deep> [Var] keep
+  let _3: unit [Hidden(DebugScope)]
+  let _4: Deep [Temp]
+  let _5: Deep [Val] b
+  let _6: ArenaRef<Deep> [Temp]
+  let _7: i32 [Temp]
+  let _8: ArenaRef<Deep> [Temp]
+  let _9: unit [Temp]
+  let _10: &Deep [Val]
+  let _11: bool [Temp]
+  let _12: unit [Hidden(DebugScope)]
+  let _13: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 PresenceSome in r0
+  region r3 PresenceNone in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = none  // label "keep": ArenaRef<Deep> decl
+    register_drop current _2 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _3
+    _4 = call assigned_deep(5) +current +current -> bb3
+  bb2:
+    _8 = ref_clone copy _2
+    (_9, _10, _11) = observe copy _8
+    ref_drop move _8
+    switch copy _11 [ 1 -> bb5, else -> bb6]
+  bb3:
+    _5 = copy _4  // label "b": Deep decl
+    _6 = ref_create source=home(_2) target=object_arena(_5) copy _5
+    ref_store _2 owner=home(_2) move _6
+    storage_dead _3
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb4:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    storage_live _13
+    _7 = 1
+    storage_dead _13
+    goto bb4
+  bb6:
+    region_enter r2
+    storage_live _12
+    observation_register current _9
+    _7 = copy _10.0.0.0
+    storage_dead _12
+    region_exit r2
+    collection_safepoint
+    goto bb4
+}
+
+fn into_a_parameter (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: N [Temp]
+  let _4: Box [Temp]
+  let _5: Box [Val] h
+  let _6: unit [Hidden(DebugScope)]
+  let _7: Box [Temp]
+  let _8: Box [Val] r
+  let _9: N [Temp]
+  let _10: ArenaRef<N> [Temp]
+  let _11: ArenaRef<N> [Val] q
+  let _12: ArenaRef<Box> [Temp]
+  let _13: ArenaRef<Box> [Val] z
+  region r0 Block
+  region r1 IfThen in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = arena_create_dynamic parent=current scoped=true
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "N" } in fresh2  // label "N": N
+    _3.0 = 2  // label "N.id": i32 decl owner=fresh2
+    _4 = alloc Object { class: "Box" } in current  // label "Box": Box
+    _4.0 = copy _3  // label "Box.n": N decl owner=current
+    _5 = copy _4  // label "h": Box decl
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _6
+    _7 = call fill(copy _5, 5) +current +current -> bb3
+  bb2:
+    _0 = copy _5.0.0
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb3:
+    _8 = copy _7  // label "r": Box decl
+    _9 = copy _5.0
+    _10 = ref_create source=current target=object_arena(_9) copy _9
+    _11 = move _10  // label "q": ArenaRef<N> decl
+    register_drop current _11 RefSlot
+    _12 = ref_create source=current target=object_arena(_8) copy _8
+    _13 = move _12  // label "z": ArenaRef<Box> decl
+    register_drop current _13 RefSlot
+    storage_dead _6
+    region_exit r1
+    collection_safepoint
+    goto bb2
+}
+
+fn from_an_inner_block (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: N [Temp]
+  let _4: Box [Temp]
+  let _5: Box [Val] b
+  let _6: unit [Hidden(DebugScope)]
+  let _7: unit [Hidden(DynamicArena)]
+  let _8: N [Temp]
+  let _9: N [Temp]
+  let _10: ArenaRef<N> [Temp]
+  let _11: ArenaRef<N> [Val] q
+  region r0 Block
+  region r1 IfThen in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = arena_create_dynamic parent=current scoped=true
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "N" } in fresh2  // label "N": N
+    _3.0 = 1  // label "N.id": i32 decl owner=fresh2
+    _4 = alloc Object { class: "Box" } in current  // label "Box": Box
+    _4.0 = copy _3  // label "Box.n": N decl owner=current
+    _5 = copy _4  // label "b": Box decl
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _6
+    _7 = arena_create_dynamic parent=root scoped=false
+    register_strong_root object_arena(_5) <- _7
+    _8 = alloc Object { class: "N" } in fresh7  // label "N": N
+    _8.0 = 5  // label "N.id": i32 decl owner=fresh7
+    _5.0 = copy _8  // label "Box.n": N decl owner=object_arena(_5)
+    _9 = copy _5.0
+    _10 = ref_create source=current target=object_arena(_9) copy _9
+    _11 = move _10  // label "q": ArenaRef<N> decl
+    register_drop current _11 RefSlot
+    storage_dead _6
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb2:
+    _0 = copy _5.0.0
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn from_an_inner_block_of_a_counted_holder (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  let _5: Box [Temp]
+  let _6: Box [Val] b
+  let _7: ArenaRef<Box> [Temp]
+  let _8: ArenaRef<Box> [Val] h
+  let _9: unit [Hidden(DebugScope)]
+  let _10: unit [Hidden(DynamicArena)]
+  let _11: N [Temp]
+  let _12: N [Temp]
+  let _13: ArenaRef<N> [Temp]
+  let _14: ArenaRef<N> [Val] q
+  region r0 Block
+  region r1 IfThen in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    _2 = arena_create_dynamic parent=current scoped=true
+    register_strong_root current <- _2
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh2 <- _3
+    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
+    _4.0 = 1  // label "N.id": i32 decl owner=fresh3
+    _5 = alloc Object { class: "Box" } in fresh2  // label "Box": Box
+    _5.0 = copy _4  // label "Box.n": N decl owner=fresh2
+    _6 = copy _5  // label "b": Box decl
+    _7 = ref_create source=current target=object_arena(_6) copy _6
+    _8 = move _7  // label "h": ArenaRef<Box> decl
+    register_drop current _8 RefSlot
+    switch true [ 1 -> bb1, else -> bb2]
+  bb1:
+    region_enter r1
+    storage_live _9
+    _10 = arena_create_dynamic parent=root scoped=false
+    register_strong_root object_arena(_6) <- _10
+    _11 = alloc Object { class: "N" } in fresh10  // label "N": N
+    _11.0 = 5  // label "N.id": i32 decl owner=fresh10
+    _6.0 = copy _11  // label "Box.n": N decl owner=object_arena(_6)
+    _12 = copy _6.0
+    _13 = ref_create source=current target=object_arena(_12) copy _12
+    _14 = move _13  // label "q": ArenaRef<N> decl
+    register_drop current _14 RefSlot
+    storage_dead _9
+    region_exit r1
+    collection_safepoint
+    goto bb2
+  bb2:
+    _0 = copy _6.0.0
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn an_option_of_a_ref (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Watched [Temp]
+  let _3: Watched [Val] w
+  let _4: unit [Hidden(DebugScope)]
+  let _5: N [Temp]
+  let _6: N [Val] z
+  let _7: ArenaRef<N> [Val] r
+  let _8: unit [Hidden(DebugScope)]
+  let _9: i32 [Temp]
+  let _10: ArenaRef<N> [Temp]
+  let _11: unit [Temp]
+  let _12: &N [Val]
+  let _13: bool [Temp]
+  let _14: unit [Hidden(DebugScope)]
+  let _15: unit [Hidden(DebugScope)]
+  let _16: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 IfThen in r0
+  region r2 MatchArm in r0
+  region r3 PresenceSome in r2
+  region r4 PresenceNone in r2
+  region r5 MatchArm in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = call watched(0) +current +current -> bb1
+  bb1:
+    _3 = copy _2  // label "w": Watched decl
+    switch true [ 1 -> bb2, else -> bb3]
+  bb2:
+    region_enter r1
+    storage_live _4
+    _5 = call watch(copy _3) +current +current -> bb4
+  bb3:
+    match _3.0 {
+      Option#0(bind) -> bb6
+      Option#1() -> bb7
+    }
+  bb4:
+    _6 = copy _5  // label "z": N decl
+    storage_dead _4
+    region_exit r1
+    collection_safepoint
+    goto bb3
+  bb5:
+    _0 = 3
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb6:
+    region_enter r2
+    storage_live _8
+    _7 = ref_clone copy _3.0@0.0
+    register_drop current _7 RefSlot
+    _10 = ref_clone copy _7
+    (_11, _12, _13) = observe copy _10
+    ref_drop move _10
+    switch copy _13 [ 1 -> bb9, else -> bb10]
+  bb7:
+    storage_live _16
+    _0 = 2
+    storage_dead _16
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+  bb8:
+    _0 = copy _9
+    storage_dead _8
+    storage_dead _1
+    region_exit r2
+    collection_safepoint
+    region_exit r0
+    collection_safepoint
+    return
+  bb9:
+    storage_live _15
+    _9 = 1
+    storage_dead _15
+    goto bb8
+  bb10:
+    region_enter r3
+    storage_live _14
+    observation_register current _11
+    _9 = copy _12.0
+    storage_dead _14
+    region_exit r3
+    collection_safepoint
+    goto bb8
+}
+
+fn assigned (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  let _7: Box [Var] b
+  let _8: unit [Hidden(DynamicArena)]
+  let _9: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = 1  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _7 = copy _6  // label "b": Box decl
+    _8 = arena_create_dynamic parent=root scoped=false
+    register_strong_root object_arena(_7) <- _8
+    _9 = alloc Object { class: "N" } in fresh8  // label "N": N
+    _9.0 = copy _1  // label "N.id": i32 decl owner=fresh8
+    _7.0 = copy _9  // label "Box.n": N decl owner=object_arena(_7)
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn assigned_in_a_loop (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  let _7: Box [Var] b
+  let _8: i32 [Var] i
+  let _9: bool [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: unit [Hidden(DebugScope)]
+  let _12: unit [Hidden(DynamicArena)]
+  let _13: N [Temp]
+  let _14: i32 [Temp]
+  region r0 Block
+  region r1 While in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = 0  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _7 = copy _6  // label "b": Box decl
+    _8 = 0  // label "i": i32 decl
+    storage_live _10
+    goto bb1
+  bb1:
+    _9 = le(copy _8, copy _1)
+    switch copy _9 [ 1 -> bb2, else -> bb4]
+  bb2:
+    storage_live _11
+    _12 = arena_create_dynamic parent=root scoped=false
+    register_strong_root object_arena(_7) <- _12
+    _13 = alloc Object { class: "N" } in fresh12  // label "N": N
+    _13.0 = copy _8  // label "N.id": i32 decl owner=fresh12
+    _7.0 = copy _13  // label "Box.n": N decl owner=object_arena(_7)
+    _14 = add(copy _8, 1)
+    _8 = copy _14
+    storage_dead _11
+    goto bb3
+  bb3:
+    collection_safepoint
+    goto bb1
+  bb4:
+    storage_dead _10
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn called_in_a_loop (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  let _7: Box [Var] b
+  let _8: i32 [Var] i
+  let _9: bool [Temp]
+  let _10: unit [Hidden(DebugScope)]
+  let _11: unit [Hidden(DebugScope)]
+  let _12: N [Temp]
+  let _13: i32 [Temp]
+  region r0 Block
+  region r1 While in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = 0  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _7 = copy _6  // label "b": Box decl
+    _8 = 0  // label "i": i32 decl
+    storage_live _10
+    goto bb1
+  bb1:
+    _9 = le(copy _8, copy _1)
+    switch copy _9 [ 1 -> bb2, else -> bb4]
+  bb2:
+    storage_live _11
+    _12 = call mkn(copy _8) +current +object_arena(_7) -> bb5
+  bb3:
+    collection_safepoint
+    goto bb1
+  bb4:
+    storage_dead _10
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb5:
+    _7.0 = copy _12  // label "Box.n": N decl owner=object_arena(_7)
+    _13 = add(copy _8, 1)
+    _8 = copy _13
+    storage_dead _11
+    goto bb3
+}
+
+fn unwrapped_later (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: Box [Temp]
+  let _7: Box [Var] b
+  let _8: N? [Temp]
+  let _9: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = 0  // label "N.id": i32 decl owner=fresh4
+    _6 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _6.0 = copy _5  // label "Box.n": N decl owner=fresh3
+    _7 = copy _6  // label "b": Box decl
+    _8 = call mko(copy _1) +current +object_arena(_7) -> bb1
+  bb1:
+    match _8 {
+      Some(bind) _9=_8.some -> bb2
+      None -> bb3
+    }
+  bb2:
+    _7.0 = copy _9  // label "Box.n": N decl owner=object_arena(_7)
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb3:
+    abort NullUnwrap
+}
+
+fn assigned_deep (parent=true, sink=true) {
+  let _0: Deep [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: N [Temp]
+  let _7: Mid [Temp]
+  let _8: Deep [Temp]
+  let _9: Deep [Var] b
+  let _10: Mid [Temp]
+  let _11: unit [Hidden(DynamicArena)]
+  let _12: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh3 <- _4
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh4 <- _5
+    _6 = alloc Object { class: "N" } in fresh5  // label "N": N
+    _6.0 = 0  // label "N.id": i32 decl owner=fresh5
+    _7 = alloc Object { class: "Mid" } in fresh4  // label "Mid": Mid
+    _7.0 = copy _6  // label "Mid.n": N decl owner=fresh4
+    _8 = alloc Object { class: "Deep" } in fresh3  // label "Deep": Deep
+    _8.0 = copy _7  // label "Deep.m": Mid decl owner=fresh3
+    _9 = copy _8  // label "b": Deep decl
+    _10 = copy _9.0
+    _11 = arena_create_dynamic parent=root scoped=false
+    register_strong_root object_arena(_10) <- _11
+    _12 = alloc Object { class: "N" } in fresh11  // label "N": N
+    _12.0 = copy _1  // label "N.id": i32 decl owner=fresh11
+    _10.0 = copy _12  // label "Mid.n": N decl owner=object_arena(_10)
+    _0 = copy _9
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn fill (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: Box [Arg] h
+  let _2: i32 [Arg] k
+  let _3: unit [Hidden(DebugScope)]
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: N [Temp]
+  let _6: unit [Hidden(DynamicArena)]
+  let _7: unit [Hidden(DynamicArena)]
+  let _8: N [Temp]
+  let _9: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _3
+    region_enter r0
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root object_arena(_1) <- _4
+    _5 = alloc Object { class: "N" } in fresh4  // label "N": N
+    _5.0 = copy _2  // label "N.id": i32 decl owner=fresh4
+    _1.0 = copy _5  // label "Box.n": N decl owner=object_arena(_1)
+    _6 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _6
+    _7 = arena_create_dynamic parent=root scoped=false
+    register_strong_root fresh6 <- _7
+    _8 = alloc Object { class: "N" } in fresh7  // label "N": N
+    _8.0 = 0  // label "N.id": i32 decl owner=fresh7
+    _9 = alloc Object { class: "Box" } in fresh6  // label "Box": Box
+    _9.0 = copy _8  // label "Box.n": N decl owner=fresh6
+    _0 = copy _9
+    storage_dead _3
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn watched (parent=true, sink=true) {
+  let _0: Watched [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  let _5: N [Val] n
+  let _6: ArenaRef<N> [Temp]
+  let _7: ArenaRef<N> [Val] r
+  let _8: ArenaRef<N> [Temp]
+  let _9: Option<ArenaRef<N>> [Temp]
+  let _10: Watched [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
+    _4.0 = copy _1  // label "N.id": i32 decl owner=fresh3
+    _5 = copy _4  // label "n": N decl
+    _6 = ref_create source=current target=object_arena(_5) copy _5
+    _7 = move _6  // label "r": ArenaRef<N> decl
+    register_drop current _7 RefSlot
+    _8 = ref_clone copy _7
+    _9 = alloc EnumSlot { enum_name: "Option<ArenaRef<N>>", variant: 0 } in result_sink  // label "Option<ArenaRef<N>>": Option<ArenaRef<N>>
+    ref_store_fresh _9@0.0 owner=result_sink move _8  // label "Option<ArenaRef<N>>.Some.value": ArenaRef<N> decl owner=result_sink
+    register_drop result_sink _9 Enum("Option<ArenaRef<N>>")
+    _10 = alloc Object { class: "Watched" } in result_sink  // label "Watched": Watched
+    _10.0 = copy _9  // label "Watched.f": Option<ArenaRef<N>> decl owner=result_sink
+    _0 = copy _10
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn watch (parent=true, sink=true) {
+  let _0: N [Return]
+  let _1: Watched [Arg] w
+  let _2: unit [Hidden(DebugScope)]
+  let _3: Watched [Temp]
+  let _4: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = call watched(5) +current +object_arena(_1) -> bb1
+  bb1:
+    _1.0 = copy _3.0  // label "Watched.f": Option<ArenaRef<N>> decl owner=object_arena(_1)
+    _4 = alloc Object { class: "N" } in result_sink  // label "N": N
+    _4.0 = 0  // label "N.id": i32 decl owner=result_sink
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn mkn (parent=true, sink=true) {
+  let _0: N [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
+    _4.0 = copy _1  // label "N.id": i32 decl owner=fresh3
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn mko (parent=true, sink=true) {
+  let _0: N? [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: N [Temp]
+  let _4: N? [Temp]
+  let _5: N? [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = alloc Object { class: "N" } in result_sink  // label "N": N
+    _3.0 = copy _1  // label "N.id": i32 decl owner=result_sink
+    _4 = alloc EnumSlot { enum_name: "Option<N>", variant: 0 } in result_sink  // label "Option<N>": N?
+    _4@0.0 = copy _3  // label "Option<N>.Some.value": N decl owner=result_sink
+    _5 = copy_into _4 in result_sink
+    _0 = copy _5
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+== arena_refs/holder_of_older_content.bork
+fn main (parent=false, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: i32 [Temp]
+  let _3: i32 [Temp]
+  let _4: i32 [Temp]
+  let _5: i32 [Temp]
+  let _6: i32 [Temp]
+  let _7: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = call of_a_callee() +current -> bb1
+  bb1:
+    intrinsic PrintlnInt(copy _2)
+    _3 = call wrapped() +current -> bb2
+  bb2:
+    intrinsic PrintlnInt(copy _3)
+    _4 = call in_one_block() +current -> bb3
+  bb3:
+    intrinsic PrintlnInt(copy _4)
+    _5 = call observed_itself() +current -> bb4
+  bb4:
+    intrinsic PrintlnInt(copy _5)
+    _6 = call of_a_call_in_a_val() +current -> bb5
+  bb5:
+    intrinsic PrintlnInt(copy _6)
+    _7 = call into_a_holder_of_an_inner_block() +current -> bb6
+  bb6:
+    intrinsic PrintlnInt(copy _7)
+    _0 = 0
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn of_a_callee (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Box [Temp]
+  let _3: Box [Val] b
+  let _4: ArenaRef<Box> [Temp]
+  let _5: ArenaRef<Box> [Val] r
+  let _6: ArenaRef<Box> [Temp]
+  let _7: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = call named_first(5) +current +current -> bb1
+  bb1:
+    _3 = copy _2  // label "b": Box decl
+    _4 = ref_create source=current target=object_arena(_3) copy _3
+    _5 = move _4  // label "r": ArenaRef<Box> decl
+    register_drop current _5 RefSlot
+    _6 = ref_clone copy _5
+    _7 = call get(move _6) +current -> bb2
+  bb2:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn wrapped (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: N [Temp]
+  let _4: N [Val] n
+  let _5: Box [Temp]
+  let _6: Box [Val] b
+  let _7: ArenaRef<Box> [Temp]
+  let _8: ArenaRef<Box> [Val] r
+  let _9: ArenaRef<Box> [Temp]
+  let _10: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "N" } in fresh2  // label "N": N
+    _3.0 = 5  // label "N.id": i32 decl owner=fresh2
+    _4 = copy _3  // label "n": N decl
+    _5 = call wrap(copy _4) +current +current -> bb1
+  bb1:
+    _6 = copy _5  // label "b": Box decl
+    _7 = ref_create source=current target=object_arena(_6) copy _6
+    _8 = move _7  // label "r": ArenaRef<Box> decl
+    register_drop current _8 RefSlot
+    _9 = ref_clone copy _8
+    _10 = call get(move _9) +current -> bb2
+  bb2:
+    _0 = copy _10
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn in_one_block (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: N [Temp]
+  let _3: N [Val] n
+  let _4: unit [Hidden(DynamicArena)]
+  let _5: Box [Temp]
+  let _6: Box [Val] b
+  let _7: ArenaRef<Box> [Temp]
+  let _8: ArenaRef<Box> [Val] r
+  let _9: ArenaRef<Box> [Temp]
+  let _10: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = alloc Object { class: "N" } in current  // label "N": N
+    _2.0 = 5  // label "N.id": i32 decl owner=current
+    _3 = copy _2  // label "n": N decl
+    _4 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _4
+    _5 = alloc Object { class: "Box" } in fresh4  // label "Box": Box
+    _5.0 = copy _3  // label "Box.n": N decl owner=fresh4
+    _6 = copy _5  // label "b": Box decl
+    _7 = ref_create source=current target=object_arena(_6) copy _6
+    _8 = move _7  // label "r": ArenaRef<Box> decl
+    register_drop current _8 RefSlot
+    _9 = ref_clone copy _8
+    _10 = call get(move _9) +current -> bb1
+  bb1:
+    _0 = copy _10
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn observed_itself (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: N [Temp]
+  let _4: N [Val] n
+  let _5: ArenaRef<N> [Temp]
+  let _6: ArenaRef<N> [Val] q
+  let _7: unit [Hidden(DynamicArena)]
+  let _8: Box [Temp]
+  let _9: Box [Val] b
+  let _10: ArenaRef<Box> [Temp]
+  let _11: ArenaRef<Box> [Val] r
+  let _12: ArenaRef<Box> [Temp]
+  let _13: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = arena_create_dynamic parent=current scoped=true
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "N" } in fresh2  // label "N": N
+    _3.0 = 5  // label "N.id": i32 decl owner=fresh2
+    _4 = copy _3  // label "n": N decl
+    _5 = ref_create source=current target=object_arena(_4) copy _4
+    _6 = move _5  // label "q": ArenaRef<N> decl
+    register_drop current _6 RefSlot
+    _7 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _7
+    _8 = alloc Object { class: "Box" } in fresh7  // label "Box": Box
+    _8.0 = copy _4  // label "Box.n": N decl owner=fresh7
+    _9 = copy _8  // label "b": Box decl
+    _10 = ref_create source=current target=object_arena(_9) copy _9
+    _11 = move _10  // label "r": ArenaRef<Box> decl
+    register_drop current _11 RefSlot
+    _12 = ref_clone copy _11
+    _13 = call get(move _12) +current -> bb1
+  bb1:
+    _0 = copy _13
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn of_a_call_in_a_val (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: Box [Temp]
+  let _3: Box [Val] b
+  let _4: ArenaRef<Box> [Temp]
+  let _5: ArenaRef<Box> [Val] r
+  let _6: ArenaRef<Box> [Temp]
+  let _7: i32 [Temp]
+  region r0 Block
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = call from_a_call(5) +current +current -> bb1
+  bb1:
+    _3 = copy _2  // label "b": Box decl
+    _4 = ref_create source=current target=object_arena(_3) copy _3
+    _5 = move _4  // label "r": ArenaRef<Box> decl
+    register_drop current _5 RefSlot
+    _6 = ref_clone copy _5
+    _7 = call get(move _6) +current -> bb2
+  bb2:
+    _0 = copy _7
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn into_a_holder_of_an_inner_block (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: unit [Hidden(DebugScope)]
+  let _2: unit [Hidden(DynamicArena)]
+  let _3: N [Temp]
+  let _4: N [Val] n
+  let _5: ArenaRef<N> [Temp]
+  let _6: ArenaRef<N> [Val] q
+  let _7: ArenaRef<N> [Temp]
+  let _8: i32 [Temp]
+  let _9: i32 [Var] got
+  let _10: unit [Hidden(DebugScope)]
+  let _11: Box [Temp]
+  let _12: Box [Val] b
+  region r0 Block
+  region r1 IfThen in r0
+  bb0:
+    storage_live _1
+    region_enter r0
+    collection_safepoint
+    _2 = arena_create_dynamic parent=root scoped=false
+    register_strong_root current <- _2
+    _3 = alloc Object { class: "N" } in fresh2  // label "N": N
+    _3.0 = 5  // label "N.id": i32 decl owner=fresh2
+    _4 = copy _3  // label "n": N decl
+    _5 = ref_create source=current target=object_arena(_4) copy _4
+    _6 = move _5  // label "q": ArenaRef<N> decl
+    register_drop current _6 RefSlot
+    _7 = ref_clone copy _6
+    _8 = call seen(move _7) +current -> bb1
+  bb1:
+    _9 = copy _8  // label "got": i32 decl
+    switch true [ 1 -> bb2, else -> bb3]
+  bb2:
+    region_enter r1
+    storage_live _10
+    _11 = alloc Object { class: "Box" } in current  // label "Box": Box
+    _11.0 = copy _4  // label "Box.n": N decl owner=current
+    _12 = copy _11  // label "b": Box decl
+    _9 = copy _12.0.0
+    storage_dead _10
+    region_exit r1
+    collection_safepoint
+    goto bb3
+  bb3:
+    _0 = copy _9
+    storage_dead _1
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn named_first (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  let _5: N [Val] n
+  let _6: unit [Hidden(DynamicArena)]
+  let _7: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
+    _4.0 = copy _1  // label "N.id": i32 decl owner=fresh3
+    _5 = copy _4  // label "n": N decl
+    _6 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _6
+    _7 = alloc Object { class: "Box" } in fresh6  // label "Box": Box
+    _7.0 = copy _5  // label "Box.n": N decl owner=fresh6
+    _0 = copy _7
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn get (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: ArenaRef<Box> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  let _4: ArenaRef<Box> [Temp]
+  let _5: unit [Temp]
+  let _6: &Box [Val]
+  let _7: bool [Temp]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 PresenceSome in r0
+  region r2 PresenceNone in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _4 = ref_clone copy _1
+    (_5, _6, _7) = observe copy _4
+    ref_drop move _4
+    switch copy _7 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    storage_live _9
+    _3 = 1
+    storage_dead _9
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _8
+    observation_register current _5
+    _3 = copy _6.0.0
+    storage_dead _8
+    region_exit r1
+    collection_safepoint
+    goto bb1
+}
+
+fn wrap (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: N [Arg] n
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "Box" } in fresh3  // label "Box": Box
+    _4.0 = copy _1  // label "Box.n": N decl owner=fresh3
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn from_a_call (parent=true, sink=true) {
+  let _0: Box [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: N [Temp]
+  let _4: N [Val] n
+  let _5: unit [Hidden(DynamicArena)]
+  let _6: Box [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    collection_safepoint
+    _3 = call mkn(copy _1) +current +result_sink -> bb1
+  bb1:
+    _4 = copy _3  // label "n": N decl
+    _5 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _5
+    _6 = alloc Object { class: "Box" } in fresh5  // label "Box": Box
+    _6.0 = copy _4  // label "Box.n": N decl owner=fresh5
+    _0 = copy _6
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
+fn seen (parent=true, sink=false) {
+  let _0: i32 [Return]
+  let _1: ArenaRef<N> [Arg] r
+  let _2: unit [Hidden(DebugScope)]
+  let _3: i32 [Temp]
+  let _4: ArenaRef<N> [Temp]
+  let _5: unit [Temp]
+  let _6: &N [Val]
+  let _7: bool [Temp]
+  let _8: unit [Hidden(DebugScope)]
+  let _9: unit [Hidden(DebugScope)]
+  region r0 Block
+  region r1 PresenceSome in r0
+  region r2 PresenceNone in r0
+  bb0:
+    storage_live _2
+    region_enter r0
+    register_drop current _1 RefSlot
+    _4 = ref_clone copy _1
+    (_5, _6, _7) = observe copy _4
+    ref_drop move _4
+    switch copy _7 [ 1 -> bb2, else -> bb3]
+  bb1:
+    _0 = copy _3
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+  bb2:
+    storage_live _9
+    _3 = 1
+    storage_dead _9
+    goto bb1
+  bb3:
+    region_enter r1
+    storage_live _8
+    observation_register current _5
+    _3 = copy _6.0
+    storage_dead _8
+    region_exit r1
+    collection_safepoint
+    goto bb1
+}
+
+fn mkn (parent=true, sink=true) {
+  let _0: N [Return]
+  let _1: i32 [Arg] k
+  let _2: unit [Hidden(DebugScope)]
+  let _3: unit [Hidden(DynamicArena)]
+  let _4: N [Temp]
+  region r0 Block
+  bb0:
+    storage_live _2
+    region_enter r0
+    _3 = arena_create_dynamic parent=root scoped=false
+    register_strong_root result_sink <- _3
+    _4 = alloc Object { class: "N" } in fresh3  // label "N": N
+    _4.0 = copy _1  // label "N.id": i32 decl owner=fresh3
+    _0 = copy _4
+    storage_dead _2
+    region_exit r0
+    collection_safepoint
+    return
+}
+
 == arena_refs/none_arg_to_ref_param.bork
 fn main (parent=false, sink=false) {
   let _0: i32 [Return]
