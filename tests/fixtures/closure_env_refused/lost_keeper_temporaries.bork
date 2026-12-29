@@ -1,4 +1,5 @@
 // diag: `g` keeps an argument it is called with
+// at: apply(move g) }
 // Ran clean before #589; refused until #575 can show it safe (group E). Expected then: the exit code below.
 // exit: 7
 class N { id: i32 }

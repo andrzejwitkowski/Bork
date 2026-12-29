@@ -1,4 +1,5 @@
 // diag: `g` keeps an argument it is called with
+// at: pong(move g, 2)
 class N { id: i32 }
 class Inner { n: N }
 fun set(h: Inner, x: N) { h.n = move x }

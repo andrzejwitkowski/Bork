@@ -1,4 +1,5 @@
 // diag: `t` is freed before the value that stores it
+// at: h.cb = move t
 class N { id: i32 }
 class H { cb: () -> i32 }
 fun set(h: &rw H) {

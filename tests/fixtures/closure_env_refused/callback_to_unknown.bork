@@ -1,4 +1,5 @@
 // diag: `g` keeps an argument it is called with
+// at: hand({ f -> f(N(1)) }, move g)
 class N { id: i32 }
 class Inner { n: N }
 fun set(h: Inner, x: N) { h.n = move x }

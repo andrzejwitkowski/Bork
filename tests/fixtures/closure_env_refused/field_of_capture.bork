@@ -1,4 +1,5 @@
 // diag: `t` is freed before the value that stores it
+// at: h.cb = move t
 class H { cb: () -> i32 }
 fun main(): i32 {
     var h = H({ -> 1 })

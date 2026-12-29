@@ -1,4 +1,5 @@
 // diag: the closure returned by `wrap` cannot be stored in a captured variable
+// at: val g = { -> cb = move t }
 class N { id: i32 }
 class Holder { n: N }
 fun wrap(w: Holder): () -> i32 { return move (w) { -> w.n.id } }

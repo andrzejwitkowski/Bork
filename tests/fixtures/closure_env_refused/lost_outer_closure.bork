@@ -1,4 +1,5 @@
 // diag: `t` cannot be kept by a closure
+// at: cb = move (t) { -> t() } }
 // Ran clean before #589; refused until #573 can show it safe (group D). Expected then: the exit code below.
 // exit: 5
 fun main(): i32 {

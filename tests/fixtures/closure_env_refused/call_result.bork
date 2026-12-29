@@ -1,4 +1,5 @@
 // diag: the closure returned by `wrap` cannot be stored in a captured variable
+// at: cb = wrap(move o)
 class N { id: i32 }
 fun wrap(o: N): () -> i32 { return move (o) { -> o.id } }
 fun main(): i32 {

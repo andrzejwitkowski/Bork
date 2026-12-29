@@ -1,4 +1,5 @@
 // diag: `g` keeps an argument it is called with
+// at: apply(move g) }
 class Node { id: i32 }
 class Inner { n: Node }
 fun apply(f: FnMut(Node) -> i32): i32 {

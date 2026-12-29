@@ -558,7 +558,7 @@ impl<'a> Cx<'a> {
             if self.body.local(self.args[j as usize]).is_some_and(|d| self.tcx.is_callable(d.ty)) {
                 let is = |l: Local| f.of(l).contains(&Obj::Arg(j));
                 let handed_on = left.iter().any(|&(_, l, to)| {
-                    is(l) && to.is_none_or(|(c, k)| self.stores.get(c).is_none_or(|p| p.contains(&(Src::Arg(k), Dst::Kept))))
+                    is(l) && to.is_none_or(|(c, k, _)| self.stores.get(c).is_none_or(|p| p.contains(&(Src::Arg(k), Dst::Kept))))
                 });
                 let given_own = self.body.blocks.iter().any(|b| matches!(&b.term, Some(Terminator { kind: TermKind::CallClosure { callee, args, .. }, .. })
                     if callee.place().is_some_and(|c| is(c.local))
@@ -603,8 +603,11 @@ fn plain(tcx: &TyCtx, ty: TyId) -> bool {
 }
 
 /// Every use of a local other than being called or copied into a plain local of this body; for an argument of a direct
-/// call, the callee and the position. Read off the exhaustive MIR walkers, so a use nobody listed is a leak.
-fn leaves<'b>(body: &'b Body) -> Vec<(Span, Local, Option<(&'b str, u32)>)> {
+/// call, the callee, the position and that call's arguments. Read off the exhaustive MIR walkers, so a use nobody listed
+/// is a leak.
+type Leaf<'b> = (Span, Local, Option<(&'b str, u32, &'b [Operand])>);
+
+fn leaves(body: &Body) -> Vec<Leaf<'_>> {
     let captures: Vec<usize> = body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).map(|(i, _)| i).take(body.env_modes.len()).collect();
     let capture = |l: Local| captures.contains(&(l.0 as usize));
     let plain_local = |d: &Place| d.is_bare() && d.local != body.ret && !capture(d.local);
@@ -626,7 +629,7 @@ fn leaves<'b>(body: &'b Body) -> Vec<(Span, Local, Option<(&'b str, u32)>)> {
         }
         let Some(t) = &block.term else { continue };
         match &t.kind {
-            TermKind::Call { callee, args, .. } => out.extend(args.iter().enumerate().filter_map(|(i, a)| a.place().map(|p| (t.span, p.local, Some((callee.as_str(), i as u32)))))),
+            TermKind::Call { callee, args, .. } => out.extend(args.iter().enumerate().filter_map(|(i, a)| a.place().map(|p| (t.span, p.local, Some((callee.as_str(), i as u32, args.as_slice())))))),
             TermKind::CallClosure { args, .. } => out.extend(args.iter().filter_map(Operand::place).map(|p| (t.span, p.local, None))),
             kind => kind.walk(&mut |u| out.extend(read(u).map(|l| (t.span, l, None)))),
         }
@@ -1288,25 +1291,22 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
     }
     for (span, l, to) in leaves(body) {
         let Some(site) = judge.f.of(l).into_iter().find(|o| keepers.contains(o)) else { continue };
-        let callee = to.and_then(|(c, k)| stores.get(c).map(|p| (c, k, p))).filter(|(_, k, p)| !p.contains(&(Src::Arg(*k), Dst::Kept)));
-        let Some((c, k, pairs)) = callee else {
+        let callee = to.and_then(|(c, k, args)| stores.get(c).map(|p| (k, args, p))).filter(|(k, _, p)| !p.contains(&(Src::Arg(*k), Dst::Kept)));
+        let Some((k, args, pairs)) = callee else {
             let name = body.local(l).and_then(|d| d.name.clone()).or_else(|| named.get(&l).cloned()).map_or("this closure".to_string(), |n| format!("`{n}`"));
             found.push((span, format!("{name} keeps an argument it is called with, so it may only be called here")));
             continue;
         };
-        // What the callee passes into it must live as long as what the closure holds.
+        // What this call passes into it must live as long as what the closure holds.
         let held: Set = judge.f.env.get(&site).cloned().unwrap_or_default();
-        for block in &body.blocks {
-            let Some(Terminator { kind: TermKind::Call { callee, args, .. }, span: at, .. }) = &block.term else { continue };
-            for &(src, dst) in pairs.iter().filter(|_| callee == c) {
-                let (Src::Arg(i) | Src::Under(i)) = src else { continue };
-                if !matches!(dst, Dst::Arg(j) | Dst::Under(j) if j == k) {
-                    continue;
-                }
-                let Some(a) = args.get(i as usize).and_then(Operand::place) else { continue };
-                if let Some(in_loop) = judge.outlived(&judge.of(&held, true), &cx.val(&judge.f, a), &Edges::new()) {
-                    found.push((*at, stored_msg(&name_of(a.local), in_loop)));
-                }
+        for &(src, dst) in pairs {
+            let (Src::Arg(i) | Src::Under(i)) = src else { continue };
+            if !matches!(dst, Dst::Arg(j) | Dst::Under(j) if j == k) {
+                continue;
+            }
+            let Some(a) = args.get(i as usize).and_then(Operand::place) else { continue };
+            if let Some(in_loop) = judge.outlived(&judge.of(&held, true), &cx.val(&judge.f, a), &Edges::new()) {
+                found.push((span, stored_msg(&name_of(a.local), in_loop)));
             }
         }
     }

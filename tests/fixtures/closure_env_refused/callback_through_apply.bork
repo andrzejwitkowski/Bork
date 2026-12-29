@@ -1,4 +1,5 @@
 // diag: `n` is freed before the value that stores it
+// at: apply(move f, move n)
 class N { id: i32 }
 class Inner { n: N }
 fun apply(f: FnOnce(N) -> unit, n: N) { f(move n) }

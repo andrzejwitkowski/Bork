@@ -1,4 +1,5 @@
 // diag: `w` cannot be kept by a closure
+// at: val g = { -> cb = move t }
 class N { id: i32 }
 class Holder { n: N }
 fun main(): i32 {

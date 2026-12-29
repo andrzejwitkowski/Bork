@@ -1,4 +1,5 @@
 // diag: `g` keeps an argument it is called with
+// at: B(move g)
 class N { id: i32 }
 class Inner { n: N }
 class B { cb: FnMut(N) -> i32 }
