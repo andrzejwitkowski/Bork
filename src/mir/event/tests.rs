@@ -349,19 +349,54 @@ fn of(o: Of<'_>) -> String {
     }
 }
 
-fn holds(w: &World, c: When<'_>) -> bool {
+/// What a condition asks about, and the answer of the world.
+fn condition(w: &World, c: When<'_>) -> (Option<Access>, bool) {
+    let asked = |question, subject| Some(Access::Asked(question, subject));
     match c {
-        When::Always => true,
-        When::RefElement(_) => w.ref_element,
-        When::HoldsHandles(_) => w.holds_handles,
-        When::Strong(_) => w.strong,
-        When::NotStrong(_) => !w.strong,
+        When::Always => (None, true),
+        When::RefElement(buf) => (asked("ref element", source(buf)), w.ref_element),
+        When::ClonesRefs(p) => (asked("clones refs", path(p)), w.clones_refs),
+        When::KeepsObjects(p) => (asked("keeps objects", path(p)), w.keeps_objects),
+        When::Strong(v) => (asked("strong", operand(v)), w.strong),
+        When::NotStrong(v) => (asked("strong", operand(v)), !w.strong),
+    }
+}
+
+/// The value a transfer takes, as the log names it.
+fn source(from: Src<'_>) -> String {
+    match from {
+        Src::Op(o) => operand(o),
+        Src::Place(p) => path(p),
+        Src::Cell(c) => cell(c),
+        Src::Ret => "ret".into(),
     }
 }
 
 /// The concrete log an analysis that believes the events would expect, by the documented rules.
 fn expected(events: &[Event<'_>], w: &World) -> Vec<Access> {
     let mut log = vec![];
+    // The fields of an environment that own nothing have no write of their own: the closure's write names every capture.
+    let captures = events.iter().find_map(|e| match e {
+        Event::Write { kind: WriteKind::Env { captures, .. }, .. } => Some(*captures),
+        _ => None,
+    });
+    let apart: BTreeSet<u32> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Write { to: Slot::Env(i), .. } => Some(*i),
+            Event::Expose { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    let mut stored = 0;
+    let mut plain_fields = |upto: u32, log: &mut Vec<Access>| {
+        for i in stored..upto {
+            if let Some(c) = captures.and_then(|c| c.get(i as usize)).filter(|_| !apart.contains(&i)) {
+                log.push(Access::Store(format!("env{i}"), Some(operand(c))));
+            }
+        }
+        stored = stored.max(upto);
+    };
     for &e in events {
         match e {
             Event::Read { from, .. } | Event::Consume { from, .. } => match from {
@@ -378,16 +413,21 @@ fn expected(events: &[Event<'_>], w: &World) -> Vec<Access> {
                 Src::Cell(c) => log.push(Access::Load(cell(c))),
                 Src::Ret => log.push(Access::Load("ret".into())),
             },
-            Event::Write { to, kind, .. } => {
+            Event::Write { to, from, kind } => {
+                match (to, kind) {
+                    (Slot::Env(i), WriteKind::Zero) => plain_fields(i, &mut log),
+                    (_, WriteKind::Env { captures, .. }) => plain_fields(captures.len() as u32, &mut log),
+                    _ => {}
+                }
                 if let Slot::Place(p) = to {
                     bases(p, &mut log);
                 }
-                log.push(if matches!(kind, WriteKind::Zero) { Access::Zero(slot_path(to)) } else { Access::Store(slot_path(to)) });
+                log.push(if matches!(kind, WriteKind::Zero) { Access::Zero(slot_path(to)) } else { Access::Store(slot_path(to), from.map(source)) });
             }
-            Event::Expose { capture, .. } => {
+            Event::Expose { capture, index, .. } => {
                 if let Some(p) = capture.place() {
                     bases(p, &mut log);
-                    log.push(Access::Address(path(p)));
+                    log.push(Access::Address(path(p), index));
                 }
             }
             Event::Arena(a) => match a {
@@ -407,13 +447,16 @@ fn expected(events: &[Event<'_>], w: &World) -> Vec<Access> {
                 }
             },
             Event::Lease(op, when) => {
-                if !holds(w, when) {
+                let (question, holds) = condition(w, when);
+                log.extend(question);
+                if !holds {
                     continue;
                 }
                 match op {
                     LeaseOp::Link { to } => log.push(Access::Link(slot_path(to))),
                     LeaseOp::Unlink { of: what, .. } => log.push(Access::Unlink(of(what))),
                     LeaseOp::Move { from, to } => log.push(Access::Move(of(from), slot_path(to))),
+                    LeaseOp::Root { slot } => log.push(Access::Root(slot_path(slot))),
                     LeaseOp::Register { slot, glue } => {
                         if let Slot::Place(p) = slot {
                             bases(p, &mut log);
@@ -427,61 +470,112 @@ fn expected(events: &[Event<'_>], w: &World) -> Vec<Access> {
                 }
             }
             Event::Observe(o) => log.push(match o {
-                ObserveEvent::Take(l) => Access::Store(format!("_{}", l.0)),
+                ObserveEvent::Take(l) => Access::Store(format!("_{}", l.0), None),
                 ObserveEvent::Register(l) => Access::Observe("register", format!("_{}", l.0)),
                 ObserveEvent::Release(l) => Access::Observe("release", format!("_{}", l.0)),
             }),
-            Event::Invoke { callee, .. } => log.push(Access::Call(match callee {
-                Callee::Named(n) => n.to_string(),
-                Callee::Value(_) => "closure".into(),
-            })),
+            Event::Invoke { callee, args, hidden, .. } => log.push(Access::Call(
+                match callee {
+                    Callee::Named(n) => n.to_string(),
+                    Callee::Value(v) => operand(v),
+                },
+                args.iter().map(operand).collect(),
+                hidden.iter().map(|a| format!("{a:?}")).collect(),
+            )),
             Event::Nothing(_) => {}
         }
     }
     log
 }
 
-/// Reads in any order, base handles once each, effects in the order given.
-fn normal(log: &[Access]) -> (Vec<Access>, BTreeSet<Access>, Vec<Access>) {
+/// What two logs of one instruction have to agree on: the reads in any order, the handles on the way and the questions once each, the effects in
+/// the order given (`any_order`: for the aggregates of a `CopyInto`). The lowering of a `CopyInto` has its own order for every type, and the events claim none.
+type Normal = (Vec<Access>, BTreeSet<Access>, Vec<Access>);
+
+fn normal(log: &[Access], any_order: bool) -> Normal {
     let mut reads: Vec<Access> = log.iter().filter(|a| matches!(a, Access::Load(_) | Access::Arena(_))).cloned().collect();
     reads.sort();
-    let bases = log.iter().filter(|a| matches!(a, Access::Base(_))).cloned().collect();
-    let effects = log.iter().filter(|a| !matches!(a, Access::Load(_) | Access::Arena(_) | Access::Base(_))).cloned().collect();
-    (reads, bases, effects)
+    let once = log.iter().filter(|a| matches!(a, Access::Base(_) | Access::Asked(..))).cloned().collect();
+    let mut effects: Vec<Access> = log.iter().filter(|a| !matches!(a, Access::Load(_) | Access::Arena(_) | Access::Base(_) | Access::Asked(..))).cloned().collect();
+    // The aggregates come in any order among themselves; the store of the destination is after them all.
+    if any_order {
+        let aggregates = effects.iter().position(|a| matches!(a, Access::Store(..))).unwrap_or(effects.len());
+        effects[..aggregates].sort();
+    }
+    (reads, once, effects)
+}
+
+/// The partial order of RFC 0009 section 3, which the log of the events and that of the lowering both have to keep. `bindings`: on an edge of a
+/// `Match` the reads and writes of the bindings alternate.
+fn out_of_order(log: &[Access], bindings: bool) -> Option<String> {
+    let before = |i: usize, a: &Access| log[..i].contains(a);
+    let mut unread: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut acted = false;
+    for (i, a) in log.iter().enumerate() {
+        match a {
+            Access::Load(x) => {
+                *unread.entry(x).or_default() += 1;
+                // A slot of a buffer is not an operand of the instruction.
+                if acted && !bindings && !x.contains('<') {
+                    return Some(format!("{x} is read after an effect"));
+                }
+                continue;
+            }
+            Access::Base(_) | Access::Arena(_) | Access::Asked(..) | Access::Address(..) => continue,
+            // Each value is read before it is written, once for each write of it.
+            Access::Store(slot, Some(from)) if from != "const" => match unread.get_mut(from.as_str()) {
+                Some(n) if *n > 0 => *n -= 1,
+                _ => return Some(format!("{slot} is written from {from} before that is read")),
+            },
+            Access::Unlink(what) => {
+                if let Some(slot) = what.strip_prefix("previous ") {
+                    if !log[..i].iter().any(|x| matches!(x, Access::Store(s, _) if s == slot)) {
+                        return Some(format!("what {slot} held is released before the new value is written"));
+                    }
+                    let link = Access::Link(slot.to_string());
+                    if log.contains(&link) && !before(i, &link) {
+                        return Some(format!("what {slot} held is released before the new value is linked"));
+                    }
+                }
+                if let Some(given) = what.strip_prefix("value ") {
+                    let late = log.iter().any(|x| {
+                        matches!(x, Access::Store(slot, Some(from)) if from == given && log.contains(&Access::Link(slot.clone())) && !before(i, &Access::Link(slot.clone())))
+                    });
+                    if late {
+                        return Some(format!("{given} is released before what was made from it is linked"));
+                    }
+                }
+            }
+            Access::Begin(region) if log[i..].contains(&Access::End(region.clone())) => return Some(format!("{region} is made again before it ends")),
+            _ => {}
+        }
+        acted = true;
+    }
+    None
 }
 
 /// The differences between a lowering and the events that are no mistake, each with what it removes from one of the logs. A test shows that each
 /// still happens.
-fn allow(k: &StmtKind, events: &mut Vec<Access>, lowered: &mut Vec<Access>) {
+fn allow(k: &StmtKind, w: &World, events: &mut Vec<Access>, lowered: &mut Vec<Access>) {
+    let mut not_loaded = |o: &Operand, events: &mut Vec<Access>| {
+        if let Some(at) = o.place().and_then(|p| events.iter().rposition(|a| *a == Access::Load(path(p)))) {
+            events.remove(at);
+        }
+    };
     match k {
         // The MIR names `hi`, the lowering does not load it: the length is part of the type.
-        StmtKind::Assign(_, Rvalue::Slice { hi, .. }) => {
-            if let Some(p) = hi.place() {
-                if let Some(at) = events.iter().rposition(|a| *a == Access::Load(path(p))) {
-                    events.remove(at);
-                }
-            }
-        }
+        StmtKind::Assign(_, Rvalue::Slice { hi, .. }) => not_loaded(hi, events),
         // A capture-less closure is a constant: its arena is named and nothing is allocated in it.
-        StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) => {
-            if captures.is_empty() {
-                events.retain(|a| *a != Access::Arena(format!("{arena:?}")));
-                if let ArenaTarget::Home(h) | ArenaTarget::ObjectArena(h) = arena {
-                    events.retain(|a| *a != Access::Load(format!("_{}", h.0)));
-                }
+        StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) if captures.is_empty() => {
+            events.retain(|a| *a != Access::Arena(format!("{arena:?}")));
+            if let ArenaTarget::Home(h) | ArenaTarget::ObjectArena(h) = arena {
+                events.retain(|a| *a != Access::Load(format!("_{}", h.0)));
             }
-            // The fields of the environment that own nothing are written by the store of the value.
-            let owned: Vec<String> = lowered.iter().filter_map(|a| if let Access::Link(s) = a { Some(s.clone()) } else { None }).collect();
-            lowered.retain(|a| !matches!(a, Access::Store(s) if s.starts_with("env") && !owned.contains(s)));
         }
         // The receiver of a view only names what `mir::borrows` locks.
-        StmtKind::Intrinsic { op: IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, args, .. } => {
-            if let Some(p) = args.first().and_then(Operand::place) {
-                if let Some(at) = events.iter().position(|a| *a == Access::Load(path(p))) {
-                    events.remove(at);
-                }
-            }
-        }
+        StmtKind::Intrinsic { op: IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, args, .. } => not_loaded(&args[0], events),
+        // A drop of a slot that holds no `Ref` does nothing, and does not load the index the MIR names.
+        StmtKind::Intrinsic { op: IntrinsicOp::SlotDrop, args, .. } if !w.ref_element => not_loaded(&args[1], events),
         // The count pins the control record around the release of its operand.
         StmtKind::Ref(RefOp::Count { .. }) => {
             assert_eq!(lowered.iter().filter(|a| **a == Access::Pin).count(), lowered.iter().filter(|a| **a == Access::Unpin).count(), "unbalanced pins");
@@ -492,22 +586,81 @@ fn allow(k: &StmtKind, events: &mut Vec<Access>, lowered: &mut Vec<Access>) {
 }
 
 fn worlds() -> Vec<World> {
-    (0..8).map(|n| World { ref_element: n & 1 != 0, holds_handles: n & 2 != 0, strong: n & 4 != 0 }).collect()
+    (0..16).map(|n| World { ref_element: n & 1 != 0, clones_refs: n & 2 != 0, keeps_objects: n & 4 != 0, strong: n & 8 != 0 }).collect()
 }
 
-/// The statements the oracle can be asked about: none that nothing lowers, and intrinsics as the builder writes them.
-fn lowered_stmts() -> Vec<StmtKind> {
-    let (ty, mut out) = (some_ty(), vec![]);
-    let (o2, arena) = (Operand::Copy(Place::local(l(30))), ArenaTarget::ObjectArena(l(4)));
-    each_instance(|s, o, _, d, _| out.extend(stmts(s, o, &o2, d, &arena, ty).into_iter().filter(access::lowered)));
+/// The worlds a statement can be in: a `SlotStore` without an arena stores no reference.
+fn worlds_of(k: &StmtKind) -> Vec<World> {
+    let plain = matches!(k, StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, arena: None, .. });
+    worlds().into_iter().filter(|w| !(plain && w.ref_element)).collect()
+}
+
+/// The intrinsics as the builder writes them and `buf_intrinsic` matches them: operands, destination and arena. `first` is the operand the instance
+/// varies; the others are locals of their own, so that a log says which was taken.
+fn intrinsics(first: &Operand, d: &Place, a: &ArenaTarget) -> Vec<StmtKind> {
+    use IntrinsicOp::*;
+    let (x, y) = (Operand::Copy(Place::local(l(30))), Operand::Copy(Place::local(l(31))));
+    let one = || vec![first.clone()];
+    let two = || vec![first.clone(), x.clone()];
+    let three = || vec![first.clone(), x.clone(), y.clone()];
+    let view = || vec![y.clone(), first.clone(), x.clone()];
+    [
+        (PrintInt, one(), false, false),
+        (PrintlnInt, one(), false, false),
+        (PrintStr, one(), false, false),
+        (PrintlnStr, one(), false, false),
+        (StringEq, two(), true, false),
+        (Concat, two(), true, true),
+        (StringFromUtf8, three(), true, true),
+        (BufAlloc, two(), true, false),
+        (BufEmpty, vec![], true, false),
+        (BufCap, one(), true, false),
+        (ArenaOf, vec![], true, true),
+        (SlotLoad, two(), true, false),
+        (SlotTake, two(), true, false),
+        // With an arena for a `Ref` or text element, without one for any other.
+        (SlotStore, three(), false, true),
+        (SlotStore, three(), false, false),
+        (SlotDrop, two(), false, false),
+        (SlotView, view(), true, false),
+        (SlotViewRw, view(), true, false),
+        (BufGrow, two(), true, true),
+        (SegGrow, one(), true, true),
+    ]
+    .into_iter()
+    .map(|(op, args, dst, arena)| StmtKind::Intrinsic { dst: dst.then(|| d.clone()), op, args, arena: arena.then(|| a.clone()) })
+    .collect()
+}
+
+/// One instance of every statement something lowers, as the builder writes it, every operand a place of its own.
+fn lowered_of(s: &Place, o: &Operand, d: &Place, a: &ArenaTarget) -> Vec<StmtKind> {
+    let (o2, o3) = (Operand::Copy(Place::local(l(30))), Operand::Copy(Place::local(l(31))));
+    let mut out: Vec<StmtKind> = stmts(s, o, &o2, d, a, some_ty()).into_iter().filter(|k| access::lowered(k) && !matches!(k, StmtKind::Intrinsic { .. })).collect();
+    for k in &mut out {
+        if let StmtKind::Assign(_, Rvalue::Slice { hi, .. }) = k {
+            *hi = o3.clone();
+        }
+    }
+    out.extend(intrinsics(o, d, a));
     out
 }
 
-/// `None`: the logs agree. Else what each side has.
+/// Every shape of the source and the destination.
+fn lowered_stmts() -> Vec<StmtKind> {
+    let mut out = vec![];
+    let arena = ArenaTarget::ObjectArena(l(4));
+    each_instance(|s, o, _, d, _| out.extend(lowered_of(s, o, d, &arena)));
+    out
+}
+
+/// `None`: the logs agree and keep the order. Else what is wrong.
 fn disagreement(k: &StmtKind, events: &[Event<'_>], w: &World) -> Option<String> {
     let (mut said, mut done) = (expected(events, w), access::stmt(k, w));
-    allow(k, &mut said, &mut done);
-    (normal(&said) != normal(&done)).then(|| format!("{k:?} in {w:?}\n events: {said:?}\n lowered: {done:?}"))
+    let order = out_of_order(&said, false).or_else(|| out_of_order(&done, false));
+    allow(k, w, &mut said, &mut done);
+    let any_order = matches!(k, StmtKind::CopyInto { .. });
+    let differs = (normal(&said, any_order) != normal(&done, any_order)).then(|| format!("events: {said:?}\n lowered: {done:?}"));
+    order.or(differs).map(|what| format!("{k:?} in {w:?}\n {what}"))
 }
 
 fn events_of(k: &StmtKind) -> Vec<Event<'_>> {
@@ -520,16 +673,9 @@ fn events_of(k: &StmtKind) -> Vec<Event<'_>> {
 fn the_oracle_agrees_with_every_statement() {
     for k in lowered_stmts() {
         let events = events_of(&k);
-        for w in worlds() {
+        for w in worlds_of(&k) {
             if let Some(d) = disagreement(&k, &events, &w) {
                 panic!("{d}");
-            }
-            // Operands are read before the first effect.
-            let said = expected(&events, &w);
-            let first = said.iter().position(|a| !matches!(a, Access::Load(_) | Access::Arena(_) | Access::Base(_) | Access::Address(_)));
-            let late = said.iter().rposition(|a| matches!(a, Access::Load(s) if !s.contains('<')));
-            if let (Some(first), Some(late)) = (first, late) {
-                assert!(late < first || matches!(said[first], Access::Zero(_)) || matches!(k, StmtKind::Assign(_, Rvalue::Closure { .. })), "{k:?}: {said:?}");
             }
         }
     }
@@ -544,9 +690,10 @@ fn the_oracle_agrees_with_every_edge() {
             if edge < t.edge_count() {
                 t.edge_events(edge, &mut |e| events.push(e));
             }
-            let w = worlds()[0];
-            let (said, done) = (expected(&events, &w), access::term(t, edge));
-            assert_eq!(normal(&said), normal(&done), "{t:?} on edge {edge}\n events: {said:?}\n lowered: {done:?}");
+            let (said, done) = (expected(&events, &worlds()[0]), access::term(t, edge));
+            let bindings = matches!(t, TermKind::Match { .. });
+            assert_eq!(out_of_order(&said, bindings).or_else(|| out_of_order(&done, bindings)), None, "{t:?} on edge {edge}\n events: {said:?}");
+            assert_eq!(normal(&said, false), normal(&done, false), "{t:?} on edge {edge}\n events: {said:?}\n lowered: {done:?}");
         }
     });
 }
@@ -557,13 +704,14 @@ fn every_allowed_difference_is_one() {
     let mut seen = BTreeMap::new();
     for k in lowered_stmts() {
         let events = events_of(&k);
-        for w in worlds() {
-            if normal(&expected(&events, &w)) != normal(&access::stmt(&k, &w)) {
+        let any_order = matches!(k, StmtKind::CopyInto { .. });
+        for w in worlds_of(&k) {
+            if normal(&expected(&events, &w), any_order) != normal(&access::stmt(&k, &w), any_order) {
                 let what = match &k {
                     StmtKind::Assign(_, Rvalue::Slice { .. }) => "slice hi",
                     StmtKind::Assign(_, Rvalue::Closure { captures, .. }) if captures.is_empty() => "constant closure",
-                    StmtKind::Assign(_, Rvalue::Closure { .. }) => "plain captures",
                     StmtKind::Intrinsic { op: IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, .. } => "view receiver",
+                    StmtKind::Intrinsic { op: IntrinsicOp::SlotDrop, .. } => "drop index",
                     StmtKind::Ref(RefOp::Count { .. }) => "count pins",
                     _ => panic!("{k:?}: a difference with no name"),
                 };
@@ -571,13 +719,15 @@ fn every_allowed_difference_is_one() {
             }
         }
     }
-    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), ["constant closure", "count pins", "plain captures", "slice hi", "view receiver"]);
+    assert_eq!(seen.keys().copied().collect::<Vec<_>>(), ["constant closure", "count pins", "drop index", "slice hi", "view receiver"]);
 }
 
 /// Events no log shows: nothing happens, or the dictionary names what the lowering never touches (the named differences).
 fn shows_nothing(k: &StmtKind, e: &Event<'_>) -> bool {
     match (k, e) {
         (_, Event::Nothing(_)) => true,
+        // Without an arena the slot can hold no `Ref`: its leases never happen, and another of them asks the same question.
+        (StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, arena: None, .. }, Event::Lease(..)) => true,
         (StmtKind::Assign(_, Rvalue::Slice { hi, .. }), Event::Read { from: Src::Op(o), .. } | Event::Consume { from: Src::Op(o), .. }) => std::ptr::eq(*o, hi),
         (StmtKind::Intrinsic { op: IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, args, .. }, Event::Read { from: Src::Op(o), .. } | Event::Consume { from: Src::Op(o), .. }) => std::ptr::eq(*o, &args[0]),
         (StmtKind::Assign(_, Rvalue::Closure { captures, .. }), Event::Arena(ArenaEvent::Name(_))) => captures.is_empty(),
@@ -594,18 +744,10 @@ fn is_effect(e: &Event<'_>) -> bool {
 #[test]
 fn a_missing_or_late_event_is_noticed() {
     let (s, d) = (place(1, vec![Proj::Field(0)]), place(2, vec![Proj::Field(1)]));
-    let (o, o2) = (Operand::Move(s.clone()), Operand::Copy(Place::local(l(30))));
-    for mut k in stmts(&s, &o, &o2, &d, &ArenaTarget::ObjectArena(l(4)), some_ty()).into_iter().filter(access::lowered) {
-        // Operands that differ, so that a log says which read is gone.
-        let third = Operand::Copy(Place::local(l(31)));
-        match &mut k {
-            StmtKind::Assign(_, Rvalue::Slice { hi, .. }) => *hi = third,
-            StmtKind::Intrinsic { args, .. } => args[2] = third,
-            _ => {}
-        }
+    for k in lowered_of(&s, &Operand::Move(s.clone()), &d, &ArenaTarget::ObjectArena(l(4))) {
         let events = events_of(&k);
         assert!(!events.is_empty(), "{k:?}");
-        let noticed = |e: &[Event<'_>]| worlds().iter().any(|w| disagreement(&k, e, w).is_some());
+        let noticed = |e: &[Event<'_>]| worlds_of(&k).iter().any(|w| disagreement(&k, e, w).is_some());
         for i in 0..events.len() {
             let mut without = events.clone();
             without.remove(i);
@@ -613,9 +755,10 @@ fn a_missing_or_late_event_is_noticed() {
         }
         for i in 1..events.len() {
             let (a, b) = (events[i - 1], events[i]);
-            // The two ends of a condition never happen together.
+            // The two ends of a condition never happen together, and the aggregates of a copy have no order.
             let exclusive = matches!((a, b), (Event::Lease(_, When::Strong(_)), Event::Lease(_, When::NotStrong(_))));
-            if !is_effect(&a) || !is_effect(&b) || exclusive {
+            let free = matches!((&k, a, b), (StmtKind::CopyInto { .. }, Event::Lease(..), Event::Lease(..)));
+            if !is_effect(&a) || !is_effect(&b) || exclusive || free || shows_nothing(&k, &a) || shows_nothing(&k, &b) {
                 continue;
             }
             let mut swapped = events.clone();
@@ -654,7 +797,6 @@ fn the_dictionary_has_no_wildcard_and_allocates_nothing() {
     }
     assert!(!include_str!("access.rs").lines().any(|line| line.starts_with("use") && line.contains("event")), "the oracle may not use the dictionary");
 }
-
 
 // --- the classifiers of the consumers against the ones they replace ---
 

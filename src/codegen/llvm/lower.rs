@@ -1961,7 +1961,17 @@ fun main(): i32 { return make(1) }
     /// The calls of the first function of `ir` whose name holds `function`, in the order of the text; `zero` is a zeroed `Ref` slot.
     fn calls_of<'a>(ir: &'a str, function: &str) -> Vec<&'a str> {
         let text = ir.split("\ndefine ").find(|f| f.lines().next().is_some_and(|l| l.contains(function))).unwrap_or_else(|| panic!("no function {function}"));
-        let text = &text[..text.find("\n}").unwrap_or(text.len())];
+        calls(&text[..text.find("\n}").unwrap_or(text.len())])
+    }
+
+    /// The calls of every basic block of `ir` whose label starts with `label`.
+    fn calls_in_blocks<'a>(ir: &'a str, label: &str) -> Vec<&'a str> {
+        let found: Vec<&str> = ir.split("\n\n").filter(|block| block.starts_with(label)).collect();
+        assert!(!found.is_empty(), "no block {label}");
+        found.into_iter().flat_map(calls).collect()
+    }
+
+    fn calls(text: &str) -> Vec<&str> {
         text.lines()
             .filter_map(|l| {
                 if l.contains("store { ptr, ptr, i8 } zeroinitializer") {
@@ -1999,6 +2009,24 @@ fun main(): i32 { return make(1) }
             assert!(got.windows(want.len()).any(|w| w == want), "{claim}: {got:?}");
         }
         assert!(calls_of(&ir, "Vec.push<").contains(&"bork_ref_store_take_ptr"), "a slot store of a `Ref` is a store");
+
+        // `CopyInto` states two independent aggregates: handles of its own (`ClonesRefs`), and objects it keeps (`KeepsObjects`).
+        let program = |name: &str| emitted(&std::fs::read_to_string(format!("{}/programs/build/{name}.bork", env!("CARGO_MANIFEST_DIR"))).expect("a program"));
+        let handles = |c: &str| c.starts_with("bork_ref_") || c.starts_with("bork_arena_register_");
+        let nullable = program("arena_refs/holder_keeps_a_result");
+        let some = calls_in_blocks(&nullable, "opt.copy.some");
+        assert!(some.contains(&"bork_arena_root_strong_if_dynamic") && !some.iter().any(|c| handles(c)), "a `T?` of an object keeps it and makes no handle: {some:?}");
+        let refs = program("loops/call_in_loop_returns_bound_option_ref");
+        let (clone, end) = (calls_in_blocks(&refs, "enum.copy.0"), calls_in_blocks(&refs, "enum.copy.end"));
+        assert!(clone.windows(3).any(|w| w == ["bork_ref_clone_same_owner_out", "zero", "bork_ref_store_take_ptr"]) && end.contains(&"bork_arena_register_glue"), "an enum with a `Ref` clones and registers: {clone:?} {end:?}");
+        assert!(!clone.iter().chain(&end).any(|c| *c == "bork_arena_root_strong_if_dynamic"), "and keeps no object");
+        let array = program("move_and_promote/ref_array_out_of_block");
+        let each = ["bork_ref_clone_same_owner_out", "zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop"];
+        assert!(calls(&array).windows(each.len()).any(|w| w == each), "an owning array registers each handle it makes");
+        let closures = program("loops/call_in_loop_returns_class_and_closure_enum");
+        assert!(closures.contains("br i1 %env.has_glue, label %closure.copy, label %closure.copy.end"), "without copy glue an environment is shared");
+        let value = program("option/try_local_and_field_access");
+        assert!(!value.contains("call void @bork_arena_root_strong_if_dynamic(") && !value.contains("call void @bork_ref_clone_same_owner_out("), "a class value is copied as it is");
 
         // A kept handle: a strong one goes on as it is, any other is made anew and the one given is dropped.
         let ir = emitted(include_str!("../../../programs/build/arena_refs/chained_loop_cleanup.bork"));

@@ -10,8 +10,8 @@
 //! - a slot is written before its previous content is unlinked: an unlink may destroy an arena and run drops that read the slot;
 //! - `RegionReset` ends the old arena instance before it creates the new one.
 //!
-//! There is no such order between different slots (a closure with several owned references), inside the one `Link` of a `CopyInto`,
-//! or among operand reads.
+//! There is no such order between different slots (a closure with several owned references), among the aggregate effects of a
+//! `CopyInto`, or among operand reads.
 //!
 //! An event on a place includes the reads of its base handles and index operands; `Home(l)` and `ObjectArena(l)` include the read of
 //! the handle `l`. The dictionary names a condition (`When`) and never answers it: it has no types and no facts of an analysis.
@@ -157,8 +157,12 @@ pub enum LeaseOp<'a> {
     Link { to: Slot<'a> },
     Unlink { of: Of<'a>, by: By },
     Move { from: Of<'a>, to: Slot<'a> },
-    /// The slot is registered to be released with the arena named before it.
+    /// The slot is registered to be released with the arena named before it. For [`Slot::Contents`] and buffer cells the glue is not one kind of
+    /// the MIR (a slot's, an enum's or a buffer's release): [`DropGlue::RefSlot`] stands for "releases handles".
     Register { slot: Slot<'a>, glue: &'a DropGlue },
+    /// The arena named before it keeps the arena of each object `slot` holds: one more counted lease, if that arena is dynamic and another one
+    /// (`bork_arena_root_strong_if_dynamic`). Not [`ArenaEvent::Root`], which takes over the lease the creator of an arena had.
+    Root { slot: Slot<'a> },
 }
 
 /// The condition of a lease effect, which the dictionary cannot decide.
@@ -167,8 +171,13 @@ pub enum When<'a> {
     Always,
     /// The element of the buffer named here is a `Ref` or an `ArenaRef`.
     RefElement(Src<'a>),
-    /// The value in this place holds handles, or an object whose arena has to be rooted. For a closure the answer is "may".
-    HoldsHandles(&'a Place),
+    /// The copy of the value in this place makes handles of its own for managed references: it clones them and registers their release, and the
+    /// lowering does neither without the other (an owning array, a `Vec` or `SegVec`, an enum with a `Ref` payload, an environment with owned
+    /// captures). "May": a closure without copy glue shares its environment, and a `None` or empty value has nothing to clone.
+    ClonesRefs(&'a Place),
+    /// The value in this place holds objects its copy does not copy: in a nullable payload, an enum field or a closure capture, not in a `Vec`
+    /// or an array, whose elements are copied bitwise. "May", as above.
+    KeepsObjects(&'a Place),
     /// The kind of this handle is known only at run time.
     Strong(&'a Operand),
     NotStrong(&'a Operand),
@@ -247,9 +256,11 @@ impl StmtKind {
             StmtKind::CopyInto { dst, src, arena } => {
                 f(name(arena));
                 f(Event::Read { from: Src::Place(src), depth: Depth::Target });
-                f(Event::Lease(LeaseOp::Link { to: Slot::Place(dst) }, When::HoldsHandles(src)));
-                // The copy registers the release of what it made with the arena it was made in.
-                f(Event::Lease(LeaseOp::Register { slot: Slot::Contents(dst), glue: REF_SLOT }, When::HoldsHandles(src)));
+                // Aggregates over the value: which handles and objects it holds depends on its type, and the lowering has its own order per type.
+                let contents = Slot::Contents(dst);
+                f(Event::Lease(LeaseOp::Link { to: contents }, When::ClonesRefs(src)));
+                f(Event::Lease(LeaseOp::Register { slot: contents, glue: REF_SLOT }, When::ClonesRefs(src)));
+                f(Event::Lease(LeaseOp::Root { slot: contents }, When::KeepsObjects(src)));
                 f(write(dst, Some(Src::Place(src)), WriteKind::CopyInto));
             }
             // Nothing lowers `Promote`, so what it does cannot be checked against code.
@@ -684,7 +695,7 @@ pub(super) fn as_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
                 Slot::Place(p) => f(Use::Read(p)),
                 Slot::Local(_) | Slot::Cell(_) | Slot::Env(_) | Slot::Contents(_) => {}
             },
-            LeaseOp::Link { to: _ } | LeaseOp::Unlink { of: _, by: _ } | LeaseOp::Move { from: _, to: _ } => {}
+            LeaseOp::Link { to: _ } | LeaseOp::Unlink { of: _, by: _ } | LeaseOp::Move { from: _, to: _ } | LeaseOp::Root { slot: _ } => {}
         },
         Event::Observe(o) => match o {
             ObserveEvent::Take(l) | ObserveEvent::Register(l) | ObserveEvent::Release(l) => f(Use::Local(l)),

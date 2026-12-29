@@ -31,8 +31,9 @@
 == CopyInto { dst: _(2), src: _(1), proj: [Field(0)] }, arena: Current }
   Arena(Name(Current))
   Read { from: Place(_(1), proj: [Field(0)] }), depth: Target }
-  Lease(Link { to: Place(_(2)) }, HoldsHandles(_(1), proj: [Field(0)] }))
-  Lease(Register { slot: Contents(_(2)), glue: RefSlot }, HoldsHandles(_(1), proj: [Field(0)] }))
+  Lease(Link { to: Contents(_(2)) }, ClonesRefs(_(1), proj: [Field(0)] }))
+  Lease(Register { slot: Contents(_(2)), glue: RefSlot }, ClonesRefs(_(1), proj: [Field(0)] }))
+  Lease(Root { slot: Contents(_(2)) }, KeepsObjects(_(1), proj: [Field(0)] }))
   Write { to: Place(_(2)), from: Some(Place(_(1), proj: [Field(0)] })), kind: CopyInto }
 == Promote { dst: _(2), src: _(1), proj: [Field(0)] }, arena: Current }
   Arena(Name(Current))

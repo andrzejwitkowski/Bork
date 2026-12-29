@@ -3,11 +3,12 @@
 //! and, for a store, on the runtime itself (`bork_runtime/tests/store_order.rs`).
 use super::super::body::*;
 
-/// What an instruction cannot know by itself.
+/// What an instruction cannot know by itself. Each answer is about one subject, which the log names with the question.
 #[derive(Clone, Copy, Debug)]
 pub struct World {
     pub ref_element: bool,
-    pub holds_handles: bool,
+    pub clones_refs: bool,
+    pub keeps_objects: bool,
     pub strong: bool,
 }
 
@@ -17,8 +18,12 @@ pub enum Access {
     Base(String),
     Load(String),
     Arena(String),
-    Address(String),
-    Store(String),
+    /// The address of a place, put into field `.1` of an environment.
+    Address(String, u32),
+    /// A question about a type or the kind of a handle, and its subject.
+    Asked(&'static str, String),
+    /// A slot and the value that is stored into it; `None`: a new or computed one.
+    Store(String, Option<String>),
     Zero(String),
     Link(String),
     Unlink(String),
@@ -28,7 +33,8 @@ pub enum Access {
     Begin(String),
     End(String),
     Root(String),
-    Call(String),
+    /// The callee, the arguments and the hidden arenas, each in their order.
+    Call(String, Vec<String>, Vec<String>),
     Pin,
     Unpin,
 }
@@ -90,13 +96,17 @@ impl Log {
         }
     }
 
-    fn write(&mut self, p: &Place) {
+    fn write(&mut self, p: &Place, from: Option<String>) {
         self.reach(p);
-        self.push(Access::Store(name(p)));
+        self.push(Access::Store(name(p), from));
     }
 
-    fn local(&mut self, l: Local) {
-        self.push(Access::Store(format!("_{}", l.0)));
+    fn local(&mut self, l: Local, from: Option<String>) {
+        self.push(Access::Store(format!("_{}", l.0), from));
+    }
+
+    fn ask(&mut self, question: &'static str, subject: String) {
+        self.push(Access::Asked(question, subject));
     }
 
     /// `arena_target_ptr`: `Home` and `ObjectArena` read the handle they name.
@@ -112,13 +122,13 @@ impl Log {
     }
 
     /// `bork_ref_store_take`: retain the new handle, replace the slot, release what it held, then the incoming handle.
-    fn store_take(&mut self, slot: &str, value: &Operand, had: bool) {
+    fn store_take(&mut self, slot: &str, incoming: &Operand, had: bool) {
         self.push(Access::Link(slot.to_string()));
-        self.push(Access::Store(slot.to_string()));
+        self.push(Access::Store(slot.to_string(), Some(value(incoming))));
         if had {
             self.push(Access::Unlink(format!("previous {slot}")));
         }
-        self.unlink_value(value);
+        self.unlink_value(incoming);
     }
 }
 
@@ -131,23 +141,35 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
     let mut log = Log::default();
     match k {
         StmtKind::Assign(d, r) => {
-            match r {
-                Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => log.load(a),
+            let from = match r {
+                Rvalue::Use(a) | Rvalue::Cast(a, _) => {
+                    log.load(a);
+                    Some(value(a))
+                }
+                Rvalue::Unary(_, a) => {
+                    log.load(a);
+                    None
+                }
                 Rvalue::Binary(_, a, b) => {
                     log.load(a);
                     log.load(b);
+                    None
                 }
-                Rvalue::Len(p) => log.read(p),
+                Rvalue::Len(p) => {
+                    log.read(p);
+                    None
+                }
                 Rvalue::Slice { base, lo, .. } => {
                     log.load(base);
                     log.load(lo);
+                    Some(value(base))
                 }
                 Rvalue::Closure { captures, modes, owned_refs, arena, .. } => {
                     for (i, c) in captures.iter().enumerate() {
                         match c.place() {
                             Some(p) if modes.get(i) == Some(&crate::hir::CaptureMode::ByAddress) => {
                                 log.reach(p);
-                                log.push(Access::Address(name(p)));
+                                log.push(Access::Address(name(p), i as u32));
                             }
                             _ => log.load(c),
                         }
@@ -160,18 +182,19 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
                                 log.push(Access::Zero(env.clone()));
                                 log.store_take(&env, c, false);
                                 log.push(Access::Register(env));
-                            } else {
-                                log.push(Access::Store(env));
+                            } else if modes.get(i) != Some(&crate::hir::CaptureMode::ByAddress) {
+                                log.push(Access::Store(env, Some(value(c))));
                             }
                         }
                     }
+                    None
                 }
-            }
-            log.write(d);
+            };
+            log.write(d, from);
         }
         StmtKind::Alloc { dst, arena, .. } => {
             log.arena(arena);
-            log.write(dst);
+            log.write(dst, None);
         }
         StmtKind::ArenaCreateDynamic { dst, parent, .. } => {
             log.arena(parent);
@@ -185,15 +208,22 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
         StmtKind::CopyInto { dst, src, arena } => {
             log.arena(arena);
             log.read(src);
-            if w.holds_handles {
-                log.push(Access::Link(name(dst)));
-                log.push(Access::Register(format!("{}<contents>", name(dst))));
+            // `copy_value_into` branches on the type of the source: handles of its own, and objects it does not copy.
+            let contents = format!("{}<contents>", name(dst));
+            log.ask("clones refs", name(src));
+            if w.clones_refs {
+                log.push(Access::Link(contents.clone()));
+                log.push(Access::Register(contents.clone()));
             }
-            log.write(dst);
+            log.ask("keeps objects", name(src));
+            if w.keeps_objects {
+                log.push(Access::Root(contents));
+            }
+            log.write(dst, Some(name(src)));
         }
         StmtKind::Borrow { dst, src, .. } | StmtKind::Move { dst, src } => {
             log.read(src);
-            log.write(dst);
+            log.write(dst, Some(name(src)));
         }
         StmtKind::Ref(op) => match op {
             RefOp::Create { dst, source, target, object, .. } => {
@@ -201,18 +231,18 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
                 log.arena(target);
                 log.load(object);
                 log.push(Access::Link(name(dst)));
-                log.write(dst);
+                log.write(dst, None);
             }
             RefOp::Clone { dst, src } => {
                 log.load(src);
                 log.push(Access::Link(name(dst)));
-                log.write(dst);
+                log.write(dst, Some(value(src)));
             }
             // `bork_ref_move` reads the slot and leaves `None`.
             RefOp::MoveOut { dst, src } => {
                 log.read(src);
                 log.push(Access::Move(format!("emptied {}", name(src)), name(dst)));
-                log.write(dst);
+                log.write(dst, Some(name(src)));
             }
             RefOp::Store { slot, owner, value, fresh, .. } => {
                 log.arena(owner);
@@ -227,13 +257,16 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
             RefOp::Rehome { dst, owner, value: v, keep, .. } => {
                 log.arena(owner);
                 log.load(v);
+                if *keep {
+                    log.ask("strong", value(v));
+                }
                 if *keep && w.strong {
                     log.push(Access::Move(format!("value {}", value(v)), name(dst)));
                 } else {
                     log.push(Access::Link(name(dst)));
                     log.unlink_value(v);
                 }
-                log.write(dst);
+                log.write(dst, Some(value(v)));
             }
             RefOp::Drop(v) => {
                 log.load(v);
@@ -244,7 +277,7 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
                 log.load(rhs);
                 log.unlink_value(lhs);
                 log.unlink_value(rhs);
-                log.write(dst);
+                log.write(dst, None);
             }
             // `ref_count` pins the control record, drops the operand, then reads the count.
             RefOp::Count { dst, value, .. } => {
@@ -252,18 +285,18 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
                 log.push(Access::Pin);
                 log.unlink_value(value);
                 log.push(Access::Unpin);
-                log.write(dst);
+                log.write(dst, None);
             }
             RefOp::IsNone { dst, value } => {
                 log.load(value);
-                log.write(dst);
+                log.write(dst, None);
             }
         },
         StmtKind::Observe { obs, object, absent, value } => {
             log.load(value);
-            log.local(*obs);
-            log.local(*object);
-            log.local(*absent);
+            log.local(*obs, None);
+            log.local(*object, None);
+            log.local(*absent, None);
         }
         StmtKind::ObservationRegister { arena, obs } => {
             log.arena(arena);
@@ -292,73 +325,93 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
     log.0
 }
 
+/// The signatures `lower.rs` and `buf_intrinsic` match: any other is not lowered.
 fn intrinsic(log: &mut Log, op: IntrinsicOp, dst: Option<&Place>, args: &[Operand], arena: Option<&ArenaTarget>, w: &World) {
     use IntrinsicOp::*;
-    let view = matches!(op, SlotView | SlotViewRw);
-    for (i, a) in args.iter().enumerate() {
-        if !(view && i == 0) {
-            log.load(a);
-        }
-    }
     if let Some(a) = arena {
         log.arena(a);
     }
-    let cell = |at: Option<&Operand>| format!("{}<{}>", args.get(usize::from(view)).map_or("const".to_string(), value), at.map_or("all".to_string(), value));
-    let index = args.get(usize::from(view) + 1);
+    let cell = |b: &Operand, at: Option<&Operand>| format!("{}<{}>", value(b), at.map_or("all".to_string(), value));
+    let loads = |log: &mut Log, operands: &[&Operand]| operands.iter().for_each(|o| log.load(o));
     let to = dst.map(name);
-    // `buf_alloc` of a `Ref` element zeroes the slots and registers their release.
-    let registered = |log: &mut Log, slots: Option<String>| {
-        if let (true, Some(slots)) = (w.ref_element, slots) {
-            log.push(Access::Register(slots));
-        }
-    };
-    let contents = dst.map(|d| format!("{}<contents>", name(d)));
-    match op {
-        BufAlloc => registered(log, contents),
-        SlotLoad => {
-            log.push(Access::Load(cell(index)));
-            if let (true, Some(to)) = (w.ref_element, to.clone()) {
-                log.push(Access::Link(to));
+    let mut from = None;
+    match (op, args) {
+        (PrintInt | PrintlnInt | PrintStr | PrintlnStr | BufCap, [a]) => loads(log, &[a]),
+        (StringEq | Concat, [a, b]) => loads(log, &[a, b]),
+        (StringFromUtf8, [a, b, c]) => loads(log, &[a, b, c]),
+        (BufEmpty | ArenaOf, []) => {}
+        // `buf_alloc` of a `Ref` element zeroes the slots and registers their release.
+        (BufAlloc, [a, cap]) => {
+            loads(log, &[a, cap]);
+            if let Some(to) = to {
+                log.ask("ref element", to.clone());
+                if w.ref_element {
+                    log.push(Access::Register(format!("{to}<contents>")));
+                }
             }
         }
-        SlotView | SlotViewRw => log.push(Access::Load(cell(index))),
-        // A `Ref` leaves through `bork_ref_move_out`; anything else is copied out.
-        SlotTake => {
-            log.push(Access::Load(cell(index)));
-            if let (true, Some(to)) = (w.ref_element, to.clone()) {
-                log.push(Access::Move(format!("emptied {}", cell(index)), to));
+        (SlotLoad | SlotTake, [b, i]) => {
+            loads(log, &[b, i]);
+            let at = cell(b, Some(i));
+            log.push(Access::Load(at.clone()));
+            if let Some(to) = to {
+                log.ask("ref element", value(b));
+                // A load clones; a take goes through `bork_ref_move_out`, anything else is copied out.
+                if w.ref_element {
+                    log.push(if op == SlotLoad { Access::Link(to) } else { Access::Move(format!("emptied {at}"), to) });
+                }
             }
+            from = Some(at);
         }
-        SlotStore => {
-            let at = cell(index);
-            match args.get(2) {
-                Some(v) if w.ref_element => log.store_take(&at, v, true),
-                _ => log.push(Access::Store(at)),
-            }
+        (SlotView | SlotViewRw, [_, b, i]) => {
+            loads(log, &[b, i]);
+            from = Some(cell(b, Some(i)));
+            log.push(Access::Load(cell(b, Some(i))));
         }
-        // `bork_ref_drop` on the slot empties it, then releases.
-        SlotDrop => {
+        (SlotStore, [b, i, v]) => {
+            loads(log, &[b, i, v]);
+            log.ask("ref element", value(b));
+            let at = cell(b, Some(i));
             if w.ref_element {
-                log.push(Access::Unlink(format!("emptied {}", cell(index))));
+                log.store_take(&at, v, true);
+            } else {
+                log.push(Access::Store(at, Some(value(v))));
             }
         }
-        // The one bitwise move: copy, then zero the old slots.
-        BufGrow => {
-            registered(log, contents);
-            log.push(Access::Load(cell(None)));
-            if let (true, Some(to)) = (w.ref_element, to.clone()) {
-                log.push(Access::Move(format!("emptied {}", cell(None)), to));
+        // The index is loaded and the slot emptied, then released, only for a `Ref` element.
+        (SlotDrop, [b, i]) => {
+            log.load(b);
+            log.ask("ref element", value(b));
+            if w.ref_element {
+                log.load(i);
+                log.push(Access::Unlink(format!("emptied {}", cell(b, Some(i)))));
             }
         }
-        SegGrow => {
-            let next = format!("{}<next>", args.first().map_or("const".to_string(), value));
-            registered(log, Some(next.clone()));
-            log.push(Access::Store(next));
+        // The one bitwise move: the new buffer is made, the old slots copied, then zeroed.
+        (BufGrow, [b, cap]) => {
+            loads(log, &[b, cap]);
+            log.ask("ref element", value(b));
+            if let (true, Some(to)) = (w.ref_element, &to) {
+                log.push(Access::Register(format!("{to}<contents>")));
+            }
+            log.push(Access::Load(cell(b, None)));
+            if let (true, Some(to)) = (w.ref_element, to) {
+                log.push(Access::Move(format!("emptied {}", cell(b, None)), to));
+            }
         }
-        PrintInt | PrintlnInt | PrintStr | PrintlnStr | StringEq | Utf8Valid | StringFromUtf8 | Concat | StrongCount | WeakCount | BufEmpty | BufCap | ArenaOf => {}
+        (SegGrow, [b]) => {
+            log.load(b);
+            let next = format!("{}<next>", value(b));
+            log.ask("ref element", value(b));
+            if w.ref_element {
+                log.push(Access::Register(next.clone()));
+            }
+            log.push(Access::Store(next, None));
+        }
+        _ => panic!("the builder writes no `{op:?}` with {} operands", args.len()),
     }
     if let Some(d) = dst {
-        log.write(d);
+        log.write(d, from);
     }
 }
 
@@ -374,24 +427,24 @@ pub fn term(t: &TermKind, edge: usize) -> Vec<Access> {
             log.read(scrutinee);
             for (l, src) in arms.get(edge).into_iter().flat_map(|a| &a.bindings) {
                 log.read(src);
-                log.local(*l);
+                log.local(*l, Some(name(src)));
             }
         }
         TermKind::Call { callee, args, hidden, dest, target, .. } => {
             hidden.iter().for_each(|a| log.arena(a));
             args.iter().for_each(|a| log.load(a));
-            log.push(Access::Call(callee.clone()));
+            log.push(Access::Call(callee.clone(), args.iter().map(value).collect(), hidden.iter().map(|a| format!("{a:?}")).collect()));
             if target.is_some() && edge == 0 {
-                log.write(dest);
+                log.write(dest, None);
             }
         }
         TermKind::CallClosure { callee, args, hidden, dest, target } => {
             log.load(callee);
             hidden.iter().for_each(|a| log.arena(a));
             args.iter().for_each(|a| log.load(a));
-            log.push(Access::Call("closure".into()));
+            log.push(Access::Call(value(callee), args.iter().map(value).collect(), hidden.iter().map(|a| format!("{a:?}")).collect()));
             if target.is_some() && edge == 0 {
-                log.write(dest);
+                log.write(dest, None);
             }
         }
     }
