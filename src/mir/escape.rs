@@ -71,6 +71,8 @@ enum Obj {
 }
 
 type Set = BTreeSet<Obj>;
+/// A closure body a call may run, with its captures; `None` for something unseen.
+type Run<'a> = Option<(&'a BTreeSet<(Src, Dst)>, Vec<Option<Place>>)>;
 /// What an object holds, one link at a time.
 type Edges = HashSet<(Obj, Obj)>;
 
@@ -254,8 +256,8 @@ impl<'a> Cx<'a> {
         covered
     }
 
-    /// What a closure call ending `block` may run: each known body with its captures, and `None` for something unseen.
-    fn run_by(&self, block: BlockId) -> Vec<Option<(&'a BTreeSet<(Src, Dst)>, Vec<Option<Place>>)>> {
+    /// What a closure call ending `block` may run.
+    fn run_by(&self, block: BlockId) -> Vec<Run<'a>> {
         let Some(held) = self.callees.get(&block) else { return Vec::new() };
         let known = held.known.iter().map(|(function, caps)| self.stores.get(function).map(|pairs| (pairs, caps.iter().map(|c| c.map(Place::local)).collect())));
         known.chain(held.unknown.then_some(None)).collect()
@@ -441,13 +443,23 @@ impl<'a> Cx<'a> {
         }
     }
 
-    /// Whether `o` has an allocation at all (a call's object has one only once the callee says it made it).
-    fn placed(&self, f: &Facts, o: Obj) -> bool {
-        match self.made.get(&o) {
-            Some(Made::Alloc(_) | Made::Closure(..)) => true,
-            Some(Made::Call { .. }) => f.flags.contains_key(&o),
-            _ => false,
-        }
+    /// Whether `o` is only a point of the analysis: a call's object the callee has not said it made. It stands for no
+    /// allocation of its own, unlike something whose place is merely unknown (a buffer read).
+    fn synthetic(&self, f: &Facts, o: Obj) -> bool {
+        matches!(self.made.get(&o), Some(Made::Call { .. })) && !f.flags.contains_key(&o)
+    }
+
+    /// For each thing the variable `l` may be, whether it shows that the home of `l` is the result sink: only an
+    /// allocation the builder put there does. A call's result is put in the sink wherever its variable lives.
+    fn home_sunk(&self, f: &Facts, l: Local) -> Vec<bool> {
+        let shows = |o: &Obj| match self.made.get(o) {
+            _ if self.synthetic(f, *o) => None,
+            // Made in the home itself: says nothing about where the home is.
+            Some(Made::Alloc(ArenaTarget::Home(h))) if *h == l => None,
+            Some(Made::Alloc(a)) => Some(matches!(a, ArenaTarget::ResultSink)),
+            _ => Some(false),
+        };
+        f.may.get(&l).into_iter().flatten().filter_map(shows).collect()
     }
 
     fn in_sink(&self, f: &Facts, o: Obj, seen: &mut HashSet<Obj>) -> bool {
@@ -458,14 +470,15 @@ impl<'a> Cx<'a> {
         };
         match target {
             ArenaTarget::ResultSink => true,
-            ArenaTarget::Home(l) | ArenaTarget::ObjectArena(l) => {
-                let holders = f.of(*l);
+            ArenaTarget::Home(l) => home_depths(1, &self.home_sunk(f, *l), false) == [0],
+            // The arena of whatever `l` may be: all of it in the sink, at least one thing of it, and nothing unknown.
+            ArenaTarget::ObjectArena(l) => {
                 let mut any = false;
-                for h in holders {
+                for h in f.of(*l) {
                     if matches!(h, Obj::Arg(_) | Obj::Under(_)) {
                         return false;
                     }
-                    if self.placed(f, h) && seen.insert(h) {
+                    if !self.synthetic(f, h) && seen.insert(h) {
                         if !self.in_sink(f, h, seen) {
                             return false;
                         }
@@ -502,7 +515,7 @@ impl<'a> Cx<'a> {
             for o in objects {
                 if let Some((s, _)) = param(o) {
                     out.insert((s, dst));
-                } else if self.placed(&f, o) {
+                } else if !self.synthetic(&f, o) {
                     out.insert((Src::Fresh, dst));
                     if !self.in_sink(&f, o, &mut HashSet::new()) {
                         out.insert((Src::Local, dst));
@@ -783,7 +796,7 @@ impl Judge<'_, '_> {
                     for &m in self.f.may.get(&link).into_iter().flatten() {
                         step_counted();
                         let arg = matches!(m, Obj::Arg(_) | Obj::Under(_));
-                        if !arg && !self.cx.placed(&self.f, m) {
+                        if !arg && self.cx.synthetic(&self.f, m) {
                             continue;
                         }
                         work.push(m);
@@ -799,12 +812,7 @@ impl Judge<'_, '_> {
                 if owner { 0 } else { self.declared(*l, stack) }
             }
             ArenaTarget::Home(l) => {
-                let sunk: Vec<bool> = self.f.may.get(l).into_iter().flatten().filter_map(|o| match self.cx.made.get(o) {
-                    // Made in the home itself: says nothing about where the home is.
-                    Some(Made::Alloc(ArenaTarget::Home(h))) if h == l => None,
-                    Some(Made::Alloc(a)) => Some(matches!(a, ArenaTarget::ResultSink)),
-                    _ => Some(false),
-                }).collect();
+                let sunk = self.cx.home_sunk(&self.f, *l);
                 out.extend(home_depths(self.declared(*l, stack), &sunk, owner).into_iter().map(|d| (d, in_loop)));
                 return;
             }
@@ -1240,6 +1248,47 @@ mod tests {
             (&[], true, &[2]),
         ] {
             assert_eq!(home_depths(2, sunk, owner), depths, "{sunk:?}, owner {owner}");
+        }
+    }
+
+    /// What proves that a `Home` or an `ObjectArena` is the result sink: every object that may be there, not one of them,
+    /// and nothing that is unknown.
+    #[test]
+    fn missing_knowledge_is_no_proof_of_the_result_sink() {
+        let (all, tcx) = bodies("fun main(): i32 { return 0 }\n");
+        let stores = Stores::new();
+        let l = Local(1);
+        let (sink, home, object) = (ArenaTarget::ResultSink, ArenaTarget::Home(l), ArenaTarget::ObjectArena(l));
+        let [proven, unknown, synthetic, homed, inside, called] = [0, 1, 2, 3, 4, 5].map(|i| Obj::Site(9, i));
+        let synthetic = match synthetic { Obj::Site(b, _) => Obj::Res(b), o => o };
+        let mut cx = Cx::new(&all[0], &stores, &tcx);
+        cx.made = HashMap::from([
+            (proven, Made::Alloc(&sink)),
+            (unknown, Made::Load(l)),
+            (synthetic, Made::Call { sink: Some(&sink), callable: false }),
+            (homed, Made::Alloc(&home)),
+            (inside, Made::Alloc(&object)),
+            (called, Made::Call { sink: Some(&sink), callable: false }),
+        ]);
+        for (may, home_is, object_is) in [
+            (&[proven][..], true, true),
+            (&[proven, unknown], false, false),
+            (&[unknown], false, false),
+            (&[proven, synthetic], true, true),
+            (&[synthetic], false, false),
+            (&[proven, Obj::Arg(0)], false, false),
+            // A cycle with nothing that anchors it.
+            (&[homed, inside], false, false),
+            // Where a call put its result says where that object is, not where the home of a variable holding it is.
+            (&[called], false, true),
+        ] {
+            let mut f = Facts::default();
+            f.flags.insert(called, FRESH);
+            f.may.insert(l, may.iter().copied().collect());
+            // Only the point of a call that was not said to make anything stands for nothing.
+            assert!(cx.synthetic(&f, synthetic) && !cx.synthetic(&f, unknown) && !cx.synthetic(&f, called));
+            assert_eq!(cx.in_sink(&f, homed, &mut HashSet::new()), home_is, "home, {may:?}");
+            assert_eq!(cx.in_sink(&f, inside, &mut HashSet::new()), object_is, "object arena, {may:?}");
         }
     }
 
