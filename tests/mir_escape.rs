@@ -117,7 +117,6 @@ fn an_owner_without_an_allocation_of_its_own_is_still_judged() {
     // What a holds older than the block is `o`; `n` dies with it.
     let older = |decls: &str, stmts: &str| format!("{CLASSES}class W {{ old: Inner\n  young: Node }}\n{decls}\nfun main(): i32 {{ var h = Holder(Inner(Node(0)))\n val o = h.b\n if (true) {{ val n = Node(7)\n {stmts} }}\n return h.b.n.id }}\n");
     refused("one thing an argument holds into another", &older("fun shuffle(w: W) { w.old.n = w.young }", "val w = W(o, move n)\n shuffle(move w)"));
-    refused("an argument into what it holds", &older("class Back { up: Node }\nfun tie(w: W) { w.old.n = w.young }", "val w = W(o, move n)\n tie(move w)"));
     refused("a callback writes below an argument", &format!("{CLASSES}class W {{ old: Inner\n  young: Node }}\nfun run(f: (&rw W, Node) -> i32): i32 {{ var h = Holder(Inner(Node(0)))\n val o = h.b\n if (true) {{ val n = Node(7)\n var w = W(o, Node(1))\n val r = f(&rw w, move n) }}\n return h.b.n.id }}\nfun main(): i32 {{ return run({{ w, x -> w.old.n = move x\n 1 }}) }}\n"));
     refused("construct assigned to a variable", &top("", "fun main(): i32 {\n var h = Holder(Inner(Node(0)))\n if (true) { val n = Node(7)\n h = Holder(mk(move n)) }\n return h.b.n.id }"));
     refused("construct assigned in a closure", &top("", "fun main(): i32 {\n var h = Holder(Inner(Node(0)))\n val g = { -> val o = Node(5)\n h = Holder(mk(move o)) }\n g()\n return h.b.n.id }"));

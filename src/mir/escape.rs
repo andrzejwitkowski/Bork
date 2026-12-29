@@ -546,9 +546,9 @@ impl<'a> Cx<'a> {
         let held = |from: &Set| -> Set { f.walk(&from.iter().flat_map(|o| f.holds.get(o).into_iter().flatten().copied()).collect(), false, &none) };
         for j in 0..self.args.len() as u32 {
             for (root, dst) in [(Obj::Arg(j), Dst::Arg(j)), (Obj::Under(j), Dst::Under(j))] {
-                // Argument `j` into itself says nothing; into something it holds it does: that may be older than `j`, or than
-                // the rest of what `j` holds.
-                out.extend(held(&Set::from([root])).into_iter().filter_map(param).filter(|(_, i)| *i != j || dst == Dst::Under(j)).map(|(s, _)| (s, dst)));
+                // Argument `j` into itself says nothing. What it holds, stored into something else it holds, does: that may be
+                // the older one. (`j` itself cannot go into what it holds: a by-value layout has no cycle.)
+                out.extend(held(&Set::from([root])).into_iter().filter_map(param).filter(|&(s, i)| i != j || (s, dst) == (Src::Under(j), Dst::Under(j))).map(|(s, _)| (s, dst)));
             }
             if self.body.env_modes.get(j as usize) == Some(&CaptureMode::ByAddress) {
                 let variable = f.walk(&f.of(self.args[j as usize]), false, &none);
