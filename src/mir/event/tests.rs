@@ -634,6 +634,24 @@ fn a_missing_or_late_event_is_noticed() {
     }
 }
 
+/// A new event or kind of write has to be classified by each consumer that judges memory by them: none of those has a catch-all arm.
+#[test]
+fn the_consumers_name_every_event_they_classify() {
+    let consumers = [
+        (include_str!("../lease.rs"), &["goes_to_target", "event_field_effect", "event_preserves_fields", "read_only_captures"][..]),
+        (include_str!("../escape.rs"), &["does"][..]),
+        (include_str!("../verify.rs"), &["stmt_takes"][..]),
+        (include_str!("../plan/closures.rs"), &["copied"][..]),
+    ];
+    for (source, functions) in consumers {
+        for name in functions {
+            let from = source.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no `{name}`"));
+            let body = &source[from..from + source[from..].find("\n}\n").expect("its end")];
+            assert!(!body.contains("_ =>"), "`{name}` has a catch-all arm");
+        }
+    }
+}
+
 /// The dictionary takes every MIR variant and field by name, and allocates nothing.
 #[test]
 fn the_dictionary_has_no_wildcard_and_allocates_nothing() {
