@@ -365,8 +365,9 @@ fn intrinsic(log: &mut Log, op: IntrinsicOp, dst: Option<&Place>, args: &[Operan
         }
         (SlotView | SlotViewRw, [_, b, i]) => {
             loads(log, &[b, i]);
-            from = Some(cell(b, Some(i)));
-            log.push(Access::Load(cell(b, Some(i))));
+            let at = cell(b, Some(i));
+            log.push(Access::Load(at.clone()));
+            from = Some(at);
         }
         (SlotStore, [b, i, v]) => {
             loads(log, &[b, i, v]);
