@@ -1926,4 +1926,86 @@ mod tests {
         assert_eq!(converted, same, "clone, rehome, drop, store");
         assert_eq!(field, [same[0], same[1] + 1, same[2] + 1, same[3]], "a field as the source keeps its rehome");
     }
+
+    /// Every operation on references and buffers that `mir::event` claims an order for (#572).
+    const EVENT_ORDERS: &str = r#"
+class N { id: i32 }
+class H { r: ArenaRef<N> }
+fun make(k: i32): i32 {
+    var v = Vec::<ArenaRef<N>>()
+    val a: ArenaRef<N> = N(k)
+    val b: ArenaRef<N> = N(k)
+    v.push(a)
+    v.push(b)
+    v.push(a)
+    v.push(b)
+    v.push(a)
+    val got = v.get(0)
+    val gone = v.pop()
+    v.clear()
+    var h = H(a)
+    h.r = b
+    val c = strongCount(a)
+    val c2: ArenaRef<N> = N(k)
+    val d2: ArenaRef<N> = N(k)
+    val two = move (c2, d2) { -> if val x = c2 { if val y = d2 { x.id + y.id } else { 0 } } else { 0 } }
+    var keep: ArenaRef<N> = None
+    for (i in 0..3) {
+        keep = if (i > 0) { a } else { b }
+    }
+    return c + two()
 }
+fun main(): i32 { return make(1) }
+"#;
+
+    /// The calls of the first function of `ir` whose name holds `function`, in the order of the text; `zero` is a zeroed `Ref` slot.
+    fn calls_of<'a>(ir: &'a str, function: &str) -> Vec<&'a str> {
+        let text = ir.split("\ndefine ").find(|f| f.lines().next().is_some_and(|l| l.contains(function))).unwrap_or_else(|| panic!("no function {function}"));
+        let text = &text[..text.find("\n}").unwrap_or(text.len())];
+        text.lines()
+            .filter_map(|l| {
+                if l.contains("store { ptr, ptr, i8 } zeroinitializer") {
+                    return Some("zero");
+                }
+                let name = l.split_once("call ")?.1.split_once('@')?.1.split('(').next()?;
+                Some(name.trim_matches('"'))
+            })
+            .collect()
+    }
+
+    /// The events of `mir::event` for these operations and the access oracle say this order; here is the lowering saying it.
+    #[test]
+    fn reference_and_buffer_operations_run_in_the_order_their_events_claim() {
+        let checked = check(EVENT_ORDERS);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (mono, tcx) = monomorphized(&checked);
+        let ir = super::super::emit_module(&Context::create(), &mono, &tcx).expect("emit").print_to_string().to_string();
+        let claims: [(&str, &str, &[&str]); 8] = [
+            ("the count is read after its operand is released", "@bork.make(", &["bork_arena_count_lease_retain", "bork_ref_drop_value_ptr", "bork_arena_strong_count", "bork_arena_count_lease_release"]),
+            ("a fresh store zeroes the slot, then stores", "@bork.make(", &["bork_arena_alloc", "zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop"]),
+            ("owned captures are stored and registered one by one", "@bork.make(", &["zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop", "zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop"]),
+            ("a slot load clones", "Vec.get<", &["bork_ref_clone_same_owner_out"]),
+            ("a slot take moves out", "Vec.popRef<", &["bork_ref_move_out"]),
+            ("a slot drop empties the slot", "Vec.clear<", &["bork_ref_drop"]),
+            ("a grow registers a zeroed buffer, copies, then zeroes the old slots", "Vec.reserveExact<", &["llvm.memset.p0.i64", "bork_arena_alloc", "bork_arena_register_glue", "llvm.memcpy.p0.p0.i64", "llvm.memset.p0.i64"]),
+            ("a deep copy makes a handle per element", "vecNew<", &["bork_ref_clone_same_owner_out", "zero", "bork_ref_store_take_ptr"]),
+        ];
+        for (claim, function, want) in claims {
+            let got = calls_of(&ir, function);
+            assert!(got.windows(want.len()).any(|w| w == want), "{claim}: {got:?}");
+        }
+        assert!(calls_of(&ir, "Vec.push<").contains(&"bork_ref_store_take_ptr"), "a slot store of a `Ref` is a store");
+
+        // A kept handle: a strong one goes on as it is, any other is made anew and the one given is dropped.
+        let kept = include_str!("../../../programs/build/arena_refs/chained_loop_cleanup.bork");
+        let checked = check(kept);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (mono, tcx) = monomorphized(&checked);
+        let ir = super::super::emit_module(&Context::create(), &mono, &tcx).expect("emit").print_to_string().to_string();
+        assert!(ir.contains("br i1 %ref.is_strong, label %ref.keep.done, label %ref.keep.make"), "the kind decides");
+        let make = ir.split("\nref.keep.make:").nth(1).and_then(|t| t.split("br label %ref.keep.done").next()).expect("the block that makes a handle");
+        let (made, dropped) = (make.find("@bork_ref_rehome_out("), make.find("@bork_ref_drop_value_ptr("));
+        assert!(made.is_some() && made < dropped, "made, then the given one is dropped: {make}");
+    }
+}
+
