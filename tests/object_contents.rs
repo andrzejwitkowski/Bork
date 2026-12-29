@@ -351,43 +351,38 @@ fn a_result_stored_under_a_name_is_not_made_longer_lived() {
 
 #[cfg(feature = "codegen")]
 mod executables {
-    use super::common::{run_all_modes, run_with_timeout, unique_scratch_dir};
+    use super::common::{run_all_modes, run_all_modes_printing, run_with_timeout, unique_scratch_dir};
     use std::process::Command;
     use std::time::Duration;
 
     #[test]
     fn holders_keep_their_contents_under_every_collector() {
-        run_all_modes("holder_keeps_a_result", include_str!("../programs/build/arena_refs/holder_keeps_a_result.bork"), 0);
-        run_all_modes("holder_keeps_what_is_stored_later", include_str!("../programs/build/arena_refs/holder_keeps_what_is_stored_later.bork"), 0);
-        run_all_modes("holder_of_older_content", include_str!("../programs/build/arena_refs/holder_of_older_content.bork"), 0);
-        run_all_modes("holder_outlives_older_content", include_str!("../programs/build/arena_refs/holder_outlives_older_content.bork"), 0);
-        run_all_modes("holder_of_content_from_elsewhere", include_str!("../programs/build/arena_refs/holder_of_content_from_elsewhere.bork"), 0);
         // A reference that expires differently gives another value and still exits 0, so the values are compared too.
-        for source in [
-            include_str!("../programs/build/arena_refs/holder_outlives_older_content.bork"),
-            include_str!("../programs/build/arena_refs/holder_of_content_from_elsewhere.bork"),
+        for (name, source) in [
+            ("holder_keeps_a_result", include_str!("../programs/build/arena_refs/holder_keeps_a_result.bork")),
+            ("holder_keeps_what_is_stored_later", include_str!("../programs/build/arena_refs/holder_keeps_what_is_stored_later.bork")),
+            ("holder_of_older_content", include_str!("../programs/build/arena_refs/holder_of_older_content.bork")),
+            ("holder_outlives_older_content", include_str!("../programs/build/arena_refs/holder_outlives_older_content.bork")),
+            ("holder_of_content_from_elsewhere", include_str!("../programs/build/arena_refs/holder_of_content_from_elsewhere.bork")),
         ] {
             let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");
-            assert_eq!(run_release(source).0, expected);
+            run_all_modes_printing(name, source, 0, Some(&expected));
         }
     }
 
-    /// Standard output and error of a release build of `source`, run with arena statistics; it exits 0.
-    fn run_release(source: &str) -> (String, String) {
+    /// `peak_live_bytes` of a release build of `source`, which exits 0.
+    fn peak_live_bytes(source: &str) -> u64 {
         let dir = unique_scratch_dir("object_contents");
         let (input, bin) = (dir.join("main.bork"), dir.join("prog"));
         std::fs::write(&input, source).unwrap();
         let built = run_with_timeout(Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-o"]).arg(&bin).arg(&input), Duration::from_secs(120)).unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         let run = run_with_timeout(Command::new(&bin).env("BORK_ARENA_STATS", "1"), Duration::from_secs(60)).unwrap();
-        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout).into_owned(), String::from_utf8_lossy(&run.stderr).into_owned());
+        let stderr = String::from_utf8_lossy(&run.stderr);
         assert_eq!(run.status.code(), Some(0), "{stderr}");
+        let peak = stderr.split_whitespace().find_map(|w| w.strip_prefix("peak_live_bytes=")).expect("arena stats").parse().unwrap();
         let _ = std::fs::remove_dir_all(dir);
-        (stdout, stderr)
-    }
-
-    fn peak_live_bytes(source: &str) -> u64 {
-        run_release(source).1.split_whitespace().find_map(|w| w.strip_prefix("peak_live_bytes=")).expect("arena stats").parse().unwrap()
+        peak
     }
 
     /// Placement policy, not a contract of the language: two holders of one `val` share its arena, and the counters belong
@@ -396,8 +391,7 @@ mod executables {
     #[test]
     fn holders_of_one_object_share_its_counters() {
         let source = "class N { id: i32 }\nclass Box { n: N }\nfun main(): i32 {\n var keep: ArenaRef<Box> = None\n var other: ArenaRef<Box> = None\n if (true) {\n  val n = N(5)\n  val a = Box(n)\n  val b = Box(n)\n  keep = a\n  println(strongCount(keep))\n  other = b\n  println(strongCount(keep))\n }\n return 0\n}\n";
-        assert_eq!(run_release(source).0, "2\n3\n");
-        run_all_modes("holders_share_counters", source, 0);
+        run_all_modes_printing("holders_share_counters", source, 0, Some("2\n3\n"));
     }
 
     /// A limit of the arena model, not a cost the language asks for: an object replaced in a field stays until its holder
