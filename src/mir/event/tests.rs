@@ -128,7 +128,7 @@ pub(in crate::mir) fn each_instance(mut f: impl FnMut(&Place, &Operand, &Operand
     }
 }
 
-fn some_ty() -> TyId {
+pub(in crate::mir) fn some_ty() -> TyId {
     crate::frontend::check("fun main() {}").tcx.prim_id(crate::hir::Prim::I32)
 }
 

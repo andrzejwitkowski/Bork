@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::body::*;
+use super::event::{Callee, Event, Slot, Src as ValueAt, WriteKind};
 use super::lease::place_ty;
 use super::plan::{carries, copy_holds_handles};
 use crate::region_walk::RegionSite;
@@ -50,11 +51,97 @@ pub enum Dst {
 /// a function; transitional (#575 takes it over). A name that is missing means every effect, never none.
 pub type Stores = HashMap<String, BTreeSet<(Src, Dst)>>;
 
-/// Whether the statement leaves the destination holding something of the source's lifetime. `CopyInto` makes new storage
+/// How a statement hands a value on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum How {
+    /// An `Assign` of a `Copy` or `Move` operand.
+    Use,
+    /// The `Move` statement.
+    Move,
+    /// An `Assign` of a `Reborrow`, or a `Cast`.
+    Reread,
+    Borrow,
+    CopyInto,
+}
+
+impl How {
+    /// Whether a store into a field or variable is judged by this.
+    fn stores(self) -> bool {
+        matches!(self, How::Use | How::Move | How::CopyInto)
+    }
+}
+
+/// What a statement does that this pass follows, as its events say.
+#[derive(Clone, Copy, Debug)]
+enum Does<'a> {
+    /// The value in `from` goes to `to`.
+    Hands { to: &'a Place, from: &'a Place, how: How },
+    Closes { to: &'a Place, function: &'a str, captures: &'a [Operand], arena: &'a ArenaTarget },
+    Allocates { to: &'a Place, kind: &'a AllocKind, arena: &'a ArenaTarget },
+    /// A slot of a buffer is read into `to`.
+    Loads { to: &'a Place },
+}
+
+fn does(s: &StmtKind) -> Option<Does<'_>> {
+    let mut found = None;
+    s.events(&mut |e| {
+        let Event::Write { to: Slot::Place(to), from, kind } = e else { return };
+        let operand = match from {
+            Some(ValueAt::Op(o)) => o.place().map(|p| (p, matches!(o, Operand::Reborrow(_)))),
+            Some(ValueAt::Place(_) | ValueAt::Cell(_) | ValueAt::Ret) | None => None,
+        };
+        let place = match from {
+            Some(ValueAt::Place(p)) => Some(p),
+            Some(ValueAt::Op(_) | ValueAt::Cell(_) | ValueAt::Ret) | None => None,
+        };
+        let hands = |from, how| Does::Hands { to, from, how };
+        let did = match kind {
+            WriteKind::Assign => operand.map(|(from, reborrow)| hands(from, if reborrow { How::Reread } else { How::Use })),
+            WriteKind::Cast => operand.map(|(from, _)| hands(from, How::Reread)),
+            WriteKind::Move => place.map(|from| hands(from, How::Move)),
+            WriteKind::Borrow { .. } => place.map(|from| hands(from, How::Borrow)),
+            WriteKind::CopyInto => place.map(|from| hands(from, How::CopyInto)),
+            WriteKind::Env { function, captures, arena } => Some(Does::Closes { to, function, captures, arena }),
+            WriteKind::Alloc { kind, arena } => Some(Does::Allocates { to, kind, arena }),
+            WriteKind::Intrinsic(op) => matches!(op, IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw).then_some(Does::Loads { to }),
+            // A handle is no object: what references lead to is the lease pass's question. Nothing lowers `Promote`.
+            WriteKind::Zero
+            | WriteKind::Rvalue
+            | WriteKind::Slice
+            | WriteKind::Promote
+            | WriteKind::Bind
+            | WriteKind::Create
+            | WriteKind::Clone
+            | WriteKind::MoveOut
+            | WriteKind::Rehome
+            | WriteKind::Store
+            | WriteKind::Computed
+            | WriteKind::Observed
+            | WriteKind::CallResult => None,
+        };
+        found = did.or(found);
+    });
+    found
+}
+
+/// A call: what is called, what it is handed, where the result goes and the arenas it is given.
+type Call<'a> = (Callee<'a>, &'a [Operand], &'a Place, &'a [ArenaTarget]);
+
+fn call_of(t: &TermKind) -> Option<Call<'_>> {
+    let mut found = None;
+    t.events(&mut |e| {
+        if let Event::Invoke { callee, args, hidden, dest } = e {
+            found = Some((callee, args, dest, hidden));
+        }
+    });
+    found
+}
+
+/// Whether handing `src` on as `how` leaves the destination holding something of the source's lifetime. `CopyInto` makes new storage
 /// (arrays, `Vec`s, text, enum slots): the copy keeps only the handles its *elements* hold, never the source's own storage.
-fn retains(body: &Body, tcx: &TyCtx, k: &StmtKind, src: &Place) -> bool {
+fn retains(body: &Body, tcx: &TyCtx, how: How, src: &Place) -> bool {
     let Some(ty) = place_ty(body, tcx, src) else { return true };
-    if !matches!(k, StmtKind::CopyInto { .. }) {
+    if how != How::CopyInto {
         return carries(tcx, ty);
     }
     copy_holds_handles(tcx, ty)
@@ -221,20 +308,20 @@ impl<'a> Cx<'a> {
         for (bi, block) in body.blocks.iter().enumerate() {
             for (si, s) in block.stmts.iter().enumerate() {
                 let at = Obj::Site(bi as u32, si as u32);
-                match &s.kind {
-                    StmtKind::Alloc { dst, kind: AllocKind::Object { .. } | AllocKind::EnumSlot { .. }, arena } if dst.is_bare() => {
+                match does(&s.kind) {
+                    Some(Does::Allocates { to, kind: AllocKind::Object { .. } | AllocKind::EnumSlot { .. }, arena }) if to.is_bare() => {
                         made.insert(at, Made::Alloc(arena));
                     }
-                    StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) => {
+                    Some(Does::Closes { to: _, function: _, captures, arena }) => {
                         made.insert(at, Made::Closure(arena, !captures.is_empty()));
                     }
-                    StmtKind::Intrinsic { dst: Some(d), op: IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, .. } => {
-                        made.insert(at, Made::Load(d.local));
+                    Some(Does::Loads { to }) => {
+                        made.insert(at, Made::Load(to.local));
                     }
-                    _ => {}
+                    Some(Does::Allocates { .. } | Does::Hands { .. }) | None => {}
                 }
             }
-            if let Some(Terminator { kind: TermKind::Call { dest, hidden, .. } | TermKind::CallClosure { dest, hidden, .. }, .. }) = &block.term {
+            if let Some((_, _, dest, hidden)) = block.term.as_ref().and_then(|t| call_of(&t.kind)) {
                 let callable = body.local(dest.local).is_some_and(|d| tcx.is_callable(d.ty));
                 for o in [Obj::Res(bi as u32), Obj::Content(bi as u32)] {
                     made.insert(o, Made::Call { sink: hidden.get(1), callable: callable && matches!(o, Obj::Res(_)) });
@@ -261,7 +348,7 @@ impl<'a> Cx<'a> {
         let mut covered = Edges::new();
         for &result in value {
             let Obj::Res(b) = result else { continue };
-            let Some(Terminator { kind: TermKind::Call { args, .. }, .. }) = &self.body.blocks[b as usize].term else { continue };
+            let Some((Callee::Named(_), args, _, _)) = self.body.blocks[b as usize].term.as_ref().and_then(|t| call_of(&t.kind)) else { continue };
             let passed: Set = args.iter().filter_map(Operand::place).flat_map(|p| self.val(f, p)).collect();
             let passed = f.walk(&passed, false, &Edges::new());
             let held = f.holds.get(&result).into_iter().flatten();
@@ -396,10 +483,10 @@ impl<'a> Cx<'a> {
                 for si in order(block.stmts.len()) {
                     let s = &block.stmts[si];
                     let site = Set::from([Obj::Site(bi as u32, si as u32)]);
-                    match &s.kind {
-                        StmtKind::Alloc { dst, .. } if self.made.contains_key(&Obj::Site(bi as u32, si as u32)) => f.may(dst.local, &site),
-                        StmtKind::Assign(d, Rvalue::Closure { function, captures, .. }) => {
-                            f.may(d.local, &site);
+                    match does(&s.kind) {
+                        Some(Does::Allocates { to, .. } | Does::Loads { to }) if self.made.contains_key(&Obj::Site(bi as u32, si as u32)) => f.may(to.local, &site),
+                        Some(Does::Closes { to, function, captures, arena: _ }) => {
+                            f.may(to.local, &site);
                             let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
                             for p in caps.iter().flatten() {
                                 let v = self.val(&f, p);
@@ -409,57 +496,43 @@ impl<'a> Cx<'a> {
                                 self.apply(&mut f, pairs, &caps, &[], None);
                             }
                         }
-                        StmtKind::Assign(d, Rvalue::Use(op) | Rvalue::Cast(op, _)) => {
-                            if let Some(x) = op.place().filter(|x| retains(body, self.tcx, &s.kind, x)) {
-                                let v = self.val(&f, x);
-                                self.put(&mut f, d, &v);
-                            }
+                        Some(Does::Hands { to, from, how }) if how == How::Borrow || retains(body, self.tcx, how, from) => {
+                            let v = self.val(&f, from);
+                            self.put(&mut f, to, &v);
                         }
-                        StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if retains(body, self.tcx, &s.kind, src) => {
-                            let v = self.val(&f, src);
-                            self.put(&mut f, dst, &v);
-                        }
-                        StmtKind::Borrow { dst, src, .. } => {
-                            let v = self.val(&f, src);
-                            self.put(&mut f, dst, &v);
-                        }
-                        StmtKind::Intrinsic { dst: Some(d), .. } if self.made.contains_key(&Obj::Site(bi as u32, si as u32)) => f.may(d.local, &site),
-                        _ => {}
+                        Some(Does::Allocates { .. } | Does::Loads { .. } | Does::Hands { .. }) | None => {}
                     }
                 }
                 let Some(t) = &block.term else { continue };
                 let b = bi as u32;
                 let result = |dest: &Place| body.local(dest.local).is_some_and(|d| obliges(self.tcx, d.ty)).then_some((b, dest.local));
-                match &t.kind {
-                    TermKind::Match { arms, .. } => {
-                        for (l, p) in arms.iter().flat_map(|a| &a.bindings) {
+                for i in 0..t.kind.edge_count() {
+                    t.kind.edge_events(i, &mut |e| {
+                        if let Event::Write { to: Slot::Local(bound), from: Some(ValueAt::Place(p)), kind: WriteKind::Bind } = e {
                             let v = self.val(&f, p);
-                            f.may(*l, &v);
+                            f.may(bound, &v);
                         }
+                    });
+                }
+                if let Some((callee, args, dest, _)) = call_of(&t.kind) {
+                    let result = result(dest);
+                    if let Some((_, d)) = result {
+                        f.may(d, &Set::from([Obj::Res(b)]));
                     }
-                    TermKind::Call { callee, args, dest, .. } => {
-                        let result = result(dest);
-                        if let Some((_, d)) = result {
-                            f.may(d, &Set::from([Obj::Res(b)]));
-                        }
-                        match self.stores.get(callee) {
+                    match callee {
+                        Callee::Named(callee) => match self.stores.get(callee) {
                             Some(pairs) => self.apply(&mut f, pairs, &[], args, result),
                             None => self.unknown(&mut f, None, args, result),
-                        }
-                    }
-                    TermKind::CallClosure { callee, args, dest, .. } => {
-                        let result = result(dest);
-                        if let Some((_, d)) = result {
-                            f.may(d, &Set::from([Obj::Res(b)]));
-                        }
-                        for run in self.run_by(BlockId(b)) {
-                            match run {
-                                Some((pairs, caps)) => self.apply(&mut f, pairs, &caps, args, result),
-                                None => self.unknown(&mut f, callee.place(), args, result),
+                        },
+                        Callee::Value(callee) => {
+                            for run in self.run_by(BlockId(b)) {
+                                match run {
+                                    Some((pairs, caps)) => self.apply(&mut f, pairs, &caps, args, result),
+                                    None => self.unknown(&mut f, callee.place(), args, result),
+                                }
                             }
                         }
                     }
-                    _ => {}
                 }
             }
             if !f.grew {
@@ -560,7 +633,7 @@ impl<'a> Cx<'a> {
                 let handed_on = left.iter().any(|&(_, l, to)| {
                     is(l) && to.is_none_or(|(c, k, _)| self.stores.get(c).is_none_or(|p| p.contains(&(Src::Arg(k), Dst::Kept))))
                 });
-                let given_own = self.body.blocks.iter().any(|b| matches!(&b.term, Some(Terminator { kind: TermKind::CallClosure { callee, args, .. }, .. })
+                let given_own = self.body.blocks.iter().any(|b| matches!(b.term.as_ref().and_then(|t| call_of(&t.kind)), Some((Callee::Value(callee), args, _, _))
                     if callee.place().is_some_and(|c| is(c.local))
                         && args.iter().filter_map(Operand::place).any(|a| self.val(&f, a).iter().any(|&o| param(o).is_none() && !self.synthetic(&f, o)))));
                 if handed_on || given_own {
@@ -619,19 +692,19 @@ fn leaves(body: &Body) -> Vec<Leaf<'_>> {
     let mut out = Vec::new();
     for block in &body.blocks {
         for (si, s) in block.stmts.iter().enumerate() {
-            match &s.kind {
-                StmtKind::Assign(d, Rvalue::Use(_) | Rvalue::Cast(..)) | StmtKind::Move { dst: d, .. } | StmtKind::CopyInto { dst: d, .. } | StmtKind::Borrow { dst: d, .. } if plain_local(d) => {}
-                kind => {
+            match does(&s.kind) {
+                Some(Does::Hands { to, .. }) if plain_local(to) => {}
+                Some(Does::Hands { .. } | Does::Closes { .. } | Does::Allocates { .. } | Does::Loads { .. }) | None => {
                     let at = located(block, si);
-                    kind.walk(&mut |u| out.extend(read(u).map(|l| (at, l, None))));
+                    s.kind.walk(&mut |u| out.extend(read(u).map(|l| (at, l, None))));
                 }
             }
         }
         let Some(t) = &block.term else { continue };
-        match &t.kind {
-            TermKind::Call { callee, args, .. } => out.extend(args.iter().enumerate().filter_map(|(i, a)| a.place().map(|p| (t.span, p.local, Some((callee.as_str(), i as u32, args.as_slice())))))),
-            TermKind::CallClosure { args, .. } => out.extend(args.iter().filter_map(Operand::place).map(|p| (t.span, p.local, None))),
-            kind => kind.walk(&mut |u| out.extend(read(u).map(|l| (t.span, l, None)))),
+        match call_of(&t.kind) {
+            Some((Callee::Named(callee), args, _, _)) => out.extend(args.iter().enumerate().filter_map(|(i, a)| a.place().map(|p| (t.span, p.local, Some((callee, i as u32, args)))))),
+            Some((Callee::Value(_), args, _, _)) => out.extend(args.iter().filter_map(Operand::place).map(|p| (t.span, p.local, None))),
+            None => t.kind.walk(&mut |u| out.extend(read(u).map(|l| (t.span, l, None)))),
         }
     }
     out
@@ -648,11 +721,11 @@ pub(crate) fn stores_counted(bodies: &[&Body], tcx: &TyCtx) -> (Stores, usize) {
     for (i, body) in bodies.iter().enumerate() {
         for block in &body.blocks {
             for s in &block.stmts {
-                if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind {
+                if let Some(Does::Closes { function, .. }) = does(&s.kind) {
                     readers.entry(function).or_default().insert(i);
                 }
             }
-            if let Some(Terminator { kind: TermKind::Call { callee, .. }, .. }) = &block.term {
+            if let Some((Callee::Named(callee), ..)) = block.term.as_ref().and_then(|t| call_of(&t.kind)) {
                 readers.entry(callee).or_default().insert(i);
             }
         }
@@ -741,16 +814,14 @@ fn callees_of(body: &Body) -> HashMap<BlockId, Held> {
         let mut st = entry[&id].clone();
         let block = &body.blocks[id.0 as usize];
         for s in &block.stmts {
-            let held = match &s.kind {
-                StmtKind::Assign(d, Rvalue::Closure { function, captures, .. }) if d.is_bare() => {
-                    Some((d.local, Held { known: vec![(function.clone(), captures.iter().map(|c| c.place().map(|p| p.local).filter(|_| c.place().is_some_and(|p| p.is_bare()))).collect())], unknown: false }))
+            let held = match does(&s.kind) {
+                Some(Does::Closes { to, function, captures, arena: _ }) if to.is_bare() => {
+                    Some((to.local, Held { known: vec![(function.to_string(), captures.iter().map(|c| c.place().map(|p| p.local).filter(|_| c.place().is_some_and(|p| p.is_bare()))).collect())], unknown: false }))
                 }
-                StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) | StmtKind::Borrow { dst: d, src: x, .. } | StmtKind::Move { dst: d, src: x } | StmtKind::CopyInto { dst: d, src: x, .. }
-                    if d.is_bare() && x.is_bare() =>
-                {
-                    Some((d.local, st.get(&x.local).cloned().unwrap_or_else(Held::unseen)))
+                Some(Does::Hands { to, from, how: How::Use | How::Move | How::Borrow | How::CopyInto }) if to.is_bare() && from.is_bare() => {
+                    Some((to.local, st.get(&from.local).cloned().unwrap_or_else(Held::unseen)))
                 }
-                _ => None,
+                Some(Does::Closes { .. } | Does::Hands { .. } | Does::Allocates { .. } | Does::Loads { .. }) | None => None,
             };
             if let Some((l, h)) = held {
                 st.insert(l, h);
@@ -765,7 +836,7 @@ fn callees_of(body: &Body) -> HashMap<BlockId, Held> {
             });
         }
         if let Some(t) = &block.term {
-            if let TermKind::CallClosure { callee, .. } = &t.kind {
+            if let Some((Callee::Value(callee), ..)) = call_of(&t.kind) {
                 out.insert(id, callee.place().filter(|p| p.is_bare()).and_then(|p| st.get(&p.local).cloned()).unwrap_or_else(Held::unseen));
             }
             t.kind.walk(&mut |u| match u {
@@ -1070,30 +1141,30 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
         for (bi, block) in body.blocks.iter().enumerate() {
             for (si, s) in block.stmts.iter().enumerate() {
                 let site = Obj::Site(bi as u32, si as u32);
-                match &s.kind {
-                    StmtKind::Alloc { dst, .. } if cx.made.contains_key(&site) => {
-                        judge.own.entry(dst.local).or_default().insert(site);
+                match does(&s.kind) {
+                    Some(Does::Allocates { to, .. }) if cx.made.contains_key(&site) => {
+                        judge.own.entry(to.local).or_default().insert(site);
                     }
-                    StmtKind::Assign(dst, Rvalue::Closure { captures, .. }) if dst.is_bare() && !captures.is_empty() => {
-                        judge.own.entry(dst.local).or_default().insert(site);
+                    Some(Does::Closes { to, function: _, captures, arena: _ }) if to.is_bare() && !captures.is_empty() => {
+                        judge.own.entry(to.local).or_default().insert(site);
                     }
                     // `val n = <temp>` is what the temporary is; `&rw h` is the object `h` itself.
-                    StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } | StmtKind::Borrow { dst, src, .. }
-                        if dst.is_bare() && src.is_bare() && dst.local != body.ret && (matches!(s.kind, StmtKind::Borrow { .. }) || retains(body, tcx, &s.kind, src)) =>
+                    Some(Does::Hands { to: dst, from: src, how: how @ (How::Use | How::Move | How::Borrow | How::CopyInto) })
+                        if dst.is_bare() && src.is_bare() && dst.local != body.ret && (how == How::Borrow || retains(body, tcx, how, src)) =>
                     {
                         if let Some(a) = judge.own.get(&src.local).cloned() {
                             judge.own.entry(dst.local).or_default().extend(a);
                         }
-                        if !matches!(s.kind, StmtKind::Borrow { .. }) {
+                        if how != How::Borrow {
                             if let Some(n) = body.local(src.local).and_then(|l| l.name.clone()).or_else(|| named.get(&src.local).cloned()) {
                                 named.insert(dst.local, n);
                             }
                         }
                     }
-                    _ => {}
+                    Some(Does::Allocates { .. } | Does::Closes { .. } | Does::Hands { .. } | Does::Loads { .. }) | None => {}
                 }
             }
-            if let Some(Terminator { kind: TermKind::Call { dest, .. } | TermKind::CallClosure { dest, .. }, .. }) = &block.term {
+            if let Some((_, _, dest, _)) = block.term.as_ref().and_then(|t| call_of(&t.kind)) {
                 if dest.is_bare() && body.local(dest.local).is_some_and(|d| tcx.is_callable(d.ty)) {
                     judge.own.entry(dest.local).or_default().insert(Obj::Res(bi as u32));
                 }
@@ -1124,17 +1195,15 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
         let mut span = None;
         if let Some(s) = block.stmts.get(si) {
             span = Some(s.span);
-            match &s.kind {
+            match does(&s.kind) {
                 // `return a` of an object declared in a loop body: freed on every iteration.
-                StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. }
-                    if dst.is_bare() && dst.local == body.ret && src.is_bare() && retains(body, tcx, &s.kind, src) =>
-                {
+                Some(Does::Hands { to: dst, from: src, how }) if how.stores() && dst.is_bare() && dst.local == body.ret && src.is_bare() && retains(body, tcx, how, src) => {
                     let looped = judge.own.get(&src.local).is_some_and(|a| judge.of(a, false).iter().any(|(_, l)| *l));
                     if let (true, Some(name)) = (looped, body.local(src.local).and_then(|l| l.name.clone())) {
                         found.push((s.span, stored_msg(&name, true)));
                     }
                 }
-                StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } if fields(dst) > 0 && retains(body, tcx, &s.kind, src) => {
+                Some(Does::Hands { to: dst, from: src, how }) if how.stores() && fields(dst) > 0 && retains(body, tcx, how, src) => {
                     // A stored callable: its environment, allocated here, against whatever may own the field (#573).
                     if place_ty(body, tcx, src).is_some_and(|ty| tcx.is_callable(ty)) {
                         let mut owners = judge.f.of(dst.local);
@@ -1154,7 +1223,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     // A copy the builder made (`CopyInto` has its own storage) is judged by what it holds, not by the slot
                     // it was copied from.
                     let nameless = src.is_bare() && body.local(src.local).is_some_and(|d| d.name.is_none());
-                    if nameless && matches!(last_def(block, si, src.local), Some(StmtKind::CopyInto { .. })) {
+                    if nameless && matches!(last_def(block, si, src.local).and_then(does), Some(Does::Hands { how: How::CopyInto, .. })) {
                         value = value.iter().flat_map(|o| judge.f.holds.get(o).into_iter().flatten().copied()).collect();
                     }
                     // Initialising a new object that is not returned stores nothing into anything older: what it holds is
@@ -1168,7 +1237,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         bad.push((src.local, in_loop));
                     }
                 }
-                StmtKind::Assign(_, Rvalue::Closure { function, captures, .. }) => {
+                Some(Does::Closes { to: _, function, captures, arena: _ }) => {
                     // A closure literal has no span of its own: point at the next statement that has one.
                     span = Some(located(block, si));
                     let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
@@ -1176,16 +1245,16 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         judge.pairs(pairs, &caps, &[], stack, |_, _| true, &mut bad);
                     }
                 }
-                _ => {}
+                Some(Does::Hands { .. } | Does::Allocates { .. } | Does::Loads { .. }) | None => {}
             }
         } else if let Some(t) = &block.term {
             span = Some(t.span);
-            match &t.kind {
-                TermKind::Call { callee, args, .. } => match stores.get(callee) {
+            match call_of(&t.kind) {
+                Some((Callee::Named(callee), args, _, _)) => match stores.get(callee) {
                     Some(pairs) => judge.pairs(pairs, &[], args, stack, |_, _| true, &mut bad),
                     None => judge.unknown(None, args, &mut bad),
                 },
-                TermKind::CallClosure { callee, args, .. } => {
+                Some((Callee::Value(callee), args, _, _)) => {
                     for run in cx.run_by(id) {
                         match run {
                             // Two captures: judged where the closure was made.
@@ -1197,7 +1266,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         }
                     }
                 }
-                _ => {}
+                None => {}
             }
         }
         for (l, in_loop) in bad {
@@ -1215,9 +1284,9 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
         // No summary looks into an environment, so what a call returned is unknown, not empty.
         if let Some(&o) = work.iter().find(|o| callable && matches!(cx.made.get(o), Some(Made::Call { .. } | Made::Load(_)))) {
             let callee = match o {
-                Obj::Res(b) => match &body.blocks[b as usize].term {
-                    Some(Terminator { kind: TermKind::Call { callee, .. }, .. }) => format!("`{callee}`"),
-                    _ => "a call".to_string(),
+                Obj::Res(b) => match body.blocks[b as usize].term.as_ref().and_then(|t| call_of(&t.kind)) {
+                    Some((Callee::Named(callee), ..)) => format!("`{callee}`"),
+                    Some((Callee::Value(_), ..)) | None => "a call".to_string(),
                 },
                 _ => "a buffer read".to_string(),
             };
@@ -1230,7 +1299,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
             }
             work.extend(judge.f.holds.get(&o).into_iter().flatten().copied());
             let Obj::Site(b, i) = o else { continue };
-            let Some(StmtKind::Assign(_, Rvalue::Closure { captures, .. })) = body.blocks[b as usize].stmts.get(i as usize).map(|s| &s.kind) else { continue };
+            let Some(Does::Closes { captures, .. }) = body.blocks[b as usize].stmts.get(i as usize).and_then(|s| does(&s.kind)) else { continue };
             for p in captures.iter().filter_map(Operand::place) {
                 let Some(ty) = place_ty(body, tcx, p) else { continue };
                 let kept = if tcx.is_callable(peeled(tcx, ty)) {
@@ -1252,15 +1321,15 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
     let is_callable = |p: &Place| place_ty(body, tcx, p).is_some_and(|t| tcx.is_callable(peeled(tcx, t)));
     for block in &body.blocks {
         for (si, s) in block.stmts.iter().enumerate() {
-            match &s.kind {
-                StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(src) | Operand::Move(src))) | StmtKind::Move { dst, src } | StmtKind::CopyInto { dst, src, .. } => {
+            match does(&s.kind) {
+                Some(Does::Hands { to: dst, from: src, how }) if how.stores() => {
                     let captured = cx.args.iter().position(|a| *a == dst.local).and_then(|k| body.env_modes.get(k)).is_some_and(|m| *m != CaptureMode::ByValue);
                     if dst.is_bare() && captured {
                         found.extend(unkept(src, is_callable(src)).into_iter().map(|m| (s.span, m)));
                     }
                 }
                 // What a writer moves from one captured variable to another is what this body put there.
-                StmtKind::Assign(_, Rvalue::Closure { function, captures, .. }) => {
+                Some(Does::Closes { to: _, function, captures, arena: _ }) => {
                     let span = located(block, si);
                     for &(from, to) in stores.get(function).into_iter().flatten() {
                         let (Src::Arg(i) | Src::Under(i), Dst::Var(j)) = (from, to) else { continue };
@@ -1270,7 +1339,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         }
                     }
                 }
-                _ => {}
+                Some(Does::Hands { .. } | Does::Allocates { .. } | Does::Loads { .. }) | None => {}
             }
         }
     }
@@ -1278,7 +1347,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
     let mut keepers: Set = Set::new();
     for (bi, block) in body.blocks.iter().enumerate() {
         for (si, s) in block.stmts.iter().enumerate() {
-            let StmtKind::Assign(_, Rvalue::Closure { function, captures, .. }) = &s.kind else { continue };
+            let Some(Does::Closes { function, captures, .. }) = does(&s.kind) else { continue };
             let n = captures.len() as u32;
             let keeps = stores.get(function).is_some_and(|pairs| pairs.iter().any(|&(s, d)| {
                 matches!(s, Src::Arg(i) | Src::Under(i) if i >= n)
@@ -1331,7 +1400,7 @@ fn last_def(block: &Block, si: usize, l: Local) -> Option<&StmtKind> {
 /// allocating it into a temporary, before anything can read it. `None` once something has.
 fn initialises(body: &Body, block: &Block, si: usize, l: Local) -> Option<usize> {
     body.local(l).filter(|d| d.kind == LocalKind::Temp)?;
-    let alloc = block.stmts[..si].iter().rposition(|s| matches!(&s.kind, StmtKind::Alloc { dst, .. } if dst.is_bare() && dst.local == l))?;
+    let alloc = block.stmts[..si].iter().rposition(|s| matches!(does(&s.kind), Some(Does::Allocates { to, .. }) if to.is_bare() && to.local == l))?;
     let read = block.stmts[alloc + 1..si].iter().any(|s| {
         let mut read = false;
         s.kind.walk(&mut |u| {
@@ -1348,8 +1417,8 @@ fn initialises(body: &Body, block: &Block, si: usize, l: Local) -> Option<usize>
 
 /// Whether `l` is an object built in the result sink that is returned after `si`, in this very block.
 fn returned_construct(body: &Body, block: &Block, si: usize, l: Local) -> bool {
-    initialises(body, block, si, l).is_some_and(|a| matches!(&block.stmts[a].kind, StmtKind::Alloc { arena: ArenaTarget::ResultSink, .. }))
-        && block.stmts[si + 1..].iter().any(|s| matches!(&s.kind, StmtKind::Assign(d, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) if d.is_bare() && d.local == body.ret && x.is_bare() && x.local == l))
+    initialises(body, block, si, l).is_some_and(|a| matches!(does(&block.stmts[a].kind), Some(Does::Allocates { arena: ArenaTarget::ResultSink, .. })))
+        && block.stmts[si + 1..].iter().any(|s| matches!(does(&s.kind), Some(Does::Hands { to: d, from: x, how: How::Use }) if d.is_bare() && d.local == body.ret && x.is_bare() && x.local == l))
 }
 
 /// Whether some possible value is declared in a region that closes before some possible owner's; the value's loop flag.
@@ -1362,6 +1431,33 @@ const LOOP_HINT: &str = "declare it before the loop and return it from inside, o
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `does` takes from the events what the patterns of before #572 took from the instruction.
+    #[test]
+    fn the_events_say_what_the_old_patterns_said() {
+        use crate::mir::event::tests::{each_instance, some_ty, stmts};
+        fn old(s: &StmtKind) -> Option<Does<'_>> {
+            let hands = |to, from, how| Some(Does::Hands { to, from, how });
+            match s {
+                StmtKind::Assign(to, Rvalue::Closure { function, captures, arena, .. }) => Some(Does::Closes { to, function, captures, arena }),
+                StmtKind::Alloc { dst, kind, arena } => Some(Does::Allocates { to: dst, kind, arena }),
+                StmtKind::Intrinsic { dst: Some(to), op: IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, .. } => Some(Does::Loads { to }),
+                StmtKind::Assign(to, Rvalue::Use(Operand::Copy(from) | Operand::Move(from))) => hands(to, from, How::Use),
+                StmtKind::Assign(to, Rvalue::Use(Operand::Reborrow(from))) => hands(to, from, How::Reread),
+                StmtKind::Assign(to, Rvalue::Cast(o, _)) => o.place().and_then(|from| hands(to, from, How::Reread)),
+                StmtKind::Move { dst, src } => hands(dst, src, How::Move),
+                StmtKind::Borrow { dst, src, .. } => hands(dst, src, How::Borrow),
+                StmtKind::CopyInto { dst, src, .. } => hands(dst, src, How::CopyInto),
+                _ => None,
+            }
+        }
+        let ty = some_ty();
+        each_instance(|s, o, o2, d, a| {
+            for k in stmts(s, o, o2, d, a, ty) {
+                assert_eq!(format!("{:?}", does(&k)), format!("{:?}", old(&k)), "{k:?}");
+            }
+        });
+    }
 
     fn bodies(source: &str) -> (Vec<Body>, TyCtx) {
         let result = crate::frontend::check_with(source, false);
