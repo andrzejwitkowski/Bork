@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::body::*;
+use super::event::{as_use, Depth, Event};
 
 mod storage;
 mod calls;
@@ -2535,13 +2536,16 @@ impl Gen {
     }
 }
 
-/// Whether a statement goes on to what its operands lead to (#591). The ones that do not take the bits of a value: a copy keeps what the value
+/// Whether an access of a statement goes on to what its operand leads to (#591). One that does not takes the bits of a value: a copy keeps what the value
 /// depends on (`Ends`), and a handle can be cloned, moved, compared, asked for `None` and dropped when its target is gone, as an expired weak
-/// one is (RFC 0008 5.5, `refs.rs`: only `observe`, `rehome`, `store` and the counts read the control of a handle without a lease). What is not
-/// named here goes on.
-fn looks_at_target(s: &StmtKind) -> bool {
-    !matches!(s, StmtKind::Assign(_, Rvalue::Use(_)) | StmtKind::Borrow { .. } | StmtKind::Move { .. } | StmtKind::RegisterDrop { .. })
-        && !matches!(s, StmtKind::Ref(RefOp::Clone { .. } | RefOp::MoveOut { .. } | RefOp::Eq { .. } | RefOp::IsNone { .. } | RefOp::Drop(_)))
+/// one is (RFC 0008 5.5, `refs.rs`: only `observe`, `rehome`, `store` and the counts read the control of a handle without a lease). An address put
+/// into an environment goes on.
+fn goes_to_target(e: &Event<'_>) -> bool {
+    match e {
+        Event::Read { depth, .. } | Event::Consume { depth, .. } => *depth == Depth::Target,
+        Event::Expose { .. } => true,
+        Event::Write { .. } | Event::Arena(_) | Event::Lease(..) | Event::Observe(_) | Event::Invoke { .. } | Event::Nothing(_) => false,
+    }
 }
 
 /// The type a place names: a local, then class fields, enum payloads and `Some` payloads.
@@ -4038,7 +4042,7 @@ impl Ctx<'_> {
 
     /// One use of a handle, or of a closure that may have captured one (#591): is the observation it was read under over? A slot in an object, or
     /// behind a borrow, is read there, so any use needs the object. A variable or a temporary is there itself: only what goes on to the target
-    /// needs that (`looks_at_target`). Whether an object itself may still be read is SP's question, on proofs of its own.
+    /// needs that (`goes_to_target`). Whether an object itself may still be read is SP's question, on proofs of its own.
     fn needs_kept(&self, st: &S, u: Use<'_>, looks: bool, rep: &mut Report, si: Option<usize>) {
         let p = match u {
             Use::Op(op) => op.place(),
@@ -5532,8 +5536,10 @@ impl Ctx<'_> {
             StmtKind::Observe { obs, .. } => Self::end_observation(st, *obs, "it: the slot is taken again", rep, si),
             _ => {}
         }
-        let looks = looks_at_target(&s.kind);
-        s.kind.walk(&mut |u| self.needs_kept(st, u, looks, rep, Some(si)));
+        s.kind.events(&mut |e| {
+            let looks = goes_to_target(&e);
+            as_use(e, &mut |u| self.needs_kept(st, u, looks, rep, Some(si)));
+        });
         let mut defs = Vec::new();
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         s.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
