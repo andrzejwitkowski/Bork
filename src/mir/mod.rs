@@ -89,6 +89,7 @@ pub mod borrows;
 pub mod build;
 pub mod capability;
 pub mod emit;
+pub mod event;
 pub mod escape;
 pub mod layout;
 mod lease;

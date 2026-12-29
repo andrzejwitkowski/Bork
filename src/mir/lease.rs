@@ -1622,7 +1622,7 @@ fn build_final_summaries(
 
 /// #489: canonical field identity for a single-step class-field projection (`x.f` or `(*x).f`).
 /// Anything else (bare, nested, index, variant, unknown class) returns `None`.
-fn class_field_id(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> Option<FieldId> {
+pub(super) fn class_field_id(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> Option<FieldId> {
     let ([Proj::Field(i)] | [Proj::Deref, Proj::Field(i)]) = p.proj.as_slice() else { return None };
     let class = crate::mono::class_instance_name(tcx, tcx.deref_ty(body.local(p.local)?.ty))?;
     Some(FieldId { class: sums.key(&class), index: *i })
@@ -1646,7 +1646,7 @@ fn is_non_class_slot(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
 
 /// #489: class-field write effect of touching place `p` (bare or typed non-class slot = empty, single class field = singleton,
 /// anything else = `Unknown`).
-fn place_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> FieldEffects {
+pub(super) fn place_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> FieldEffects {
     if p.is_bare() || is_non_class_slot(body, tcx, p) {
         return FieldEffects::empty();
     }
