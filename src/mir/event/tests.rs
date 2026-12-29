@@ -751,3 +751,18 @@ fn read_only_captures_are_what_they_were() {
     });
     assert!(written.iter().all(|n| *n > 0), "both captures are written by some instance: {written:?}");
 }
+
+#[test]
+fn what_takes_a_lease_over_is_what_it_was() {
+    use crate::mir::verify::{stmt_takes, term_takes};
+    let mut taken = 0;
+    typed_product(
+        |k| {
+            let now = stmt_takes(k);
+            taken += now.len();
+            assert_eq!(now, old::stmt_takes(k), "{k:?}");
+        },
+        |t| assert_eq!(term_takes(t), old::term_takes(t), "{t:?}"),
+    );
+    assert!(taken > 0);
+}

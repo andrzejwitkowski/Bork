@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use super::body::*;
+use super::event::{By, Event as MirEvent, LeaseOp, Of, Src, WriteKind};
 use crate::ty::{TyCtx, TyId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,30 +165,40 @@ fn take<'a>(what: &'static str, op: &'a Operand) -> Option<Take<'a>> {
     op.place().map(|p| (what, matches!(op, Operand::Move(_)), p))
 }
 
-/// The operands a statement takes over, if they are references. Not here, because they only look: `Observe`, `IsNone`, the source of a `Clone`, and a
-/// capture that the environment does not own.
-fn stmt_takes(kind: &StmtKind) -> Vec<Take<'_>> {
-    let one = |what, op| take(what, op).into_iter().collect();
-    match kind {
-        StmtKind::Assign(_, Rvalue::Use(v)) => one("an assignment", v),
-        StmtKind::Assign(_, Rvalue::Closure { captures, owned_refs, .. }) => captures.iter().zip(owned_refs).filter(|(_, owned)| **owned).filter_map(|(c, _)| take("a closure", c)).collect(),
-        StmtKind::Move { src, .. } => vec![("a move", true, src)],
-        StmtKind::Ref(RefOp::Store { value, .. }) => one("a store", value),
-        StmtKind::Ref(RefOp::Rehome { value, .. }) => one("a rehome", value),
-        StmtKind::Ref(RefOp::Drop(value)) => one("a drop", value),
-        StmtKind::Ref(RefOp::Count { value, .. }) => one("a count", value),
-        StmtKind::Ref(RefOp::Eq { lhs, rhs, .. }) => take("a comparison", lhs).into_iter().chain(take("a comparison", rhs)).collect(),
-        StmtKind::Intrinsic { op: IntrinsicOp::SlotStore, args, .. } => args.get(2).and_then(|v| take("a slot store", v)).into_iter().collect(),
-        _ => Vec::new(),
-    }
+/// The operands a statement takes over, if they are references: what it assigns, moves, or releases. Not here, because they only look: `Observe`,
+/// `IsNone`, the source of a `Clone`, and a capture that the environment does not own.
+pub(super) fn stmt_takes(kind: &StmtKind) -> Vec<Take<'_>> {
+    let mut takes = Vec::new();
+    kind.events(&mut |e| match e {
+        MirEvent::Write { from: Some(Src::Op(v)), kind: WriteKind::Assign, .. } => takes.extend(take("an assignment", v)),
+        MirEvent::Write { from: Some(Src::Place(p)), kind: WriteKind::Move, .. } => takes.push(("a move", true, p)),
+        // Whatever the condition: a handle that is kept or a slot of another type is still handed over.
+        MirEvent::Lease(LeaseOp::Unlink { of: Of::Value(v), by }, _) => {
+            let what = match by {
+                By::Store => "a store",
+                By::Rehome => "a rehome",
+                By::Drop => "a drop",
+                By::Count => "a count",
+                By::Eq => "a comparison",
+                By::Slot => "a slot store",
+                By::Env => "a closure",
+            };
+            takes.extend(take(what, v));
+        }
+        MirEvent::Write { .. } | MirEvent::Lease(..) | MirEvent::Read { .. } | MirEvent::Consume { .. } | MirEvent::Expose { .. } | MirEvent::Arena(_) | MirEvent::Observe(_) | MirEvent::Invoke { .. } | MirEvent::Nothing(_) => {}
+    });
+    takes
 }
 
 /// The arguments of a call. A parameter of type `Ref` belongs to the callee, which releases it; for a `&Ref` parameter the operand is a borrow, not a `Ref`.
-fn term_takes(kind: &TermKind) -> Vec<Take<'_>> {
-    match kind {
-        TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } => args.iter().filter_map(|a| take("a call", a)).collect(),
-        _ => Vec::new(),
-    }
+pub(super) fn term_takes(kind: &TermKind) -> Vec<Take<'_>> {
+    let mut takes = Vec::new();
+    kind.events(&mut |e| {
+        if let MirEvent::Invoke { args, .. } = e {
+            takes.extend(args.iter().filter_map(|a| take("a call", a)));
+        }
+    });
+    takes
 }
 
 /// Region stack and live `Ref` temporaries at a point of the CFG.
