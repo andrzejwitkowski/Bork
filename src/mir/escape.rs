@@ -241,6 +241,17 @@ impl<'a> Cx<'a> {
         Cx { body, tcx, stores, args, callees: callees_of(body), made }
     }
 
+    /// What the argument `p` holds that a callee may write into: nothing through a read-only borrow. Not closure
+    /// environments (#589). The links in `skip` are not followed.
+    fn below(&self, f: &Facts, p: &Place, skip: &Edges) -> Set {
+        if place_ty(self.body, self.tcx, p).is_some_and(|ty| self.tcx.is_ref(ty) && !self.tcx.is_rw_ref(ty)) {
+            return Set::new();
+        }
+        let mut held = f.walk(&f.step(&self.val(f, p)), false, skip);
+        held.retain(|o| !matches!(self.made.get(o), Some(Made::Closure(..))));
+        held
+    }
+
     /// The links `via_call` covers: for each result of a direct call that `value` is, what the callee put into it, which
     /// is what it made and what it was passed. A store this body makes into the result is not covered.
     fn via_call(&self, f: &Facts, value: &Set) -> Edges {
@@ -338,8 +349,18 @@ impl<'a> Cx<'a> {
     fn unknown(&self, f: &mut Facts, callee: Option<&Place>, args: &[Operand], result: Option<(u32, Local)>) {
         let values: Vec<Set> = args.iter().map(|a| a.place().map(|p| self.val(f, p)).unwrap_or_default()).collect();
         let environment = callee.map(|c| f.of(c.local)).unwrap_or_default();
+        // Below an argument only what came from this body's own arguments is written here: a caller has to learn of it
+        // from the summary, while this body judges what it allocated itself at the call.
+        let into: Vec<Set> = args
+            .iter()
+            .zip(&values)
+            .map(|(a, v)| {
+                let below = a.place().map(|p| self.below(f, p, &Edges::new())).unwrap_or_default();
+                v.iter().copied().chain(below.into_iter().filter(|o| matches!(o, Obj::Arg(_) | Obj::Under(_)))).collect()
+            })
+            .collect();
         for (a, v) in values.iter().enumerate() {
-            let others = values.iter().enumerate().filter(|(b, _)| *b != a).flat_map(|(_, s)| s.iter().copied());
+            let others = into.iter().enumerate().filter(|(b, _)| *b != a).flat_map(|(_, s)| s.iter().copied());
             for o in others.chain(environment.iter().copied()).collect::<Vec<_>>() {
                 f.holds(o, v);
             }
@@ -462,36 +483,58 @@ impl<'a> Cx<'a> {
         f.may.get(&l).into_iter().flatten().filter_map(shows).collect()
     }
 
-    fn in_sink(&self, f: &Facts, o: Obj, seen: &mut HashSet<Obj>) -> bool {
+    /// Whether `o` is in the result sink. `Some(false)`: something shows that it may not be, and more facts never take that
+    /// back. `None`: nothing shows either, yet. `proofs` holds the objects on the way here (`false`) and those proven.
+    fn in_sink(&self, f: &Facts, o: Obj, proofs: &mut HashMap<Obj, bool>) -> Option<bool> {
         let target = match self.made.get(&o) {
             Some(Made::Alloc(a) | Made::Closure(a, _)) => *a,
             Some(Made::Call { sink: Some(a), .. }) if f.flags.get(&o).is_some_and(|b| b & LOCAL == 0) => *a,
-            _ => return false,
+            _ => return Some(false),
         };
         match target {
-            ArenaTarget::ResultSink => true,
-            ArenaTarget::Home(l) => home_depths(1, &self.home_sunk(f, *l), false) == [0],
+            ArenaTarget::ResultSink => Some(true),
+            ArenaTarget::Home(l) => {
+                let sunk = self.home_sunk(f, *l);
+                if sunk.contains(&false) {
+                    Some(false)
+                } else {
+                    (!sunk.is_empty()).then_some(true)
+                }
+            }
             // The arena of whatever `l` may be: all of it in the sink, at least one thing of it, and nothing unknown.
             ArenaTarget::ObjectArena(l) => {
-                let mut any = false;
+                let (mut any, mut open) = (false, false);
                 for h in f.of(*l) {
                     if matches!(h, Obj::Arg(_) | Obj::Under(_)) {
-                        return false;
+                        return Some(false);
                     }
-                    if !self.synthetic(f, h) && seen.insert(h) {
-                        if !self.in_sink(f, h, seen) {
-                            return false;
+                    if self.synthetic(f, h) {
+                        continue;
+                    }
+                    match proofs.get(&h) {
+                        Some(&proven) => any |= proven,
+                        None => {
+                            proofs.insert(h, false);
+                            match self.in_sink(f, h, proofs) {
+                                Some(true) => {
+                                    proofs.insert(h, true);
+                                    any = true;
+                                }
+                                Some(false) => return Some(false),
+                                None => open = true,
+                            }
                         }
-                        any = true;
                     }
                 }
-                any
+                (any && !open).then_some(true)
             }
-            _ => false,
+            _ => Some(false),
         }
     }
 
-    fn summary(&self) -> BTreeSet<(Src, Dst)> {
+    /// The summary, and whether a proof of the sink is still open. An open one counts against only once `settled`.
+    fn summary(&self, settled: bool) -> (BTreeSet<(Src, Dst)>, bool) {
+        let mut open = false;
         let f = self.facts();
         let mut out = BTreeSet::new();
         let none = Edges::new();
@@ -503,7 +546,9 @@ impl<'a> Cx<'a> {
         let held = |from: &Set| -> Set { f.walk(&from.iter().flat_map(|o| f.holds.get(o).into_iter().flatten().copied()).collect(), false, &none) };
         for j in 0..self.args.len() as u32 {
             for (root, dst) in [(Obj::Arg(j), Dst::Arg(j)), (Obj::Under(j), Dst::Under(j))] {
-                out.extend(held(&Set::from([root])).into_iter().filter_map(param).filter(|(_, i)| *i != j).map(|(s, _)| (s, dst)));
+                // Argument `j` into itself says nothing; into something it holds it does: that may be older than `j`, or than
+                // the rest of what `j` holds.
+                out.extend(held(&Set::from([root])).into_iter().filter_map(param).filter(|(_, i)| *i != j || dst == Dst::Under(j)).map(|(s, _)| (s, dst)));
             }
             if self.body.env_modes.get(j as usize) == Some(&CaptureMode::ByAddress) {
                 let variable = f.walk(&f.of(self.args[j as usize]), false, &none);
@@ -517,13 +562,15 @@ impl<'a> Cx<'a> {
                     out.insert((s, dst));
                 } else if !self.synthetic(&f, o) {
                     out.insert((Src::Fresh, dst));
-                    if !self.in_sink(&f, o, &mut HashSet::new()) {
+                    let sunk = self.in_sink(&f, o, &mut HashMap::new());
+                    open |= sunk.is_none();
+                    if sunk == Some(false) || (settled && sunk.is_none()) {
                         out.insert((Src::Local, dst));
                     }
                 }
             }
         }
-        out
+        (out, open)
     }
 }
 
@@ -550,23 +597,37 @@ pub(crate) fn stores_counted(bodies: &[&Body], tcx: &TyCtx) -> (Stores, usize) {
     let mut queue: VecDeque<usize> = (0..bodies.len()).collect();
     let mut queued = vec![true; bodies.len()];
     let mut analyses = 0;
-    while let Some(i) = queue.pop_front() {
-        queued[i] = false;
-        analyses += 1;
-        let found = Cx::new(bodies[i], &out, tcx).summary();
-        let mine = out.get_mut(&bodies[i].name).expect("every body is listed");
-        let before = mine.len();
-        mine.extend(found);
-        if mine.len() != before {
-            for &r in readers.get(bodies[i].name.as_str()).into_iter().flatten() {
-                if !queued[r] {
-                    queued[r] = true;
-                    queue.push_back(r);
+    // Bodies with a proof of the sink still open. Only once nothing grows does an open one count against, so that no
+    // summary depends on which body was looked at first.
+    let mut open = vec![false; bodies.len()];
+    let mut settled = false;
+    loop {
+        while let Some(i) = queue.pop_front() {
+            queued[i] = false;
+            analyses += 1;
+            let (found, still_open) = Cx::new(bodies[i], &out, tcx).summary(settled);
+            open[i] = still_open;
+            let mine = out.get_mut(&bodies[i].name).expect("every body is listed");
+            let before = mine.len();
+            mine.extend(found);
+            if mine.len() != before {
+                for &r in readers.get(bodies[i].name.as_str()).into_iter().flatten() {
+                    if !queued[r] {
+                        queued[r] = true;
+                        queue.push_back(r);
+                    }
                 }
             }
         }
+        if settled {
+            return (out, analyses);
+        }
+        settled = true;
+        for i in (0..bodies.len()).filter(|&i| open[i]) {
+            queued[i] = true;
+            queue.push_back(i);
+        }
     }
-    (out, analyses)
 }
 
 type Closures = Vec<(String, Vec<Option<Local>>)>;
@@ -876,7 +937,15 @@ impl Judge<'_, '_> {
                 let into = self.cx.val(&self.f, dst);
                 // A parameter: something of an argument is among what it may be, and nothing this body allocated.
                 let parameter = into.iter().any(|o| matches!(o, Obj::Arg(_) | Obj::Under(_))) && into.iter().all(|o| matches!(o, Obj::Arg(_) | Obj::Under(_) | Obj::Res(_)));
-                let found = if parameter { self.known(dst.local, src.local) } else { self.outlived(&self.of(&into, true), &value, &Edges::new()) };
+                let found = if parameter {
+                    self.known(dst.local, src.local)
+                } else {
+                    // Also below the destination, but not through the value: the call itself may have linked it there.
+                    let through: Edges = value.iter().flat_map(|v| self.f.holds.get(v).into_iter().flatten().map(|o| (*v, *o))).collect();
+                    let mut owners = into;
+                    owners.extend(self.cx.below(&self.f, dst, &through));
+                    self.outlived(&self.of(&owners, true), &value, &Edges::new())
+                };
                 if let Some(in_loop) = found {
                     out.push((src.local, in_loop));
                 }
@@ -1218,6 +1287,36 @@ mod tests {
     /// The one place that looks at the kind of a reference. No source program tells the two answers apart today: references
     /// are copied by `RefOp` only, which `flow` does not follow.
     #[test]
+    fn a_proof_of_the_sink_does_not_depend_on_which_body_is_looked_at_first() {
+        let mk = "fun mk(): Holder { return Holder(Inner(Node(0))) }\n";
+        for f in [
+            "fun f(): Holder { val x = mk()\n x.b = Inner(Node(1))\n return x }\n",
+            // Two objects share the arena of `h`.
+            "fun f(): Holder { var h = mk()\n h.b = Inner(Node(1))\n h.b = Inner(Node(2))\n val y = h.b\n y.n = Node(7)\n return h }\n",
+        ] {
+            let (all, tcx) = bodies(&format!("{CLASSES}{f}{mk}fun main(): i32 {{ return f().b.n.id }}\n"));
+            let mut order: Vec<&Body> = all.iter().collect();
+            for _ in 0..2 {
+                let found = stores_of(&order, &tcx);
+                assert!(!found["f"].iter().any(|&(s, _)| s == Src::Local), "{f}{:?}", found["f"]);
+                order.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn a_result_that_is_never_anchored_counts_against_once_settled() {
+        let source = format!("{CLASSES}fun mk(): Holder {{ return mk() }}\nfun f(): Holder {{ val x = mk()\n x.b = Inner(Node(1))\n return x }}\nfun main(): i32 {{ return f().b.n.id }}\n");
+        assert!(summary_of(&source, "f").contains(&(Src::Local, Dst::InRet)), "{:?}", summary_of(&source, "f"));
+    }
+
+    #[test]
+    fn a_wrapper_passes_on_what_a_callback_may_write_below_its_arguments() {
+        let source = format!("{CLASSES}class W {{ old: Inner\n young: Node }}\nfun run(f: (W, Node) -> i32, w: W, n: Node): i32 {{ return f(move w, move n) }}\nfun main(): i32 {{ return run({{ w, x -> 1 }}, W(Inner(Node(0)), Node(1)), Node(2)) }}\n");
+        assert!(summary_of(&source, "run").contains(&(Src::Arg(2), Dst::Under(1))), "{:?}", summary_of(&source, "run"));
+    }
+
+    #[test]
     fn a_reference_itself_brings_no_obligation() {
         let (all, tcx) = bodies("class Node { id: i32 }\nfun f(r: ArenaRef<Node>, n: Node): i32 { return n.id }\nfun main(): i32 { return f(Node(1), Node(2)) }\n");
         let f = all.iter().find(|b| b.name == "f").expect("f");
@@ -1270,6 +1369,29 @@ mod tests {
             (inside, Made::Alloc(&object)),
             (called, Made::Call { sink: Some(&sink), callable: false }),
         ]);
+        let shared = Obj::Site(9, 6);
+        let second = Local(2);
+        let elsewhere = ArenaTarget::ObjectArena(second);
+        // Two objects in the arena of what one proven object is: the second finds the first proof done, not a cycle.
+        let [left, right] = [Obj::Site(9, 7), Obj::Site(9, 8)];
+        cx.made.extend([(shared, Made::Alloc(&elsewhere)), (left, Made::Alloc(&object)), (right, Made::Alloc(&object))]);
+        let mut f = Facts::default();
+        f.may.insert(l, Set::from([proven]));
+        f.may.insert(second, Set::from([left, right]));
+        assert_eq!(cx.in_sink(&f, shared, &mut HashMap::new()), Some(true));
+        // Nothing anchors it yet: open, which counts against only once the summaries have settled.
+        f.may.insert(second, Set::from([synthetic]));
+        assert_eq!(cx.in_sink(&f, shared, &mut HashMap::new()), None);
+        // A proven member beside an open one is open, and two arenas that only name each other are not proven.
+        let (third, fourth) = (Local(3), Local(4));
+        let (in_third, in_fourth) = (ArenaTarget::ObjectArena(third), ArenaTarget::ObjectArena(fourth));
+        let [bare, first, other] = [Obj::Site(9, 9), Obj::Site(9, 10), Obj::Site(9, 11)];
+        cx.made.extend([(bare, Made::Alloc(&in_third)), (first, Made::Alloc(&in_fourth)), (other, Made::Alloc(&in_third))]);
+        f.may.insert(second, Set::from([left, bare]));
+        assert_eq!(cx.in_sink(&f, shared, &mut HashMap::new()), None);
+        f.may.insert(third, Set::from([first]));
+        f.may.insert(fourth, Set::from([other]));
+        assert_eq!(cx.in_sink(&f, bare, &mut HashMap::new()), None);
         for (may, home_is, object_is) in [
             (&[proven][..], true, true),
             (&[proven, unknown], false, false),
@@ -1287,8 +1409,8 @@ mod tests {
             f.may.insert(l, may.iter().copied().collect());
             // Only the point of a call that was not said to make anything stands for nothing.
             assert!(cx.synthetic(&f, synthetic) && !cx.synthetic(&f, unknown) && !cx.synthetic(&f, called));
-            assert_eq!(cx.in_sink(&f, homed, &mut HashSet::new()), home_is, "home, {may:?}");
-            assert_eq!(cx.in_sink(&f, inside, &mut HashSet::new()), object_is, "object arena, {may:?}");
+            assert_eq!(cx.in_sink(&f, homed, &mut HashMap::new()) == Some(true), home_is, "home, {may:?}");
+            assert_eq!(cx.in_sink(&f, inside, &mut HashMap::new()) == Some(true), object_is, "object arena, {may:?}");
         }
     }
 
