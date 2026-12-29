@@ -1290,15 +1290,18 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
         }
     }
     for (span, l, to) in leaves(body) {
-        let Some(site) = judge.f.of(l).into_iter().find(|o| keepers.contains(o)) else { continue };
+        let sites: Vec<Obj> = judge.f.of(l).into_iter().filter(|o| keepers.contains(o)).collect();
+        if sites.is_empty() {
+            continue;
+        }
         let callee = to.and_then(|(c, k, args)| stores.get(c).map(|p| (k, args, p))).filter(|(k, _, p)| !p.contains(&(Src::Arg(*k), Dst::Kept)));
         let Some((k, args, pairs)) = callee else {
             let name = body.local(l).and_then(|d| d.name.clone()).or_else(|| named.get(&l).cloned()).map_or("this closure".to_string(), |n| format!("`{n}`"));
             found.push((span, format!("{name} keeps an argument it is called with, so it may only be called here")));
             continue;
         };
-        // What this call passes into it must live as long as what the closure holds.
-        let held: Set = judge.f.env.get(&site).cloned().unwrap_or_default();
+        // What this call passes into it must live as long as what any closure it may be holds.
+        let held: Set = sites.iter().filter_map(|site| judge.f.env.get(site)).flatten().copied().collect();
         for &(src, dst) in pairs {
             let (Src::Arg(i) | Src::Under(i)) = src else { continue };
             if !matches!(dst, Dst::Arg(j) | Dst::Under(j) if j == k) {
