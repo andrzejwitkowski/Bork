@@ -279,7 +279,9 @@ fn a_holder_of_content_built_before_it_is_built_in_that_contents_arena() {
         (kept("", "Deep", "val n = N(5)\n val b = Deep(Mid(n))"), "main", "Deep"),
         (kept("", "Two", "val n = N(5)\n val b = Two(n, n)"), "main", "Two"),
         // A `Vec` field takes a copy, so its name is not one of the contents.
-        (kept("class Has {\n n: N\n v: Vec<i32>\n}", "Has", "val n = N(5)\n val v = Vec::<i32>()\n val b = Has(n, move v)"), "main", "Has"),
+        (kept("class Has {\n n: N\n v: Vec<i32>\n}", "Has", "val v = Vec::<i32>()\n val n = N(5)\n val b = Has(n, move v)"), "main", "Has"),
+        // Only the named content is covered: a new object beside it is built for the holder, wherever that is.
+        (kept("fun mkn(k: i32): N { return N(k) }", "Two", "val n = N(5)\n val b = Two(n, mkn(1))"), "main", "Two"),
     ] {
         let (mut bodies, tcx) = built(&source);
         let body = body(&mut bodies, function);
@@ -297,6 +299,12 @@ fn a_holder_stays_in_its_own_arena_when_that_of_its_content_is_not_known() {
         (kept("fun mkn(k: i32): N { return N(k) }", "Box", "val n = mkn(5)\n val b = Box(n)"), "main", "Box"),
         (kept("", "Box", "val o = Box(N(5))\n val n = o.n\n val b = Box(n)"), "main", "Box"),
         (kept("", "Two", "val n = N(5)\n val m = N(5)\n val b = Two(n, m)"), "main", "Two"),
+        // What lies between the content and the holder in the age order: an arena, a scoped one, a call, a loop.
+        (kept("", "Box", "val n = N(5)\n val m = N(1)\n var seen: ArenaRef<N> = None\n seen = m\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val n = N(5)\n val t = N(1)\n val q: ArenaRef<N> = t\n val b = Box(n)"), "main", "Box"),
+        (kept("fun nothing(): i32 { return 0 }", "Box", "val n = N(5)\n val z = nothing()\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val n = N(5)\n var i = 0\n while (i < 1) {\n i = i + 1\n }\n val b = Box(n)"), "main", "Box"),
+        (kept("", "Box", "val n = N(5)\n for (i in 0..1) {\n }\n val b = Box(n)"), "main", "Box"),
     ] {
         let (mut bodies, _) = built(&source);
         assert!(!matches!(place_of(body(&mut bodies, function), holder), ArenaTarget::ObjectArena(_)), "{source}");
@@ -356,19 +364,32 @@ mod executables {
         run_all_modes("holder_of_content_from_elsewhere", include_str!("../programs/build/arena_refs/holder_of_content_from_elsewhere.bork"), 0);
     }
 
-    /// `peak_live_bytes` of a release build of `source`, which exits 0.
-    fn peak_live_bytes(source: &str) -> u64 {
+    /// Standard output and error of a release build of `source`, run with arena statistics; it exits 0.
+    fn run_release(source: &str) -> (String, String) {
         let dir = unique_scratch_dir("object_contents");
         let (input, bin) = (dir.join("main.bork"), dir.join("prog"));
         std::fs::write(&input, source).unwrap();
         let built = run_with_timeout(Command::new(env!("CARGO_BIN_EXE_bork")).args(["build", "-o"]).arg(&bin).arg(&input), Duration::from_secs(120)).unwrap();
         assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
         let run = run_with_timeout(Command::new(&bin).env("BORK_ARENA_STATS", "1"), Duration::from_secs(60)).unwrap();
-        let stderr = String::from_utf8_lossy(&run.stderr);
+        let (stdout, stderr) = (String::from_utf8_lossy(&run.stdout).into_owned(), String::from_utf8_lossy(&run.stderr).into_owned());
         assert_eq!(run.status.code(), Some(0), "{stderr}");
-        let peak = stderr.split_whitespace().find_map(|w| w.strip_prefix("peak_live_bytes=")).expect("arena stats").parse().unwrap();
         let _ = std::fs::remove_dir_all(dir);
-        peak
+        (stdout, stderr)
+    }
+
+    fn peak_live_bytes(source: &str) -> u64 {
+        run_release(source).1.split_whitespace().find_map(|w| w.strip_prefix("peak_live_bytes=")).expect("arena stats").parse().unwrap()
+    }
+
+    /// Placement policy, not a contract of the language: two holders of one `val` share its arena, and the counters belong
+    /// to the arena (docs/memory-model.md), so a reference to the first also counts the reference to the second. The leases
+    /// stay exact.
+    #[test]
+    fn holders_of_one_object_share_its_counters() {
+        let source = "class N { id: i32 }\nclass Box { n: N }\nfun main(): i32 {\n var keep: ArenaRef<Box> = None\n var other: ArenaRef<Box> = None\n if (true) {\n  val n = N(5)\n  val a = Box(n)\n  val b = Box(n)\n  keep = a\n  println(strongCount(keep))\n  other = b\n  println(strongCount(keep))\n }\n return 0\n}\n";
+        assert_eq!(run_release(source).0, "2\n3\n");
+        run_all_modes("holders_share_counters", source, 0);
     }
 
     /// A limit of the arena model, not a cost the language asks for: an object replaced in a field stays until its holder
@@ -401,16 +422,16 @@ mod executables {
         }
     }
 
-    /// Holders of one older object live as long as it does (docs/memory-model.md): accepted for now, to be judged again with
-    /// the reuse of loop memory (#607). Released with the content: forty owners one after another hold no more than twenty.
+    /// A holder built in a loop around an object from before the loop is not moved: every round's arenas lie between. It
+    /// retains nothing, and still loses its content where it outlives it (#574). The measurement is kept for #607.
     #[test]
-    fn holders_of_older_content_stay_until_it_dies() {
+    fn a_holder_in_a_loop_around_older_content_is_not_moved() {
         let program = |owners: u32| {
             format!("class N {{ id: i32 }}\nclass Box {{ n: N }}\nfun get(r: ArenaRef<Box>): i32 {{ return if val x = r {{ x.n.id }} else {{ 1 }} }}\nfun round(): i32 {{\n val n = N(5)\n var i = 0\n while (i < 100) {{\n  val b = Box(n)\n  val r: ArenaRef<Box> = b\n  val q = get(r)\n  i = i + 1\n }}\n return 0\n}}\nfun main(): i32 {{\n var j = 0\n while (j < {owners}) {{\n  val q = round()\n  j = j + 1\n }}\n return 0\n}}\n")
         };
-        assert_eq!(peak_live_bytes(&program(1)), 1616, "the accepted retention, and no more; less is good news for #607");
+        assert_eq!(peak_live_bytes(&program(1)), 32, "one holder and its content at a time");
         assert_eq!(peak_live_bytes(&program(20)), peak_live_bytes(&program(40)));
-        run_all_modes("holders_of_older_content", &program(20), 0);
+        run_all_modes("holders_in_a_loop", &program(20), 0);
     }
 
     /// Temporaries read while an object is built die with their iteration, whatever outlives the object.

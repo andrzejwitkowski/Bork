@@ -253,13 +253,6 @@ impl<'a> FnBuilder<'a> {
     /// Notes where the object bound to `local` comes from: a declaration whose literal is built for `sink`.
     pub(super) fn note_origin(&mut self, local: Local, value: &HirExpr, sink: &ArenaTarget) {
         self.origins.extend(self.origin(value, sink).map(|o| (local, o)));
-        let lasting = match &value.kind {
-            HirExprKind::Ident { name, .. } => self.lookup(name, span_of(value)).is_ok_and(|l| self.lasting_vals.contains(&l)),
-            _ => self.lasting.contains(&value.id),
-        };
-        if lasting {
-            self.lasting_vals.insert(local);
-        }
         let arena = match &value.kind {
             HirExprKind::Ident { name, .. } => self.lookup(name, span_of(value)).ok().and_then(|l| self.built_in.get(&l)),
             _ => self.allocated.get(&value.id),

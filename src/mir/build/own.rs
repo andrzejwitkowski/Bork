@@ -99,16 +99,21 @@ impl<'a> FnBuilder<'a> {
         }
     }
 
-    /// The arena of the one `val` with a lasting arena of its own whose object a construct takes (#604). Built beside it,
+    /// The arena of the one `val` whose object a construct takes, when that is the newest free arena (#604). Built in it,
     /// whoever keeps the holder keeps that content too, which no root could do: the content's arena is the older one (I1).
-    /// A parameter, a result, a field read or two different names leave the holder where it was.
+    /// With no arena made in between, the holder is as old against every other arena as one of its own would be, so no
+    /// reference changes between counted and weak. Anything else (a parameter, a result, a field read, two names, an
+    /// arena or a call since the `val`) leaves the holder where it was. Only the named content is covered: whatever else the
+    /// holder takes is kept, or not, as before.
     fn beside_content(&self, values: &[HirExpr], fields: &[HirClassField]) -> Option<ArenaTarget> {
         let mut names = Vec::new();
         self.named_content(values, fields, &mut names);
-        match names[..] {
-            [local] if self.lasting_vals.contains(&local) => Some(ArenaTarget::ObjectArena(local)),
-            _ => None,
+        let [local] = names[..] else { return None };
+        let mut arena = self.built_in.get(&local);
+        while let Some(ArenaTarget::ObjectArena(of)) = arena {
+            arena = self.built_in.get(of);
         }
+        matches!(arena, Some(ArenaTarget::Fresh(n)) if self.newest_arena == Some(Local(*n))).then_some(ArenaTarget::ObjectArena(local))
     }
 
     /// The arena a `Class(..)` / `Enum.V(..)` slot goes into, creating a dynamic one first when the plan says so.
@@ -126,7 +131,6 @@ impl<'a> FnBuilder<'a> {
                 // that one says.
                 if plan.lifetime_domain == LifetimeDomain::Program && !self.held.contains(&e.id) {
                     if let Some(arena) = self.beside_content(values, fields) {
-                        self.lasting.insert(e.id);
                         return arena;
                     }
                 }
@@ -140,9 +144,7 @@ impl<'a> FnBuilder<'a> {
                 self.stmt(StmtKind::ArenaCreateDynamic { dst, parent, scoped }, span, Some(e.id));
                 self.made_with.extend(self.innermost_pushed().map(|r| (dst, r)));
                 self.stmt(StmtKind::RegisterStrongRoot { owner, arena: dst }, span, Some(e.id));
-                if !scoped {
-                    self.lasting.insert(e.id);
-                }
+                self.newest_arena = (!scoped).then_some(dst);
                 ArenaTarget::Fresh(dst.0)
             }
         }
@@ -170,6 +172,7 @@ impl<'a> FnBuilder<'a> {
         let index = self.variant_index(enum_name, variant)?;
         let decl = self.mono.hir.enums.iter().find(|x| x.name == enum_name).expect("variant_index found it");
         let arena = self.construct_arena(e, fields, &decl.variants[index as usize].fields);
+        self.allocated.insert(e.id, arena.clone());
         self.note_held(fields, &decl.variants[index as usize].fields);
         let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
         let dst = self.temp(e.ty);

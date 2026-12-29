@@ -488,6 +488,10 @@ programs/build/arena_refs/holder_of_content_from_elsewhere.bork::of_a_field() ->
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::of_a_call() -> i32
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::assigned_later() -> i32
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::built_into_a_holder_of_two() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::watched_from_between() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::watcher() -> Watcher
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::watched_from_a_call() -> i32
+programs/build/arena_refs/holder_of_content_from_elsewhere.bork::a_holder_of_a_newer_reference() -> i32
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::main() -> i32
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::vecNew() -> Vec<T0>
 programs/build/arena_refs/holder_of_content_from_elsewhere.bork::vecWithCapacity(n: i32) -> Vec<T0>
@@ -521,7 +525,7 @@ programs/build/arena_refs/holder_outlives_older_content.bork::nested(k: i32) -> 
 programs/build/arena_refs/holder_outlives_older_content.bork::beside_a_new_one(k: i32) -> Two
 programs/build/arena_refs/holder_outlives_older_content.bork::twice(k: i32) -> Two
 programs/build/arena_refs/holder_outlives_older_content.bork::under_another_name(k: i32) -> Box
-programs/build/arena_refs/holder_outlives_older_content.bork::in_an_enum(k: i32) -> Wrapped
+programs/build/arena_refs/holder_outlives_older_content.bork::in_an_enum(k: i32) -> Scalar
 programs/build/arena_refs/holder_outlives_older_content.bork::in_an_enum_in_a_field(k: i32) -> Wrapped
 programs/build/arena_refs/holder_outlives_older_content.bork::from_a_callee() -> i32
 programs/build/arena_refs/holder_outlives_older_content.bork::without_a_call() -> i32
@@ -532,6 +536,7 @@ programs/build/arena_refs/holder_outlives_older_content.bork::the_same_twice() -
 programs/build/arena_refs/holder_outlives_older_content.bork::aliased() -> i32
 programs/build/arena_refs/holder_outlives_older_content.bork::enum_content() -> i32
 programs/build/arena_refs/holder_outlives_older_content.bork::enum_built_in_place() -> i32
+programs/build/arena_refs/holder_outlives_older_content.bork::of_a_placed_holder() -> i32
 programs/build/arena_refs/holder_outlives_older_content.bork::shared() -> i32
 programs/build/arena_refs/holder_outlives_older_content.bork::in_a_loop() -> i32
 programs/build/arena_refs/holder_outlives_older_content.bork::handed_on() -> i32

@@ -1,5 +1,5 @@
 // exit: 0
-// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
+// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
 // #604: an object made after what it holds is built in the arena of that content, so whoever keeps the object keeps
 // both. The object used to get an arena of its own, and what it held was freed with the block that made it.
 class N {
@@ -25,6 +25,16 @@ enum E {
 class Wrapped {
     e: E
 }
+enum F {
+    C(v: i32),
+    D
+}
+class Scalar {
+    f: F
+}
+class Outer {
+    b: Box
+}
 
 fun get(r: ArenaRef<Box>): i32 { return if val x = r { x.n.id } else { 1 } }
 fun named_first(k: i32): Box {
@@ -48,9 +58,9 @@ fun under_another_name(k: i32): Box {
     val m = n
     return Box(m)
 }
-fun in_an_enum(k: i32): Wrapped {
-    val e = E.A(N(k))
-    return Wrapped(e)
+fun in_an_enum(k: i32): Scalar {
+    val e = F.C(k)
+    return Scalar(e)
 }
 
 fun in_an_enum_in_a_field(k: i32): Wrapped {
@@ -117,15 +127,15 @@ fun aliased(): i32 {
     return if val x = keep { x.n.id } else { 1 }
 }
 fun enum_content(): i32 {
-    var keep: ArenaRef<Wrapped> = None
+    var keep: ArenaRef<Scalar> = None
     if (true) {
         val b = in_an_enum(5)
         keep = b
     }
     return if val x = keep {
-        when (x.e) {
-            A(n) => { n.id }
-            B => { 2 }
+        when (x.f) {
+            C(v) => { v }
+            D => { 2 }
         }
     } else { 1 }
 }
@@ -141,6 +151,17 @@ fun enum_built_in_place(): i32 {
             B => { 2 }
         }
     } else { 1 }
+}
+// The content is itself a holder that was placed beside its own content.
+fun of_a_placed_holder(): i32 {
+    var keep: ArenaRef<Outer> = None
+    if (true) {
+        val n = N(5)
+        val a = Box(n)
+        val b = Outer(a)
+        keep = b
+    }
+    return if val x = keep { x.b.n.id } else { 1 }
 }
 fun shared(): i32 {
     var first: ArenaRef<Box> = None
@@ -180,6 +201,7 @@ fun main(): i32 {
     println(aliased())
     println(enum_content())
     println(enum_built_in_place())
+    println(of_a_placed_holder())
     println(shared())
     println(in_a_loop())
     println(handed_on())

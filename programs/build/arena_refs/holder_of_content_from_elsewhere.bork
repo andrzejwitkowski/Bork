@@ -1,5 +1,5 @@
 // exit: 0
-// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
+// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n5\n
 // Controls for #604: content whose arena this body cannot know, because it is a parameter, a result, a field or
 // one of several. The holder keeps an arena of its own. Placing it beside such content aborted the first five.
 class N {
@@ -20,6 +20,13 @@ class Tagged {
 class Pair {
     t: Tagged
     c: N
+}
+class Watcher {
+    r: ArenaRef<Tagged>
+}
+class Watched {
+    n: N
+    r: ArenaRef<N>
 }
 
 fun wrap(n: N): Box { return Box(n) }
@@ -132,6 +139,42 @@ fun built_into_a_holder_of_two(): i32 {
     seen = None
     return if val x = keep { x.t.tag } else { 1 }
 }
+// A holder takes its content's place in the age order only when nothing lies between: age decides whether a reference
+// counts. Moving past such an arena turned the reference to the holder weak in the first two, and the holder's own
+// reference strong in the third.
+fun watched_from_between(): i32 {
+    var keep: ArenaRef<Watcher> = None
+    if (true) {
+        val n = N(1)
+        val w = Watcher(None)
+        val b = Tagged(n, 5)
+        w.r = b
+        keep = w
+    }
+    return if val x = keep { if val y = x.r { y.tag } else { 1 } } else { 2 }
+}
+fun watcher(): Watcher { return Watcher(None) }
+fun watched_from_a_call(): i32 {
+    var keep: ArenaRef<Watcher> = None
+    if (true) {
+        val n = N(1)
+        val w = watcher()
+        val b = Tagged(n, 5)
+        w.r = b
+        keep = w
+    }
+    return if val x = keep { if val y = x.r { y.tag } else { 1 } } else { 2 }
+}
+fun a_holder_of_a_newer_reference(): i32 {
+    var keep: ArenaRef<Watched> = None
+    val n = N(1)
+    if (true) {
+        val t = N(7)
+        val b = Watched(n, t)
+        keep = b
+    }
+    return if val x = keep { if val y = x.r { y.id } else { 5 } } else { 2 }
+}
 fun main(): i32 {
     println(unread_after_the_block())
     println(read_inside_the_block())
@@ -144,5 +187,8 @@ fun main(): i32 {
     println(of_a_call())
     println(assigned_later())
     println(built_into_a_holder_of_two())
+    println(watched_from_between())
+    println(watched_from_a_call())
+    println(a_holder_of_a_newer_reference())
     return 0
 }

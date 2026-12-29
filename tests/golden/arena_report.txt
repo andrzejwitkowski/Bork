@@ -3509,6 +3509,44 @@ Arenas
 │   ├── IfValSome
 │   │   └── x [Borrow ← presence guard]
 │   └── IfValNone
+├── fun watched_from_between
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   ├── n [Local]
+│   │   ├── w [Local]
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun watcher
+├── fun watched_from_a_call
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   ├── n [Local]
+│   │   ├── w [Local]
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
+├── fun a_holder_of_a_newer_reference
+│   ├── keep [Local]
+│   ├── n [Local]
+│   ├── IfThen
+│   │   ├── t [Local]
+│   │   ├── b [Local]
+│   │   └── n [Shared ← fun a_holder_of_a_newer_reference]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   ├── IfValSome
+│   │   │   └── y [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── IfValNone
 ├── fun main
 │   └── Closure
 ├── fun vecNew (compacted 1 brace)
@@ -3732,7 +3770,7 @@ Arenas
 │   ├── IfValSome
 │   │   ├── x [Borrow ← presence guard]
 │   │   ├── MatchArm
-│   │   │   └── n [Borrow ← pattern binding]
+│   │   │   └── v [Local]
 │   │   └── MatchArm
 │   └── IfValNone
 ├── fun enum_built_in_place
@@ -3744,6 +3782,15 @@ Arenas
 │   │   ├── MatchArm
 │   │   │   └── n [Borrow ← pattern binding]
 │   │   └── MatchArm
+│   └── IfValNone
+├── fun of_a_placed_holder
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   ├── n [Local]
+│   │   ├── a [Local]
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   └── x [Borrow ← presence guard]
 │   └── IfValNone
 ├── fun shared
 │   ├── first [Local]
