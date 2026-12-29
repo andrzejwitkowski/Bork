@@ -244,10 +244,10 @@ mod executables {
     #[test]
     fn replaced_content_stays_until_its_holder_dies() {
         let program = |rounds: u32| {
-            format!("class N {{ id: i32 }}\nclass Box {{ n: N }}\nfun main(): i32 {{\n val b = Box(N(0))\n val r: ArenaRef<Box> = b\n var i = 0\n while (i < {rounds}) {{\n  b.n = N(i)\n  val q: ArenaRef<N> = b.n\n  i = i + 1\n }}\n return if val x = r {{ x.n.id - {rounds} + 1 }} else {{ 1 }}\n}}\n")
+            format!("class N {{ id: i32 }}\nclass Box {{ n: N }}\nfun main(): i32 {{\n val b = Box(N(0))\n val r: ArenaRef<Box> = b\n var i = 0\n while (i < {rounds}) {{\n  b.n = N(i)\n  val q: ArenaRef<N> = b.n\n  i = i + 1\n }}\n b.n = N(5)\n return if val x = r {{ x.n.id - 5 }} else {{ 1 }}\n}}\n")
         };
         let (ten, hundred) = (peak_live_bytes(&program(10)), peak_live_bytes(&program(100)));
-        assert!(ten <= 208 && hundred <= 1648, "more than the accepted retention: {ten} and {hundred} bytes");
+        assert_eq!((ten, hundred), (208, 1648), "the accepted retention, and no more; less is good news for docs/memory-model.md");
     }
 
     /// Temporaries read while an object is built die with their iteration, whatever outlives the object.
