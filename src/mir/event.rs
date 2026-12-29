@@ -560,16 +560,16 @@ impl TermKind {
             TermKind::Switch { value, cases: _, otherwise: _ } => operand(value, Depth::Target, f),
             // The pattern tests; which of them run depends on the arm taken.
             TermKind::Match { scrutinee, arms: _ } => f(Event::Read { from: Src::Place(scrutinee), depth: Depth::Target }),
-            // `ret_origin` is a claim of the planner, `ret_borrows` and `vec_method` are facts about the callee: not events.
-            TermKind::Call { callee, args, hidden, dest, target: _, ret_borrows: _, vec_method: _, ret_origin: _ } => call(Callee::Named(callee), args, hidden, dest, f),
-            TermKind::CallClosure { callee, args, hidden, dest, target: _ } => {
-                operand(callee, Depth::Target, f);
-                call(Callee::Value(callee), args, hidden, dest, f);
+            TermKind::Call { callee: _, args: _, hidden: _, dest: _, target: _, ret_borrows: _, vec_method: _, ret_origin: _ } | TermKind::CallClosure { callee: _, args: _, hidden: _, dest: _, target: _ } => {
+                if let Some(call) = self.invocation() {
+                    call_events(call, f);
+                }
             }
         }
     }
 
-    /// The call this terminator makes, if it is one.
+    /// The call this terminator makes, if it is one: the one place that reads a call off the syntax. What a call does is [`TermKind::events`].
+    /// `ret_origin` is a claim of the planner, `ret_borrows` and `vec_method` are facts about the callee: not part of it.
     pub fn invocation(&self) -> Option<Call<'_>> {
         match self {
             TermKind::Call { callee, args, hidden, dest, target: _, ret_borrows: _, vec_method: _, ret_origin: _ } => Some(Call { callee: Callee::Named(callee), args, hidden, dest }),
@@ -619,7 +619,10 @@ impl TermKind {
     }
 }
 
-fn call<'a>(callee: Callee<'a>, args: &'a [Operand], hidden: &'a [ArenaTarget], dest: &'a Place, f: &mut impl FnMut(Event<'a>)) {
+fn call_events<'a>(Call { callee, args, hidden, dest }: Call<'a>, f: &mut impl FnMut(Event<'a>)) {
+    if let Callee::Value(closure) = callee {
+        operand(closure, Depth::Target, f);
+    }
     for a in args {
         operand(a, Depth::Target, f);
     }
