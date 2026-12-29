@@ -8,6 +8,7 @@ use super::objects::Held;
 use super::{carries, Fact, Facts, LeaseOwner, Origins, Owner, Pass, State};
 use crate::hir::{CaptureMode, NodeId};
 use crate::mir::body::*;
+use crate::mir::event::{Event, Slot, Src, WriteKind};
 use crate::mir::lease::class_handle_slot;
 use crate::ty::{TyCtx, TyId};
 
@@ -170,16 +171,42 @@ fn into_holder(f: &Fact) -> Option<(NodeId, Vec<NodeId>)> {
 
 /// `(source, destination)` when the statement copies what a whole local holds into another whole local.
 fn copied(body: &Body, tcx: &TyCtx, k: &StmtKind) -> Option<(Local, Local)> {
-    let (dst, src) = match k {
-        StmtKind::Assign(d, Rvalue::Use(o)) => (d, o.place()?),
-        StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } | StmtKind::CopyInto { dst, src, .. } | StmtKind::Promote { dst, src, .. } => (dst, src),
-        StmtKind::Ref(RefOp::Clone { dst, src }) => (dst, src.place()?),
-        StmtKind::Ref(RefOp::MoveOut { dst, src }) => (dst, src),
-        StmtKind::Ref(RefOp::Rehome { dst, value, .. }) => (dst, value.place()?),
-        StmtKind::Ref(RefOp::Store { slot, value, .. }) => (slot, value.place()?),
-        _ => return None,
-    };
-    replaces(body, tcx, dst).then_some((src.local, dst.local))
+    let mut found = None;
+    k.events(&mut |e| {
+        let Event::Write { to: Slot::Place(dst), from: Some(from), kind } = e else { return };
+        let src = match from {
+            Src::Place(p) => Some(p),
+            Src::Op(o) => o.place(),
+            Src::Cell(_) | Src::Ret => None,
+        };
+        let copies = match kind {
+            WriteKind::Assign
+            | WriteKind::Move
+            | WriteKind::Borrow { .. }
+            | WriteKind::CopyInto
+            | WriteKind::Promote
+            | WriteKind::Clone
+            | WriteKind::MoveOut
+            | WriteKind::Rehome
+            | WriteKind::Store => true,
+            WriteKind::Zero
+            | WriteKind::Cast
+            | WriteKind::Rvalue
+            | WriteKind::Slice
+            | WriteKind::Bind
+            | WriteKind::Alloc { .. }
+            | WriteKind::Env { .. }
+            | WriteKind::Create
+            | WriteKind::Intrinsic(_)
+            | WriteKind::Computed
+            | WriteKind::Observed
+            | WriteKind::CallResult => false,
+        };
+        if let Some(src) = src.filter(|_| copies && replaces(body, tcx, dst)) {
+            found = Some((src.local, dst.local));
+        }
+    });
+    found
 }
 
 /// Who holds what, as the last round left it: built once a round, so a walk costs what it reaches.
@@ -484,6 +511,36 @@ mod tests {
     use super::*;
     use crate::mir::plan::objects::Identity;
     use crate::mir::plan::{derive_memory_plan, proves, settle, ArenaClass, LifetimeDomain};
+
+    /// The copy classifier of before #572: the events must give the same pairs.
+    fn old_copied(body: &Body, tcx: &TyCtx, k: &StmtKind) -> Option<(Local, Local)> {
+        let (dst, src) = match k {
+            StmtKind::Assign(d, Rvalue::Use(o)) => (d, o.place()?),
+            StmtKind::Move { dst, src } | StmtKind::Borrow { dst, src, .. } | StmtKind::CopyInto { dst, src, .. } | StmtKind::Promote { dst, src, .. } => (dst, src),
+            StmtKind::Ref(RefOp::Clone { dst, src }) => (dst, src.place()?),
+            StmtKind::Ref(RefOp::MoveOut { dst, src }) => (dst, src),
+            StmtKind::Ref(RefOp::Rehome { dst, value, .. }) => (dst, value.place()?),
+            StmtKind::Ref(RefOp::Store { slot, value, .. }) => (slot, value.place()?),
+            _ => return None,
+        };
+        replaces(body, tcx, dst).then_some((src.local, dst.local))
+    }
+
+    #[test]
+    fn what_a_statement_copies_is_what_it_was() {
+        let mut copies = 0;
+        crate::mir::event::tests::typed(|tcx, _, body| {
+            crate::mir::event::tests::typed_product(
+                |k| {
+                    let now = copied(body, tcx, k);
+                    copies += usize::from(now.is_some());
+                    assert_eq!(now, old_copied(body, tcx, k), "{k:?}");
+                },
+                |_| {},
+            );
+        });
+        assert!(copies > 0);
+    }
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(format!("{}/tests/fixtures/closure_writes/{name}.bork", env!("CARGO_MANIFEST_DIR"))).unwrap_or_else(|e| panic!("{name}: {e}"))

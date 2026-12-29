@@ -655,7 +655,7 @@ fun main(): i32 {\n    var h = Holder(N(1), 2)\n    return keep(&rw h, N(2), 3)\
 
 /// A body with enough locals for every instance, and the types to give the source and the destination: what a place is typed as decides which
 /// field, if any, a write of it names.
-fn typed(mut f: impl FnMut(&TyCtx, &crate::mir::Summaries, &Body)) {
+pub(in crate::mir) fn typed(mut f: impl FnMut(&TyCtx, &crate::mir::Summaries, &Body)) {
     let mut c = crate::frontend::check(TYPED);
     assert!(c.is_ok(), "{:?}", c.diagnostics);
     let (hir, report) = (c.hir.take().unwrap(), c.report.take().unwrap());
@@ -679,7 +679,7 @@ fn typed(mut f: impl FnMut(&TyCtx, &crate::mir::Summaries, &Body)) {
 }
 
 /// The product with every terminator also calling a callee the summaries know.
-fn typed_product(mut stmt: impl FnMut(&StmtKind), mut term: impl FnMut(&TermKind)) {
+pub(in crate::mir) fn typed_product(mut stmt: impl FnMut(&StmtKind), mut term: impl FnMut(&TermKind)) {
     product_stmts(&mut stmt);
     product_terms(|t| {
         term(t);
