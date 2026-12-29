@@ -2083,91 +2083,73 @@ fn compute_contained_fields(
 // place; CopyInto/Promote; Rvalue::Closure (captures not audited); SlotStore/SlotTake/SlotDrop/BufGrow/SegGrow;
 // CallClosure; a Call to a callee absent from `field_preserving` (unknown, external, duplicate, recursive).
 
-/// Reading is preserving; moving out of a projected place mutates the field or slot it names.
-fn operand_preserves(op: &Operand) -> bool {
-    match op {
-        Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => true,
-        Operand::Move(p) => p.is_bare(),
-    }
-}
-
-fn rvalue_preserves_fields(r: &Rvalue) -> bool {
-    match r {
-        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_preserves(a),
-        Rvalue::Binary(_, a, b) => operand_preserves(a) && operand_preserves(b),
-        Rvalue::Len(_) => true,
-        Rvalue::Slice { base, lo, hi } => operand_preserves(base) && operand_preserves(lo) && operand_preserves(hi),
-        Rvalue::Closure { .. } => false,
-    }
-}
-
-fn ref_op_preserves_fields(op: &RefOp) -> bool {
-    match op {
-        RefOp::Create { dst, object, .. } => dst.is_bare() && operand_preserves(object),
-        RefOp::Clone { dst, src } => dst.is_bare() && operand_preserves(src),
-        RefOp::Rehome { dst, value, .. } => dst.is_bare() && operand_preserves(value),
-        RefOp::Store { slot, value, .. } => slot.is_bare() && operand_preserves(value),
-        RefOp::MoveOut { dst, src } => dst.is_bare() && src.is_bare(),
-        RefOp::Drop(v) => v.place().is_none_or(Place::is_bare),
-        RefOp::Eq { dst, lhs, rhs } => dst.is_bare() && operand_preserves(lhs) && operand_preserves(rhs),
-        RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => dst.is_bare() && operand_preserves(value),
-    }
-}
-
-fn intrinsic_preserves_fields(op: IntrinsicOp) -> bool {
-    match op {
-        IntrinsicOp::PrintInt
-        | IntrinsicOp::PrintlnInt
-        | IntrinsicOp::PrintStr
-        | IntrinsicOp::PrintlnStr
-        | IntrinsicOp::StringEq
-        | IntrinsicOp::Utf8Valid
-        | IntrinsicOp::StrongCount
-        | IntrinsicOp::WeakCount
-        | IntrinsicOp::BufAlloc
-        | IntrinsicOp::BufEmpty
-        | IntrinsicOp::BufCap
-        | IntrinsicOp::SlotLoad
-        | IntrinsicOp::SlotView
-        | IntrinsicOp::SlotViewRw
-        | IntrinsicOp::ArenaOf
-        | IntrinsicOp::StringFromUtf8
-        | IntrinsicOp::Concat => true,
-        IntrinsicOp::SlotStore | IntrinsicOp::SlotTake | IntrinsicOp::SlotDrop | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow => false,
+/// Whether one event keeps every class field as it was: reading does; writing to a projected place, taking out of one, `CopyInto`, `Promote`, a
+/// closure value and a change to a buffer slot do not.
+fn event_preserves_fields(e: Event<'_>) -> bool {
+    match e {
+        Event::Write { to, from, kind } => {
+            let bare = match to {
+                Slot::Place(p) => p.is_bare(),
+                Slot::Local(_) | Slot::Env(_) => true,
+                Slot::Cell(_) => false,
+            };
+            match kind {
+                WriteKind::CopyInto | WriteKind::Promote | WriteKind::Env { .. } => false,
+                WriteKind::Borrow { rw } => bare && (!rw || matches!(from, Some(Src::Place(p)) if p.is_bare())),
+                WriteKind::Zero
+                | WriteKind::Assign
+                | WriteKind::Move
+                | WriteKind::Cast
+                | WriteKind::Rvalue
+                | WriteKind::Slice
+                | WriteKind::Bind
+                | WriteKind::Alloc { .. }
+                | WriteKind::Create
+                | WriteKind::Clone
+                | WriteKind::MoveOut
+                | WriteKind::Rehome
+                | WriteKind::Store
+                | WriteKind::Intrinsic(_)
+                | WriteKind::Computed
+                | WriteKind::Observed
+                | WriteKind::CallResult => bare,
+            }
+        }
+        Event::Consume { from, .. } => match from {
+            Src::Op(o) => o.place().is_none_or(Place::is_bare),
+            Src::Place(p) => p.is_bare(),
+            Src::Cell(_) => false,
+            Src::Ret => true,
+        },
+        Event::Lease(LeaseOp::Register { slot: Slot::Place(p), .. }, _) => p.is_bare(),
+        Event::Lease(LeaseOp::Unlink { of: Of::Emptied(Slot::Cell(_)), .. }, _) => false,
+        Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().is_none_or(Place::is_bare),
+        Event::Lease(..) | Event::Read { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Observe(_) | Event::Invoke { .. } | Event::Nothing(_) => true,
     }
 }
 
 pub(super) fn stmt_preserves_fields(s: &StmtKind) -> bool {
-    match s {
-        StmtKind::StorageLive(_)
-        | StmtKind::StorageDead(_)
-        | StmtKind::RegionEnter(_)
-        | StmtKind::RegionExit(_)
-        | StmtKind::RegionReset { .. }
-        | StmtKind::ArenaCreateDynamic { .. }
-        | StmtKind::ObservationRegister { .. }
-        | StmtKind::ObservationRelease(_)
-        | StmtKind::RegisterStrongRoot { .. }
-        | StmtKind::CollectionSafepoint => true,
-        StmtKind::Observe { value, .. } => operand_preserves(value),
-        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place.is_bare(),
-        StmtKind::Borrow { dst, src, rw } => dst.is_bare() && (!*rw || src.is_bare()),
-        StmtKind::Move { dst, src } => dst.is_bare() && src.is_bare(),
-        StmtKind::Assign(dst, r) => dst.is_bare() && rvalue_preserves_fields(r),
-        StmtKind::Ref(op) => ref_op_preserves_fields(op),
-        StmtKind::Intrinsic { dst, op, args, .. } => dst.as_ref().is_none_or(Place::is_bare) && intrinsic_preserves_fields(*op) && args.iter().all(operand_preserves),
-        StmtKind::CopyInto { .. } | StmtKind::Promote { .. } => false,
-    }
+    let mut kept = true;
+    s.events(&mut |e| kept &= event_preserves_fields(e));
+    kept
 }
 
 /// Whether a terminator keeps every class field as it was: a `Call` only to a `field_preserving` callee, with preserving
 /// arguments and a bare destination (a projected one is a field write `block` does not apply to `fo`). Shared by the
 /// summary and the caller's transfer, so the two cannot disagree.
 pub(super) fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
-    match t {
-        TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => true,
-        TermKind::Call { callee, args, dest, .. } => dest.is_bare() && sums.preserves_field_owners(callee) && args.iter().all(operand_preserves),
-        TermKind::CallClosure { .. } => false,
+    let mut kept = true;
+    let mut called = None;
+    t.events(&mut |e| match e {
+        Event::Invoke { callee, dest, .. } => called = Some((callee, dest)),
+        e @ (Event::Read { .. } | Event::Consume { .. } | Event::Write { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Lease(..) | Event::Observe(_) | Event::Nothing(_)) => {
+            kept &= event_preserves_fields(e)
+        }
+    });
+    match called {
+        None => true,
+        Some((Callee::Value(_), _)) => false,
+        Some((Callee::Named(callee), dest)) => kept && dest.is_bare() && sums.preserves_field_owners(callee),
     }
 }
 

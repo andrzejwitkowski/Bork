@@ -705,3 +705,21 @@ fn field_effects_are_what_they_were() {
     });
     assert!(named > 0, "no instance writes a field the classifier can name");
 }
+
+#[test]
+fn field_preservation_is_what_it_was() {
+    use crate::mir::lease::{stmt_preserves_fields, term_preserves_fields};
+    let (mut kept, mut lost) = (0, 0);
+    typed(|_, sums, _| {
+        assert!(sums.preserves_field_owners("keep"), "a callee that keeps fields");
+        typed_product(
+            |k| {
+                let now = stmt_preserves_fields(k);
+                *(if now { &mut kept } else { &mut lost }) += 1;
+                assert_eq!(now, old::stmt_preserves_fields(k), "{k:?}");
+            },
+            |t| assert_eq!(term_preserves_fields(t, sums), old::term_preserves_fields(t, sums), "{t:?}"),
+        );
+    });
+    assert!(kept > 0 && lost > 0);
+}
