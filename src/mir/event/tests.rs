@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::body::*;
-use super::access::{self, Access, World};
+use super::access::{self, name as path, value as operand, Access, World};
 use super::old;
 use super::*;
 use crate::hir::CaptureMode;
@@ -247,8 +247,8 @@ fn every_binding_and_result_is_on_one_edge() {
         let mut written = vec![];
         for i in 0..t.edge_count() {
             t.edge_events(i, &mut |e| {
-                if let Event::Write { to, .. } = e {
-                    written.push((i, format!("{to:?}")));
+                if matches!(e, Event::Write { .. }) {
+                    written.push(i);
                 }
             });
         }
@@ -258,7 +258,7 @@ fn every_binding_and_result_is_on_one_edge() {
             TermKind::Call { target, .. } | TermKind::CallClosure { target, .. } => target.iter().map(|_| 0).collect(),
             _ => vec![],
         };
-        assert_eq!(written.iter().map(|w| w.0).collect::<Vec<_>>(), want, "{t:?}");
+        assert_eq!(written, want, "{t:?}");
     });
 }
 
@@ -303,21 +303,6 @@ fn the_sequence_of_every_variant_is_the_golden_one() {
 }
 
 // --- the access oracle ---
-
-/// The concrete log an analysis that believes the events would expect, by the documented rules.
-fn path(p: &Place) -> String {
-    p.proj.iter().fold(format!("_{}", p.local.0), |at, x| match x {
-        Proj::Field(i) => format!("{at}.{i}"),
-        Proj::Deref => format!("{at}*"),
-        Proj::Variant(i) => format!("{at}@{i}"),
-        Proj::Some => format!("{at}?"),
-        Proj::Index(o) => format!("{at}[{}]", operand(o)),
-    })
-}
-
-fn operand(o: &Operand) -> String {
-    o.place().map_or_else(|| "const".to_string(), path)
-}
 
 /// The rule of the dictionary: an event on a place includes the reads of its base handles and index operands, however often the place is named.
 fn bases(p: &Place, out: &mut Vec<Access>) {
@@ -373,6 +358,7 @@ fn holds(w: &World, c: When<'_>) -> bool {
     }
 }
 
+/// The concrete log an analysis that believes the events would expect, by the documented rules.
 fn expected(events: &[Event<'_>], w: &World) -> Vec<Access> {
     let mut log = vec![];
     for &e in events {
@@ -514,15 +500,9 @@ fn worlds() -> Vec<World> {
 
 /// The statements the oracle can be asked about: none that nothing lowers, and intrinsics as the builder writes them.
 fn lowered_stmts() -> Vec<StmtKind> {
-    let mut out = vec![];
-    let ty = some_ty();
-    for (sx, dx) in shapes().iter().flat_map(|s| shapes().into_iter().map(move |d| (s.clone(), d))) {
-        let (s, d) = (place(1, sx), place(2, dx));
-        for o in forms(&s) {
-            let o2 = Operand::Copy(Place::local(l(30)));
-            out.extend(stmts(&s, &o, &o2, &d, &ArenaTarget::ObjectArena(l(4)), ty).into_iter().filter(|k| access::lowered(k)));
-        }
-    }
+    let (ty, mut out) = (some_ty(), vec![]);
+    let (o2, arena) = (Operand::Copy(Place::local(l(30))), ArenaTarget::ObjectArena(l(4)));
+    each_instance(|s, o, _, d, _| out.extend(stmts(s, o, &o2, d, &arena, ty).into_iter().filter(access::lowered)));
     out
 }
 
@@ -568,7 +548,7 @@ fn the_oracle_agrees_with_every_edge() {
                 t.edge_events(edge, &mut |e| events.push(e));
             }
             let w = worlds()[0];
-            let (said, done) = (expected(&events, &w), access::term(t, edge, &w));
+            let (said, done) = (expected(&events, &w), access::term(t, edge));
             assert_eq!(normal(&said), normal(&done), "{t:?} on edge {edge}\n events: {said:?}\n lowered: {done:?}");
         }
     });
@@ -598,38 +578,53 @@ fn every_allowed_difference_is_one() {
     assert_eq!(seen.keys().copied().collect::<Vec<_>>(), ["buffer glue", "constant closure", "count pins", "plain captures", "slice hi", "view receiver"]);
 }
 
-/// Each event that the lowering shows matters: without it, or with it after the next effect, some world disagrees.
+/// Events no log shows: nothing happens, or the dictionary names what the lowering never touches (the named differences).
+fn shows_nothing(k: &StmtKind, e: &Event<'_>) -> bool {
+    match (k, e) {
+        (_, Event::Nothing(_)) => true,
+        (StmtKind::Assign(_, Rvalue::Slice { hi, .. }), Event::Read { from: Src::Op(o), .. } | Event::Consume { from: Src::Op(o), .. }) => std::ptr::eq(*o, hi),
+        (StmtKind::Intrinsic { op: IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, args, .. }, Event::Read { from: Src::Op(o), .. } | Event::Consume { from: Src::Op(o), .. }) => std::ptr::eq(*o, &args[0]),
+        (StmtKind::Assign(_, Rvalue::Closure { captures, .. }), Event::Arena(ArenaEvent::Name(_))) => captures.is_empty(),
+        _ => false,
+    }
+}
+
+/// An event that changes something, so that its place in the sequence is part of what is claimed.
+fn is_effect(e: &Event<'_>) -> bool {
+    !matches!(e, Event::Read { .. } | Event::Consume { .. } | Event::Expose { .. } | Event::Nothing(_) | Event::Arena(ArenaEvent::Name(_)))
+}
+
+/// Every event matters to the oracle: without it some world disagrees, and two effects in a row cannot change places.
 #[test]
 fn a_missing_or_late_event_is_noticed() {
     let (s, d) = (place(1, vec![Proj::Field(0)]), place(2, vec![Proj::Field(1)]));
     let (o, o2) = (Operand::Move(s.clone()), Operand::Copy(Place::local(l(30))));
-    for k in stmts(&s, &o, &o2, &d, &ArenaTarget::ObjectArena(l(4)), some_ty()).into_iter().filter(|k| access::lowered(k)) {
+    for mut k in stmts(&s, &o, &o2, &d, &ArenaTarget::ObjectArena(l(4)), some_ty()).into_iter().filter(access::lowered) {
+        // Operands that differ, so that a log says which read is gone.
+        let third = Operand::Copy(Place::local(l(31)));
+        match &mut k {
+            StmtKind::Assign(_, Rvalue::Slice { hi, .. }) => *hi = third,
+            StmtKind::Intrinsic { args, .. } => args[2] = third,
+            _ => {}
+        }
         let events = events_of(&k);
         assert!(!events.is_empty(), "{k:?}");
         let noticed = |e: &[Event<'_>]| worlds().iter().any(|w| disagreement(&k, e, w).is_some());
         for i in 0..events.len() {
-            // What no log shows: nothing happens, and what a named difference takes away.
-            let hidden = matches!(events[i], Event::Nothing(_))
-                || worlds().iter().all(|w| {
-                    let mut without = events.clone();
-                    without.remove(i);
-                    let (mut a, mut b, mut done, mut done2) = (expected(&events, w), expected(&without, w), access::stmt(&k, w), access::stmt(&k, w));
-                    allow(&k, w, &mut a, &mut done);
-                    allow(&k, w, &mut b, &mut done2);
-                    normal(&a) == normal(&b)
-                });
-            if hidden {
-                continue;
-            }
             let mut without = events.clone();
             without.remove(i);
-            assert!(noticed(&without), "{k:?}: nothing notices that {:?} is gone", events[i]);
+            assert_eq!(noticed(&without), !shows_nothing(&k, &events[i]), "{k:?}: without {:?}", events[i]);
         }
         for i in 1..events.len() {
+            let (a, b) = (events[i - 1], events[i]);
+            // The two ends of a condition never happen together.
+            let exclusive = matches!((a, b), (Event::Lease(_, When::Strong(_)), Event::Lease(_, When::NotStrong(_))));
+            if !is_effect(&a) || !is_effect(&b) || exclusive {
+                continue;
+            }
             let mut swapped = events.clone();
             swapped.swap(i - 1, i);
-            let changes = worlds().iter().any(|w| normal(&expected(&events, w)) != normal(&expected(&swapped, w)));
-            assert!(!changes || noticed(&swapped), "{k:?}: nothing notices that {:?} comes before {:?}", events[i], events[i - 1]);
+            assert!(noticed(&swapped), "{k:?}: nothing notices that {b:?} comes before {a:?}");
         }
     }
 }

@@ -8,7 +8,7 @@ use super::objects::Held;
 use super::{carries, Fact, Facts, LeaseOwner, Origins, Owner, Pass, State};
 use crate::hir::{CaptureMode, NodeId};
 use crate::mir::body::*;
-use crate::mir::event::{Event, Slot, Src, WriteKind};
+use crate::mir::event::{Event, Slot, WriteKind};
 use crate::mir::lease::class_handle_slot;
 use crate::ty::{TyCtx, TyId};
 
@@ -174,11 +174,6 @@ fn copied(body: &Body, tcx: &TyCtx, k: &StmtKind) -> Option<(Local, Local)> {
     let mut found = None;
     k.events(&mut |e| {
         let Event::Write { to: Slot::Place(dst), from: Some(from), kind } = e else { return };
-        let src = match from {
-            Src::Place(p) => Some(p),
-            Src::Op(o) => o.place(),
-            Src::Cell(_) | Src::Ret => None,
-        };
         let copies = match kind {
             WriteKind::Assign
             | WriteKind::Move
@@ -202,7 +197,7 @@ fn copied(body: &Body, tcx: &TyCtx, k: &StmtKind) -> Option<(Local, Local)> {
             | WriteKind::Observed
             | WriteKind::CallResult => false,
         };
-        if let Some(src) = src.filter(|_| copies && replaces(body, tcx, dst)) {
+        if let Some(src) = from.place().filter(|_| copies && replaces(body, tcx, dst)) {
             found = Some((src.local, dst.local));
         }
     });

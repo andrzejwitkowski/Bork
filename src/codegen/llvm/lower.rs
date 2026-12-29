@@ -1927,7 +1927,7 @@ mod tests {
         assert_eq!(field, [same[0], same[1] + 1, same[2] + 1, same[3]], "a field as the source keeps its rehome");
     }
 
-    /// Every operation on references and buffers that `mir::event` claims an order for (#572).
+    /// Operations on references and buffers that `mir::event` claims an order for (#572).
     const EVENT_ORDERS: &str = r#"
 class N { id: i32 }
 class H { r: ArenaRef<N> }
@@ -1976,10 +1976,13 @@ fun main(): i32 { return make(1) }
     /// The events of `mir::event` for these operations and the access oracle say this order; here is the lowering saying it.
     #[test]
     fn reference_and_buffer_operations_run_in_the_order_their_events_claim() {
-        let checked = check(EVENT_ORDERS);
-        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
-        let (mono, tcx) = monomorphized(&checked);
-        let ir = super::super::emit_module(&Context::create(), &mono, &tcx).expect("emit").print_to_string().to_string();
+        let emitted = |source: &str| {
+            let checked = check(source);
+            assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+            let (mono, tcx) = monomorphized(&checked);
+            super::super::emit_module(&Context::create(), &mono, &tcx).expect("emit").print_to_string().to_string()
+        };
+        let ir = emitted(EVENT_ORDERS);
         let claims: [(&str, &str, &[&str]); 8] = [
             ("the count is read after its operand is released", "@bork.make(", &["bork_arena_count_lease_retain", "bork_ref_drop_value_ptr", "bork_arena_strong_count", "bork_arena_count_lease_release"]),
             ("a fresh store zeroes the slot, then stores", "@bork.make(", &["bork_arena_alloc", "zero", "bork_ref_store_take_ptr", "bork_arena_register_ref_drop"]),
@@ -1997,11 +2000,7 @@ fun main(): i32 { return make(1) }
         assert!(calls_of(&ir, "Vec.push<").contains(&"bork_ref_store_take_ptr"), "a slot store of a `Ref` is a store");
 
         // A kept handle: a strong one goes on as it is, any other is made anew and the one given is dropped.
-        let kept = include_str!("../../../programs/build/arena_refs/chained_loop_cleanup.bork");
-        let checked = check(kept);
-        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
-        let (mono, tcx) = monomorphized(&checked);
-        let ir = super::super::emit_module(&Context::create(), &mono, &tcx).expect("emit").print_to_string().to_string();
+        let ir = emitted(include_str!("../../../programs/build/arena_refs/chained_loop_cleanup.bork"));
         assert!(ir.contains("br i1 %ref.is_strong, label %ref.keep.done, label %ref.keep.make"), "the kind decides");
         let make = ir.split("\nref.keep.make:").nth(1).and_then(|t| t.split("br label %ref.keep.done").next()).expect("the block that makes a handle");
         let (made, dropped) = (make.find("@bork_ref_rehome_out("), make.find("@bork_ref_drop_value_ptr("));

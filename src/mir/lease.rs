@@ -1035,12 +1035,8 @@ pub(super) fn read_only_captures(body: &Body, tcx: &TyCtx) -> Vec<bool> {
                 mark(src.local);
             }
         }
-        Event::Consume { from, .. } => match from {
-            Src::Op(o) => o.place().into_iter().for_each(|p| mark(p.local)),
-            Src::Place(p) => mark(p.local),
-            Src::Cell(c) => c.buf.place().into_iter().for_each(|p| mark(p.local)),
-            Src::Ret => {}
-        },
+        Event::Consume { from: Src::Cell(c), .. } => c.buf.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Consume { from, .. } => from.place().into_iter().for_each(|p| mark(p.local)),
         Event::Read { from: Src::Cell(Cell { buf, at: At::Lend(_) }), .. } => buf.place().into_iter().for_each(|p| mark(p.local)),
         Event::Expose { capture, .. } => capture.place().into_iter().for_each(|p| mark(p.local)),
         Event::Arena(ArenaEvent::Dynamic(l) | ArenaEvent::Again { dst: l, .. }) => mark(l),
@@ -1490,7 +1486,7 @@ fn build_final_summaries(
 
 /// #489: canonical field identity for a single-step class-field projection (`x.f` or `(*x).f`).
 /// Anything else (bare, nested, index, variant, unknown class) returns `None`.
-pub(super) fn class_field_id(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> Option<FieldId> {
+fn class_field_id(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> Option<FieldId> {
     let ([Proj::Field(i)] | [Proj::Deref, Proj::Field(i)]) = p.proj.as_slice() else { return None };
     let class = crate::mono::class_instance_name(tcx, tcx.deref_ty(body.local(p.local)?.ty))?;
     Some(FieldId { class: sums.key(&class), index: *i })
@@ -1549,8 +1545,9 @@ fn event_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, e: Event<'_>) 
                 }
                 fx
             }
-            WriteKind::Zero
-            | WriteKind::Move
+            // The store of the same slot follows.
+            WriteKind::Zero => FieldEffects::empty(),
+            WriteKind::Move
             | WriteKind::CopyInto
             | WriteKind::Bind
             | WriteKind::Alloc { .. }
@@ -1564,12 +1561,8 @@ fn event_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, e: Event<'_>) 
             | WriteKind::Observed
             | WriteKind::CallResult => of(p),
         },
-        Event::Consume { from, .. } => match from {
-            Src::Op(o) => o.place().map_or_else(FieldEffects::empty, of),
-            Src::Place(p) => of(p),
-            // Buffer slots are no class-object fields.
-            Src::Cell(_) | Src::Ret => FieldEffects::empty(),
-        },
+        // Buffer slots are no class-object fields: `place` has none for them.
+        Event::Consume { from, .. } => from.place().map_or_else(FieldEffects::empty, of),
         Event::Lease(LeaseOp::Register { slot: Slot::Place(p), .. }, _) => of(p),
         Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().map_or_else(FieldEffects::empty, of),
         Event::Write { .. } | Event::Lease(..) | Event::Read { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Observe(_) | Event::Invoke { .. } | Event::Nothing(_) => FieldEffects::empty(),
@@ -1584,22 +1577,13 @@ pub(super) fn stmt_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, s: 
 
 /// What the terminator itself writes. Only a call writes: its result and what it moves out of; a closure call may write anything.
 pub(super) fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
-    let mut fx = FieldEffects::empty();
-    let mut called = None;
-    t.events(&mut |e| match e {
-        Event::Invoke { callee, dest, .. } => called = Some((callee, dest)),
-        e @ (Event::Read { .. } | Event::Consume { .. } | Event::Write { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Lease(..) | Event::Observe(_) | Event::Nothing(_)) => {
-            fx.join(&event_field_effect(body, tcx, sums, e))
-        }
-    });
-    match called {
-        None => FieldEffects::empty(),
-        Some((Callee::Value(_), _)) => FieldEffects::ClosureUnknown,
-        Some((Callee::Named(_), dest)) => {
-            fx.join(&place_field_effect(body, tcx, sums, dest));
-            fx
-        }
+    let Some(call) = t.invocation() else { return FieldEffects::empty() };
+    if matches!(call.callee, Callee::Value(_)) {
+        return FieldEffects::ClosureUnknown;
     }
+    let mut fx = place_field_effect(body, tcx, sums, call.dest);
+    t.events(&mut |e| fx.join(&event_field_effect(body, tcx, sums, e)));
+    fx
 }
 
 fn term_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
@@ -1982,12 +1966,8 @@ fn event_preserves_fields(e: Event<'_>) -> bool {
                 | WriteKind::CallResult => bare,
             }
         }
-        Event::Consume { from, .. } => match from {
-            Src::Op(o) => o.place().is_none_or(Place::is_bare),
-            Src::Place(p) => p.is_bare(),
-            Src::Cell(_) => false,
-            Src::Ret => true,
-        },
+        Event::Consume { from: Src::Cell(_), .. } => false,
+        Event::Consume { from, .. } => from.place().is_none_or(Place::is_bare),
         Event::Lease(LeaseOp::Register { slot: Slot::Place(p), .. }, _) => p.is_bare(),
         Event::Lease(LeaseOp::Unlink { of: Of::Emptied(Slot::Cell(_)), .. }, _) => false,
         Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().is_none_or(Place::is_bare),
@@ -2005,19 +1985,11 @@ pub(super) fn stmt_preserves_fields(s: &StmtKind) -> bool {
 /// arguments and a bare destination (a projected one is a field write `block` does not apply to `fo`). Shared by the
 /// summary and the caller's transfer, so the two cannot disagree.
 pub(super) fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
-    let mut kept = true;
-    let mut called = None;
-    t.events(&mut |e| match e {
-        Event::Invoke { callee, dest, .. } => called = Some((callee, dest)),
-        e @ (Event::Read { .. } | Event::Consume { .. } | Event::Write { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Lease(..) | Event::Observe(_) | Event::Nothing(_)) => {
-            kept &= event_preserves_fields(e)
-        }
-    });
-    match called {
-        None => true,
-        Some((Callee::Value(_), _)) => false,
-        Some((Callee::Named(callee), dest)) => kept && dest.is_bare() && sums.preserves_field_owners(callee),
-    }
+    let Some(call) = t.invocation() else { return true };
+    let Callee::Named(callee) = call.callee else { return false };
+    let mut kept = call.dest.is_bare() && sums.preserves_field_owners(callee);
+    t.events(&mut |e| kept &= event_preserves_fields(e));
+    kept
 }
 
 /// Whole-body fail-closed audit (#440 case 1): every statement and terminator on the allowlist, and (belt) no `Def`,

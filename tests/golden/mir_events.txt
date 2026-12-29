@@ -319,7 +319,7 @@
   Arena(Name(Current))
   Read { from: Cell(Cell { buf: Copy(_(1), proj: [Field(0)] }), at: Index(Move(_(3))) }), depth: Handle }
   Lease(Link { to: Place(_(2)) }, RefElement(Copy(_(1), proj: [Field(0)] })))
-  Write { to: Place(_(2)), from: None, kind: Intrinsic(SlotLoad) }
+  Write { to: Place(_(2)), from: Some(Cell(Cell { buf: Copy(_(1), proj: [Field(0)] }), at: Index(Move(_(3))) })), kind: Intrinsic(SlotLoad) }
 == Intrinsic { dst: None, op: SlotLoad, args: [Copy(_(1), proj: [Field(0)] }), Move(_(3)), Copy(_(1), proj: [Field(0)] })], arena: Some(Current) }
   Read { from: Op(Copy(_(1), proj: [Field(0)] })), depth: Target }
   Consume { from: Op(Move(_(3))), depth: Target }
@@ -352,7 +352,7 @@
   Arena(Name(Current))
   Consume { from: Cell(Cell { buf: Copy(_(1), proj: [Field(0)] }), at: Index(Move(_(3))) }), depth: Handle }
   Lease(Move { from: Emptied(Cell(Cell { buf: Copy(_(1), proj: [Field(0)] }), at: Index(Move(_(3))) })), to: Place(_(2)) }, RefElement(Copy(_(1), proj: [Field(0)] })))
-  Write { to: Place(_(2)), from: None, kind: Intrinsic(SlotTake) }
+  Write { to: Place(_(2)), from: Some(Cell(Cell { buf: Copy(_(1), proj: [Field(0)] }), at: Index(Move(_(3))) })), kind: Intrinsic(SlotTake) }
 == Intrinsic { dst: None, op: SlotTake, args: [Copy(_(1), proj: [Field(0)] }), Move(_(3)), Copy(_(1), proj: [Field(0)] })], arena: Some(Current) }
   Read { from: Op(Copy(_(1), proj: [Field(0)] })), depth: Target }
   Consume { from: Op(Move(_(3))), depth: Target }
@@ -378,7 +378,7 @@
   Read { from: Op(Copy(_(1), proj: [Field(0)] })), depth: Target }
   Arena(Name(Current))
   Read { from: Cell(Cell { buf: Move(_(3)), at: Index(Copy(_(1), proj: [Field(0)] })) }), depth: Handle }
-  Write { to: Place(_(2)), from: None, kind: Intrinsic(SlotView) }
+  Write { to: Place(_(2)), from: Some(Cell(Cell { buf: Move(_(3)), at: Index(Copy(_(1), proj: [Field(0)] })) })), kind: Intrinsic(SlotView) }
 == Intrinsic { dst: None, op: SlotView, args: [Copy(_(1), proj: [Field(0)] }), Move(_(3)), Copy(_(1), proj: [Field(0)] })], arena: Some(Current) }
   Read { from: Op(Copy(_(1), proj: [Field(0)] })), depth: Target }
   Consume { from: Op(Move(_(3))), depth: Target }
@@ -391,7 +391,7 @@
   Read { from: Op(Copy(_(1), proj: [Field(0)] })), depth: Target }
   Arena(Name(Current))
   Read { from: Cell(Cell { buf: Move(_(3)), at: Lend(Copy(_(1), proj: [Field(0)] })) }), depth: Handle }
-  Write { to: Place(_(2)), from: None, kind: Intrinsic(SlotViewRw) }
+  Write { to: Place(_(2)), from: Some(Cell(Cell { buf: Move(_(3)), at: Lend(Copy(_(1), proj: [Field(0)] })) })), kind: Intrinsic(SlotViewRw) }
 == Intrinsic { dst: None, op: SlotViewRw, args: [Copy(_(1), proj: [Field(0)] }), Move(_(3)), Copy(_(1), proj: [Field(0)] })], arena: Some(Current) }
   Read { from: Op(Copy(_(1), proj: [Field(0)] })), depth: Target }
   Consume { from: Op(Move(_(3))), depth: Target }

@@ -1,6 +1,9 @@
 //! The memory events of MIR (RFC 0009 §3, #572): the one place that says what a statement or terminator does to memory.
 //!
-//! An event sequence states what the lowered instruction does, in an order it really has. What an analysis may rely on:
+//! An event sequence states what the lowered instruction does, in an order it really has. It does not say: that a new buffer of references is
+//! registered for release (see [`WriteKind::Intrinsic`]), that the fields of an environment that own nothing are written (the value of the closure
+//! covers them), and it names `hi` of a slice, the receiver of a view and the arena of a closure without captures, which the lowering never
+//! touches. The access oracle (`access`) lists each. What an analysis may rely on:
 //! - the operands an instruction names are read or consumed before its effects, and on an edge of a `Match` each binding is read
 //!   before it is written;
 //! - for each destination slot, the new value is linked before the previous content of that slot, and before the incoming value it
@@ -20,7 +23,8 @@
 use super::body::*;
 use crate::hir::CaptureMode;
 
-/// How far an access goes: the bits of the value (a handle is copied, moved, compared, dropped), or what the value leads to.
+/// How far an access goes: `Handle` takes only the bits of the value (a handle is copied, moved, compared, dropped). `Target` may go on to what the
+/// value leads to; it is what every access has that is not known to take the bits only, not a proof of a dereference.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Depth {
     Handle,
@@ -55,6 +59,17 @@ pub enum Src<'a> {
     Cell(Cell<'a>),
     /// The return local, which `Return` loads.
     Ret,
+}
+
+impl<'a> Src<'a> {
+    /// The place read, if it is one: not a slot of a buffer, not the return local, not a constant.
+    pub fn place(self) -> Option<&'a Place> {
+        match self {
+            Src::Op(o) => o.place(),
+            Src::Place(p) => Some(p),
+            Src::Cell(_) | Src::Ret => None,
+        }
+    }
 }
 
 /// Where a value is written to.
@@ -171,6 +186,15 @@ pub enum Callee<'a> {
     Value(&'a Operand),
 }
 
+/// The call a terminator makes, as its [`Event::Invoke`] says it.
+#[derive(Clone, Copy, Debug)]
+pub struct Call<'a> {
+    pub callee: Callee<'a>,
+    pub args: &'a [Operand],
+    pub hidden: &'a [ArenaTarget],
+    pub dest: &'a Place,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum NoEvent<'a> {
     Const(&'a Operand),
@@ -273,9 +297,9 @@ impl StmtKind {
                 if let Some(a) = arena {
                     f(name(a));
                 }
-                buffer_events(*op, args, dst.as_ref(), f);
+                let from = buffer_events(*op, args, dst.as_ref(), f);
                 if let Some(d) = dst {
-                    f(write(d, None, WriteKind::Intrinsic(*op)));
+                    f(write(d, from, WriteKind::Intrinsic(*op)));
                 }
             }
         }
@@ -433,34 +457,13 @@ impl RefOp {
     }
 }
 
-/// What a buffer intrinsic does to slots, after its operands are read.
-fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place>, f: &mut dyn FnMut(Event<'a>)) {
+/// What a buffer intrinsic does to slots, after its operands are read. Returns the slot its result is read from, if it reads one out.
+fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place>, f: &mut dyn FnMut(Event<'a>)) -> Option<Src<'a>> {
     // A view is `(receiver, buf, i)`; everything else names the buffer first.
-    let first = match op {
-        IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw => 1,
-        IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotStore | IntrinsicOp::SlotDrop | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow => 0,
-        IntrinsicOp::PrintInt
-        | IntrinsicOp::PrintlnInt
-        | IntrinsicOp::PrintStr
-        | IntrinsicOp::PrintlnStr
-        | IntrinsicOp::StringEq
-        | IntrinsicOp::Utf8Valid
-        | IntrinsicOp::StringFromUtf8
-        | IntrinsicOp::Concat
-        | IntrinsicOp::StrongCount
-        | IntrinsicOp::WeakCount
-        | IntrinsicOp::BufAlloc
-        | IntrinsicOp::BufEmpty
-        | IntrinsicOp::BufCap
-        | IntrinsicOp::ArenaOf => return,
-    };
+    let first = usize::from(matches!(op, IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw));
     let buf = args.get(first).unwrap_or(MISSING);
     let index = args.get(first + 1);
-    let at = match index {
-        Some(i) => At::Index(i),
-        None => At::All,
-    };
-    let cell = Cell { buf, at };
+    let cell = Cell { buf, at: index.map_or(At::All, At::Index) };
     let slot = Slot::Cell(cell);
     let refs = When::RefElement(buf);
     let read = |from: Cell<'a>| Event::Read { from: Src::Cell(from), depth: Depth::Handle };
@@ -470,14 +473,23 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
             if let Some(d) = dst {
                 f(Event::Lease(LeaseOp::Link { to: Slot::Place(d) }, refs));
             }
+            Some(Src::Cell(cell))
         }
-        IntrinsicOp::SlotView => f(read(cell)),
-        IntrinsicOp::SlotViewRw => f(read(Cell { buf, at: At::Lend(index.unwrap_or(MISSING)) })),
+        IntrinsicOp::SlotView => {
+            f(read(cell));
+            Some(Src::Cell(cell))
+        }
+        IntrinsicOp::SlotViewRw => {
+            let lent = Cell { buf, at: At::Lend(index.unwrap_or(MISSING)) };
+            f(read(lent));
+            Some(Src::Cell(lent))
+        }
         IntrinsicOp::SlotTake => {
             f(Event::Consume { from: Src::Cell(cell), depth: Depth::Handle });
             if let Some(d) = dst {
                 f(Event::Lease(LeaseOp::Move { from: Of::Emptied(slot), to: Slot::Place(d) }, refs));
             }
+            Some(Src::Cell(cell))
         }
         IntrinsicOp::SlotStore => {
             let value = args.get(2);
@@ -487,8 +499,12 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
             if let Some(v) = value {
                 f(Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Slot }, refs));
             }
+            None
         }
-        IntrinsicOp::SlotDrop => f(Event::Lease(LeaseOp::Unlink { of: Of::Emptied(slot), by: By::Slot }, refs)),
+        IntrinsicOp::SlotDrop => {
+            f(Event::Lease(LeaseOp::Unlink { of: Of::Emptied(slot), by: By::Slot }, refs));
+            None
+        }
         // The old buffer is dead afterwards for every element; `Ref` slots are moved and zeroed.
         IntrinsicOp::BufGrow => {
             let all = Cell { buf, at: At::All };
@@ -496,9 +512,13 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
             if let Some(d) = dst {
                 f(Event::Lease(LeaseOp::Move { from: Of::Emptied(Slot::Cell(all)), to: Slot::Place(d) }, refs));
             }
+            None
         }
         // The slots that are there stay where they are.
-        IntrinsicOp::SegGrow => f(Event::Write { to: Slot::Cell(Cell { buf, at: At::Next }), from: None, kind: WriteKind::Intrinsic(op) }),
+        IntrinsicOp::SegGrow => {
+            f(Event::Write { to: Slot::Cell(Cell { buf, at: At::Next }), from: None, kind: WriteKind::Intrinsic(op) });
+            None
+        }
         IntrinsicOp::PrintInt
         | IntrinsicOp::PrintlnInt
         | IntrinsicOp::PrintStr
@@ -512,7 +532,7 @@ fn buffer_events<'a>(op: IntrinsicOp, args: &'a [Operand], dst: Option<&'a Place
         | IntrinsicOp::BufAlloc
         | IntrinsicOp::BufEmpty
         | IntrinsicOp::BufCap
-        | IntrinsicOp::ArenaOf => {}
+        | IntrinsicOp::ArenaOf => None,
     }
 }
 
@@ -532,6 +552,20 @@ impl TermKind {
                 call(Callee::Value(callee), args, hidden, dest, f);
             }
         }
+    }
+
+    /// The call this terminator makes, if it is one.
+    pub fn invocation(&self) -> Option<Call<'_>> {
+        if !self.is_call() {
+            return None;
+        }
+        let mut found = None;
+        self.events(&mut |e| {
+            if let Event::Invoke { callee, args, hidden, dest } = e {
+                found = Some(Call { callee, args, hidden, dest });
+            }
+        });
+        found
     }
 
     /// The number of `successors()`, without building them.

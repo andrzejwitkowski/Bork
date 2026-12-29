@@ -33,7 +33,7 @@ pub enum Access {
     Unpin,
 }
 
-fn name(p: &Place) -> String {
+pub(super) fn name(p: &Place) -> String {
     let mut at = format!("_{}", p.local.0);
     for x in &p.proj {
         match x {
@@ -47,7 +47,7 @@ fn name(p: &Place) -> String {
     at
 }
 
-fn value(o: &Operand) -> String {
+pub(super) fn value(o: &Operand) -> String {
     o.place().map_or_else(|| "const".to_string(), name)
 }
 
@@ -359,7 +359,7 @@ fn intrinsic(log: &mut Log, op: IntrinsicOp, dst: Option<&Place>, args: &[Operan
 }
 
 /// A terminator on edge `edge` (or before any, if it has none).
-pub fn term(t: &TermKind, edge: usize, _: &World) -> Vec<Access> {
+pub fn term(t: &TermKind, edge: usize) -> Vec<Access> {
     let mut log = Log::default();
     match t {
         TermKind::Goto(_) | TermKind::Unreachable | TermKind::Abort(_) => {}

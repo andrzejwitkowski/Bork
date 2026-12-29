@@ -8,7 +8,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::body::*;
-use super::event::{Callee, Event, Slot, Src as ValueAt, WriteKind};
+use super::event::{Call, Callee, Event, Slot, Src as ValueAt, WriteKind};
 use super::lease::place_ty;
 use super::plan::{carries, copy_holds_handles};
 use crate::region_walk::RegionSite;
@@ -86,24 +86,19 @@ fn does(s: &StmtKind) -> Option<Does<'_>> {
     let mut found = None;
     s.events(&mut |e| {
         let Event::Write { to: Slot::Place(to), from, kind } = e else { return };
-        let operand = match from {
-            Some(ValueAt::Op(o)) => o.place().map(|p| (p, matches!(o, Operand::Reborrow(_)))),
-            Some(ValueAt::Place(_) | ValueAt::Cell(_) | ValueAt::Ret) | None => None,
-        };
-        let place = match from {
-            Some(ValueAt::Place(p)) => Some(p),
-            Some(ValueAt::Op(_) | ValueAt::Cell(_) | ValueAt::Ret) | None => None,
-        };
-        let hands = |from, how| Does::Hands { to, from, how };
+        let reborrow = matches!(from, Some(ValueAt::Op(Operand::Reborrow(_))));
+        let place = from.and_then(ValueAt::place);
+        let hands = |how| place.map(|from| Does::Hands { to, from, how });
         let did = match kind {
-            WriteKind::Assign => operand.map(|(from, reborrow)| hands(from, if reborrow { How::Reread } else { How::Use })),
-            WriteKind::Cast => operand.map(|(from, _)| hands(from, How::Reread)),
-            WriteKind::Move => place.map(|from| hands(from, How::Move)),
-            WriteKind::Borrow { .. } => place.map(|from| hands(from, How::Borrow)),
-            WriteKind::CopyInto => place.map(|from| hands(from, How::CopyInto)),
+            WriteKind::Assign => hands(if reborrow { How::Reread } else { How::Use }),
+            WriteKind::Cast => hands(How::Reread),
+            WriteKind::Move => hands(How::Move),
+            WriteKind::Borrow { .. } => hands(How::Borrow),
+            WriteKind::CopyInto => hands(How::CopyInto),
             WriteKind::Env { function, captures, arena } => Some(Does::Closes { to, function, captures, arena }),
             WriteKind::Alloc { kind, arena } => Some(Does::Allocates { to, kind, arena }),
-            WriteKind::Intrinsic(op) => matches!(op, IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake | IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw).then_some(Does::Loads { to }),
+            // The result of an intrinsic is followed when it is read out of a slot.
+            WriteKind::Intrinsic(_) => matches!(from, Some(ValueAt::Cell(_))).then_some(Does::Loads { to }),
             // A handle is no object: what references lead to is the lease pass's question. Nothing lowers `Promote`.
             WriteKind::Zero
             | WriteKind::Rvalue
@@ -124,22 +119,13 @@ fn does(s: &StmtKind) -> Option<Does<'_>> {
     found
 }
 
-/// A call: what is called, what it is handed, where the result goes and the arenas it is given.
-type Call<'a> = (Callee<'a>, &'a [Operand], &'a Place, &'a [ArenaTarget]);
-
-fn call_of(t: &TermKind) -> Option<Call<'_>> {
-    let mut found = None;
-    t.events(&mut |e| {
-        if let Event::Invoke { callee, args, hidden, dest } = e {
-            found = Some((callee, args, dest, hidden));
-        }
-    });
-    found
-}
-
 /// Whether handing `src` on as `how` leaves the destination holding something of the source's lifetime. `CopyInto` makes new storage
 /// (arrays, `Vec`s, text, enum slots): the copy keeps only the handles its *elements* hold, never the source's own storage.
 fn retains(body: &Body, tcx: &TyCtx, how: How, src: &Place) -> bool {
+    // A borrow is the object itself.
+    if how == How::Borrow {
+        return true;
+    }
     let Some(ty) = place_ty(body, tcx, src) else { return true };
     if how != How::CopyInto {
         return carries(tcx, ty);
@@ -312,16 +298,16 @@ impl<'a> Cx<'a> {
                     Some(Does::Allocates { to, kind: AllocKind::Object { .. } | AllocKind::EnumSlot { .. }, arena }) if to.is_bare() => {
                         made.insert(at, Made::Alloc(arena));
                     }
-                    Some(Does::Closes { to: _, function: _, captures, arena }) => {
+                    Some(Does::Closes { captures, arena, .. }) => {
                         made.insert(at, Made::Closure(arena, !captures.is_empty()));
                     }
                     Some(Does::Loads { to }) => {
                         made.insert(at, Made::Load(to.local));
                     }
-                    Some(Does::Allocates { .. } | Does::Hands { .. }) | None => {}
+                    _ => {}
                 }
             }
-            if let Some((_, _, dest, hidden)) = block.term.as_ref().and_then(|t| call_of(&t.kind)) {
+            if let Some(Call { dest, hidden, .. }) = block.term.as_ref().and_then(|t| t.kind.invocation()) {
                 let callable = body.local(dest.local).is_some_and(|d| tcx.is_callable(d.ty));
                 for o in [Obj::Res(bi as u32), Obj::Content(bi as u32)] {
                     made.insert(o, Made::Call { sink: hidden.get(1), callable: callable && matches!(o, Obj::Res(_)) });
@@ -348,7 +334,7 @@ impl<'a> Cx<'a> {
         let mut covered = Edges::new();
         for &result in value {
             let Obj::Res(b) = result else { continue };
-            let Some((Callee::Named(_), args, _, _)) = self.body.blocks[b as usize].term.as_ref().and_then(|t| call_of(&t.kind)) else { continue };
+            let Some(Call { callee: Callee::Named(_), args, .. }) = self.body.blocks[b as usize].term.as_ref().and_then(|t| t.kind.invocation()) else { continue };
             let passed: Set = args.iter().filter_map(Operand::place).flat_map(|p| self.val(f, p)).collect();
             let passed = f.walk(&passed, false, &Edges::new());
             let held = f.holds.get(&result).into_iter().flatten();
@@ -485,7 +471,7 @@ impl<'a> Cx<'a> {
                     let site = Set::from([Obj::Site(bi as u32, si as u32)]);
                     match does(&s.kind) {
                         Some(Does::Allocates { to, .. } | Does::Loads { to }) if self.made.contains_key(&Obj::Site(bi as u32, si as u32)) => f.may(to.local, &site),
-                        Some(Does::Closes { to, function, captures, arena: _ }) => {
+                        Some(Does::Closes { to, function, captures, .. }) => {
                             f.may(to.local, &site);
                             let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
                             for p in caps.iter().flatten() {
@@ -496,11 +482,11 @@ impl<'a> Cx<'a> {
                                 self.apply(&mut f, pairs, &caps, &[], None);
                             }
                         }
-                        Some(Does::Hands { to, from, how }) if how == How::Borrow || retains(body, self.tcx, how, from) => {
+                        Some(Does::Hands { to, from, how }) if retains(body, self.tcx, how, from) => {
                             let v = self.val(&f, from);
                             self.put(&mut f, to, &v);
                         }
-                        Some(Does::Allocates { .. } | Does::Loads { .. } | Does::Hands { .. }) | None => {}
+                        _ => {}
                     }
                 }
                 let Some(t) = &block.term else { continue };
@@ -514,7 +500,7 @@ impl<'a> Cx<'a> {
                         }
                     });
                 }
-                if let Some((callee, args, dest, _)) = call_of(&t.kind) {
+                if let Some(Call { callee, args, dest, .. }) = t.kind.invocation() {
                     let result = result(dest);
                     if let Some((_, d)) = result {
                         f.may(d, &Set::from([Obj::Res(b)]));
@@ -633,7 +619,7 @@ impl<'a> Cx<'a> {
                 let handed_on = left.iter().any(|&(_, l, to)| {
                     is(l) && to.is_none_or(|(c, k, _)| self.stores.get(c).is_none_or(|p| p.contains(&(Src::Arg(k), Dst::Kept))))
                 });
-                let given_own = self.body.blocks.iter().any(|b| matches!(b.term.as_ref().and_then(|t| call_of(&t.kind)), Some((Callee::Value(callee), args, _, _))
+                let given_own = self.body.blocks.iter().any(|b| matches!(b.term.as_ref().and_then(|t| t.kind.invocation()), Some(Call { callee: Callee::Value(callee), args, .. })
                     if callee.place().is_some_and(|c| is(c.local))
                         && args.iter().filter_map(Operand::place).any(|a| self.val(&f, a).iter().any(|&o| param(o).is_none() && !self.synthetic(&f, o)))));
                 if handed_on || given_own {
@@ -701,9 +687,9 @@ fn leaves(body: &Body) -> Vec<Leaf<'_>> {
             }
         }
         let Some(t) = &block.term else { continue };
-        match call_of(&t.kind) {
-            Some((Callee::Named(callee), args, _, _)) => out.extend(args.iter().enumerate().filter_map(|(i, a)| a.place().map(|p| (t.span, p.local, Some((callee, i as u32, args)))))),
-            Some((Callee::Value(_), args, _, _)) => out.extend(args.iter().filter_map(Operand::place).map(|p| (t.span, p.local, None))),
+        match t.kind.invocation() {
+            Some(Call { callee: Callee::Named(callee), args, .. }) => out.extend(args.iter().enumerate().filter_map(|(i, a)| a.place().map(|p| (t.span, p.local, Some((callee, i as u32, args)))))),
+            Some(Call { callee: Callee::Value(_), args, .. }) => out.extend(args.iter().filter_map(Operand::place).map(|p| (t.span, p.local, None))),
             None => t.kind.walk(&mut |u| out.extend(read(u).map(|l| (t.span, l, None)))),
         }
     }
@@ -725,7 +711,7 @@ pub(crate) fn stores_counted(bodies: &[&Body], tcx: &TyCtx) -> (Stores, usize) {
                     readers.entry(function).or_default().insert(i);
                 }
             }
-            if let Some((Callee::Named(callee), ..)) = block.term.as_ref().and_then(|t| call_of(&t.kind)) {
+            if let Some(Call { callee: Callee::Named(callee), .. }) = block.term.as_ref().and_then(|t| t.kind.invocation()) {
                 readers.entry(callee).or_default().insert(i);
             }
         }
@@ -815,13 +801,13 @@ fn callees_of(body: &Body) -> HashMap<BlockId, Held> {
         let block = &body.blocks[id.0 as usize];
         for s in &block.stmts {
             let held = match does(&s.kind) {
-                Some(Does::Closes { to, function, captures, arena: _ }) if to.is_bare() => {
+                Some(Does::Closes { to, function, captures, .. }) if to.is_bare() => {
                     Some((to.local, Held { known: vec![(function.to_string(), captures.iter().map(|c| c.place().map(|p| p.local).filter(|_| c.place().is_some_and(|p| p.is_bare()))).collect())], unknown: false }))
                 }
                 Some(Does::Hands { to, from, how: How::Use | How::Move | How::Borrow | How::CopyInto }) if to.is_bare() && from.is_bare() => {
                     Some((to.local, st.get(&from.local).cloned().unwrap_or_else(Held::unseen)))
                 }
-                Some(Does::Closes { .. } | Does::Hands { .. } | Does::Allocates { .. } | Does::Loads { .. }) | None => None,
+                _ => None,
             };
             if let Some((l, h)) = held {
                 st.insert(l, h);
@@ -836,7 +822,7 @@ fn callees_of(body: &Body) -> HashMap<BlockId, Held> {
             });
         }
         if let Some(t) = &block.term {
-            if let Some((Callee::Value(callee), ..)) = call_of(&t.kind) {
+            if let Some(Call { callee: Callee::Value(callee), .. }) = t.kind.invocation() {
                 out.insert(id, callee.place().filter(|p| p.is_bare()).and_then(|p| st.get(&p.local).cloned()).unwrap_or_else(Held::unseen));
             }
             t.kind.walk(&mut |u| match u {
@@ -1145,12 +1131,12 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     Some(Does::Allocates { to, .. }) if cx.made.contains_key(&site) => {
                         judge.own.entry(to.local).or_default().insert(site);
                     }
-                    Some(Does::Closes { to, function: _, captures, arena: _ }) if to.is_bare() && !captures.is_empty() => {
+                    Some(Does::Closes { to, captures, .. }) if to.is_bare() && !captures.is_empty() => {
                         judge.own.entry(to.local).or_default().insert(site);
                     }
                     // `val n = <temp>` is what the temporary is; `&rw h` is the object `h` itself.
-                    Some(Does::Hands { to: dst, from: src, how: how @ (How::Use | How::Move | How::Borrow | How::CopyInto) })
-                        if dst.is_bare() && src.is_bare() && dst.local != body.ret && (how == How::Borrow || retains(body, tcx, how, src)) =>
+                    Some(Does::Hands { to: dst, from: src, how })
+                        if how != How::Reread && dst.is_bare() && src.is_bare() && dst.local != body.ret && retains(body, tcx, how, src) =>
                     {
                         if let Some(a) = judge.own.get(&src.local).cloned() {
                             judge.own.entry(dst.local).or_default().extend(a);
@@ -1161,10 +1147,10 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                             }
                         }
                     }
-                    Some(Does::Allocates { .. } | Does::Closes { .. } | Does::Hands { .. } | Does::Loads { .. }) | None => {}
+                    _ => {}
                 }
             }
-            if let Some((_, _, dest, _)) = block.term.as_ref().and_then(|t| call_of(&t.kind)) {
+            if let Some(Call { dest, .. }) = block.term.as_ref().and_then(|t| t.kind.invocation()) {
                 if dest.is_bare() && body.local(dest.local).is_some_and(|d| tcx.is_callable(d.ty)) {
                     judge.own.entry(dest.local).or_default().insert(Obj::Res(bi as u32));
                 }
@@ -1237,7 +1223,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         bad.push((src.local, in_loop));
                     }
                 }
-                Some(Does::Closes { to: _, function, captures, arena: _ }) => {
+                Some(Does::Closes { function, captures, .. }) => {
                     // A closure literal has no span of its own: point at the next statement that has one.
                     span = Some(located(block, si));
                     let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
@@ -1245,16 +1231,16 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         judge.pairs(pairs, &caps, &[], stack, |_, _| true, &mut bad);
                     }
                 }
-                Some(Does::Hands { .. } | Does::Allocates { .. } | Does::Loads { .. }) | None => {}
+                _ => {}
             }
         } else if let Some(t) = &block.term {
             span = Some(t.span);
-            match call_of(&t.kind) {
-                Some((Callee::Named(callee), args, _, _)) => match stores.get(callee) {
+            match t.kind.invocation() {
+                Some(Call { callee: Callee::Named(callee), args, .. }) => match stores.get(callee) {
                     Some(pairs) => judge.pairs(pairs, &[], args, stack, |_, _| true, &mut bad),
                     None => judge.unknown(None, args, &mut bad),
                 },
-                Some((Callee::Value(callee), args, _, _)) => {
+                Some(Call { callee: Callee::Value(callee), args, .. }) => {
                     for run in cx.run_by(id) {
                         match run {
                             // Two captures: judged where the closure was made.
@@ -1284,9 +1270,9 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
         // No summary looks into an environment, so what a call returned is unknown, not empty.
         if let Some(&o) = work.iter().find(|o| callable && matches!(cx.made.get(o), Some(Made::Call { .. } | Made::Load(_)))) {
             let callee = match o {
-                Obj::Res(b) => match body.blocks[b as usize].term.as_ref().and_then(|t| call_of(&t.kind)) {
-                    Some((Callee::Named(callee), ..)) => format!("`{callee}`"),
-                    Some((Callee::Value(_), ..)) | None => "a call".to_string(),
+                Obj::Res(b) => match body.blocks[b as usize].term.as_ref().and_then(|t| t.kind.invocation()).map(|c| c.callee) {
+                    Some(Callee::Named(callee)) => format!("`{callee}`"),
+                    Some(Callee::Value(_)) | None => "a call".to_string(),
                 },
                 _ => "a buffer read".to_string(),
             };
@@ -1329,7 +1315,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                     }
                 }
                 // What a writer moves from one captured variable to another is what this body put there.
-                Some(Does::Closes { to: _, function, captures, arena: _ }) => {
+                Some(Does::Closes { function, captures, .. }) => {
                     let span = located(block, si);
                     for &(from, to) in stores.get(function).into_iter().flatten() {
                         let (Src::Arg(i) | Src::Under(i), Dst::Var(j)) = (from, to) else { continue };
@@ -1339,7 +1325,7 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         }
                     }
                 }
-                Some(Does::Hands { .. } | Does::Allocates { .. } | Does::Loads { .. }) | None => {}
+                _ => {}
             }
         }
     }

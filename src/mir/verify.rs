@@ -192,13 +192,7 @@ pub(super) fn stmt_takes(kind: &StmtKind) -> Vec<Take<'_>> {
 
 /// The arguments of a call. A parameter of type `Ref` belongs to the callee, which releases it; for a `&Ref` parameter the operand is a borrow, not a `Ref`.
 pub(super) fn term_takes(kind: &TermKind) -> Vec<Take<'_>> {
-    let mut takes = Vec::new();
-    kind.events(&mut |e| {
-        if let MirEvent::Invoke { args, .. } = e {
-            takes.extend(args.iter().filter_map(|a| take("a call", a)));
-        }
-    });
-    takes
+    kind.invocation().map_or_else(Vec::new, |call| call.args.iter().filter_map(|a| take("a call", a)).collect())
 }
 
 /// Region stack and live `Ref` temporaries at a point of the CFG.
