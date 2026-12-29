@@ -440,6 +440,8 @@ programs/build/arena_refs/holder_keeps_a_result.bork::unwrapped(k: i32) -> Box
 programs/build/arena_refs/holder_keeps_a_result.bork::defaulted(k: i32) -> Box
 programs/build/arena_refs/holder_keeps_a_result.bork::picked(k: i32) -> Picked
 programs/build/arena_refs/holder_keeps_a_result.bork::small(k: i32) -> Small
+programs/build/arena_refs/holder_keeps_a_result.bork::counter(k: i32) -> Call
+programs/build/arena_refs/holder_keeps_a_result.bork::closure_of_a_temporary(k: i32) -> Call
 programs/build/arena_refs/holder_keeps_a_result.bork::through_a_val() -> i32
 programs/build/arena_refs/holder_keeps_a_result.bork::straight() -> i32
 programs/build/arena_refs/holder_keeps_a_result.bork::scalar_only() -> i32
@@ -450,6 +452,7 @@ programs/build/arena_refs/holder_keeps_a_result.bork::held(make: i32) -> i32
 programs/build/arena_refs/holder_keeps_a_result.bork::next_to_a_scalar() -> i32
 programs/build/arena_refs/holder_keeps_a_result.bork::optional(from_a_call: bool) -> i32
 programs/build/arena_refs/holder_keeps_a_result.bork::payload() -> i32
+programs/build/arena_refs/holder_keeps_a_result.bork::a_closure() -> i32
 programs/build/arena_refs/holder_keeps_a_result.bork::main() -> i32
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::mkn(k: i32) -> N
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::assigned(k: i32) -> Box
@@ -464,6 +467,9 @@ programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::deep() -> i32
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::into_a_parameter() -> i32
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::from_an_inner_block() -> i32
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::from_an_inner_block_of_a_counted_holder() -> i32
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::watched(k: i32) -> Watched
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::watch(w: Watched) -> N
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::an_option_of_a_ref() -> i32
 programs/build/arena_refs/holder_keeps_what_is_stored_later.bork::main() -> i32
 programs/build/arena_refs/holder_of_older_content.bork::get(r: ArenaRef<Box>) -> i32
 programs/build/arena_refs/holder_of_older_content.bork::mkn(k: i32) -> N

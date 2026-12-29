@@ -3200,6 +3200,12 @@ Arenas
 │   └── k [Local]
 ├── fun small
 │   └── k [Local]
+├── fun counter
+│   ├── k [Local]
+│   └── Closure (move)
+│       └── k [Moved ← fun counter]
+├── fun closure_of_a_temporary
+│   └── k [Local]
 ├── fun through_a_val
 │   ├── keep [Local]
 │   ├── IfThen
@@ -3303,6 +3309,14 @@ Arenas
 │   │   │   └── n [Borrow ← pattern binding]
 │   │   └── MatchArm
 │   └── IfValNone
+├── fun a_closure
+│   ├── keep [Local]
+│   ├── IfThen
+│   │   └── b [Local]
+│   ├── IfValSome
+│   │   ├── x [Borrow ← presence guard]
+│   │   └── g [Local]
+│   └── IfValNone
 └── fun main
     ├── i [Local]
     └── WhileLoop
@@ -3378,6 +3392,23 @@ Arenas
 │   └── IfThen
 │       ├── q [Local]
 │       └── b [Shared ← fun from_an_inner_block_of_a_counted_holder]
+├── fun watched
+│   ├── k [Local]
+│   ├── n [Local]
+│   └── r [Local]
+├── fun watch
+│   └── w [Local]
+├── fun an_option_of_a_ref
+│   ├── w [Local]
+│   ├── IfThen
+│   │   ├── z [Local]
+│   │   └── w [Shared ← fun an_option_of_a_ref]
+│   ├── MatchArm
+│   │   ├── r [Local]
+│   │   ├── IfValSome
+│   │   │   └── x [Borrow ← presence guard]
+│   │   └── IfValNone
+│   └── MatchArm
 └── fun main
     ├── i [Local]
     └── WhileLoop

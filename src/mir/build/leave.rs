@@ -83,10 +83,13 @@ impl<'a> FnBuilder<'a> {
         }
     }
 
-    /// Notes what a value for one of `fields` may be or be read out of: a field takes an object by its handle, so the object
-    /// that has the field keeps what these build (#604). A condition or a statement of a block is none of them.
+    /// Notes what a value for one of `fields` may be or be read out of, where the field takes it by its handle: the object
+    /// that has the field keeps what these build (#604). A condition or a statement of a block is none of them, and neither is
+    /// what a `Ref`, a text, an array or a `Vec` field is given: it takes a lease or a copy of its own.
     pub(super) fn note_held(&mut self, values: &[HirExpr], fields: &[HirClassField]) {
-        for (value, _) in values.iter().zip(fields).filter(|(_, f)| crate::mir::plan::carries(self.tcx, f.ty)) {
+        let by_handle = |ty| self.tcx.is_callable(ty) || (self.moves_handle(ty) && !self.tcx.is_vec(ty));
+        let held: Vec<&HirExpr> = values.iter().zip(fields).filter(|(_, f)| by_handle(f.ty)).map(|(value, _)| value).collect();
+        for value in held {
             self.note_taken(value);
         }
     }
@@ -96,8 +99,8 @@ impl<'a> FnBuilder<'a> {
         value_tails(value, &mut tails);
         for e in tails {
             self.held.insert(e.id);
-            if let HirExprKind::ObjectField { receiver: from, .. } | HirExprKind::Index { receiver: from, .. } | HirExprKind::Some(from) = &e.kind {
-                self.note_taken(from);
+            if let HirExprKind::ObjectField { receiver, .. } = &e.kind {
+                self.note_taken(receiver);
             }
         }
     }

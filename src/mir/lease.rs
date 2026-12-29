@@ -5326,7 +5326,8 @@ impl Ctx<'_> {
     /// #604: an object stored by its handle into a field or a payload has to live as long as the object that stores it: in its
     /// arena, in a newer one that a chain of roots keeps for it, or in a scoped one whose scope it cannot leave. Asked only where
     /// both arenas are proven and current (#533 and #575 have the rest). What is not newer than a holder in a free arena cannot
-    /// be rooted in it (I1), so nothing is asked of that either.
+    /// be rooted in it (I1), so nothing is asked of that either; nor of free content under a holder that is in no free arena of
+    /// this body, where which of the two ends first is not told here (#574).
     fn content_kept(&self, st: &S, region: RegionId, dst: &Place, src: &Place, rep: &mut Report, si: usize) {
         let by_handle = self.place_ty(src).is_some_and(|t| self.tcx.holds_object(t) && !self.tcx.is_managed_ref(t) && !self.tcx.is_nullable(t) && !self.tcx.is_callable(t));
         if !by_handle || matches!(dst.proj.last(), Some(Proj::Index(_))) || Self::slot_key(dst).is_none() {

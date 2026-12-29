@@ -54,8 +54,8 @@ programs/build/arena_refs/chained_three_bindings_value.bork: hits=32 hash=ecb86c
 programs/build/arena_refs/count_of_last_reference.bork: hits=31 hash=639ff507fe3ef3ff
 programs/build/arena_refs/elvis_weak.bork: hits=213 hash=77d40dcb2c07d3b4
 programs/build/arena_refs/expired_weak_back_edge.bork: hits=82 hash=ee23d40c60b0f675
-programs/build/arena_refs/holder_keeps_a_result.bork: hits=351 hash=60c1fb1bc7905559
-programs/build/arena_refs/holder_keeps_what_is_stored_later.bork: hits=155 hash=0f7f4d9e0aa39889
+programs/build/arena_refs/holder_keeps_a_result.bork: hits=380 hash=2d28ef7775f5cf47
+programs/build/arena_refs/holder_keeps_what_is_stored_later.bork: hits=183 hash=602b266dd3ba8112
 programs/build/arena_refs/holder_of_older_content.bork: hits=117 hash=12ff097295cdd6af
 programs/build/arena_refs/none_arg_to_ref_param.bork: hits=5 hash=cf89498aee8dce0d
 programs/build/arena_refs/presence_int_result.bork: hits=46 hash=421fe7af5da19cdb

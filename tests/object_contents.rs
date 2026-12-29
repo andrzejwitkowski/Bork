@@ -177,6 +177,23 @@ fn content_chosen_by_a_branch_in_the_wrong_arena_is_not_seen_yet() {
     assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
 }
 
+/// A limit, not a proof. #574 (the relation of an object to its contents) has to turn this into a refusal: a holder in a region
+/// or in a caller's arena is not ordered with a free arena of the content here.
+#[test]
+fn free_content_under_a_holder_in_no_free_arena_is_not_judged_yet() {
+    let local = format!("{CLASSES}fun main(): i32 {{\n val b = Box(N(1))\n if (true) {{\n  b.n = N(5)\n  val q: ArenaRef<N> = b.n\n }}\n return b.n.id\n}}\n");
+    let param = format!("{CLASSES}fun fill(h: Box, k: i32): Box {{\n h.n = N(k)\n return Box(N(0))\n}}\nfun main(): i32 {{\n val h = Box(N(2))\n val r = fill(h, 5)\n val q: ArenaRef<N> = h.n\n val z: ArenaRef<Box> = r\n return h.n.id\n}}\n");
+    for (source, name, wrong) in [(local, "main", ArenaTarget::Current), (param, "fill", ArenaTarget::ResultSink)] {
+        let (mut bodies, tcx) = built(&source);
+        let f = body(&mut bodies, name);
+        let content = *arenas_of(f, "N").first().expect("an arena of its own");
+        let content = if name == "main" { *arenas_of(f, "N").last().unwrap() } else { content };
+        assert!(matches!(root_of(f, content), ArenaTarget::ObjectArena(_)), "{source}");
+        *root_of(f, content) = wrong;
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new(), "{source}");
+    }
+}
+
 /// What is only read while an object is built is not stored by it, so it keeps its own, shorter life.
 #[test]
 fn a_value_that_is_only_read_keeps_its_own_sink() {
@@ -200,6 +217,21 @@ fn a_value_that_is_only_read_keeps_its_own_sink() {
     let holder = arenas_of(stored, "Box")[0];
     assert_eq!(*result_sink(stored, "mkb"), ArenaTarget::Fresh(holder), "its content is stored by the handle");
     assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
+}
+
+/// A `Ref`, an array or a `Vec` field is given a lease or a copy of its own, so what it is read from keeps its own sink.
+#[test]
+fn a_field_that_takes_no_object_by_its_handle_holds_nothing() {
+    for (ty, make) in [
+        ("ArenaRef<N>", "val n = N(k)\n val r: ArenaRef<N> = n\n return H(r)"),
+        ("[i32; 2]", "return H([k, k])"),
+        ("Vec<i32>", "var v = Vec::<i32>()\n v.push(k)\n return H(move v)"),
+    ] {
+        let source = format!("class N {{ id: i32 }}\nclass H {{ f: {ty} }}\nfun mks(k: i32): H {{\n {make}\n}}\nfun put(h: H, k: i32): N {{\n h.f = mks(k).f\n return N(0)\n}}\nfun main(): i32 {{\n val h = mks(0)\n return put(h, 1).id\n}}\n");
+        let (mut bodies, tcx) = built(&source);
+        assert_eq!(*result_sink(body(&mut bodies, "put"), "mks"), ArenaTarget::ResultSink, "{ty}");
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new(), "{ty}");
+    }
 }
 
 /// The planner reads a build that never chooses a holder's arena: a callee whose result nobody observes gets no dynamic arena.

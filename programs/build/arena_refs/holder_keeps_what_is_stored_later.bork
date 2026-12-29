@@ -1,5 +1,5 @@
 // exit: 0
-// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n
+// stdout: 5\n5\n5\n5\n5\n5\n5\n5\n5\n
 // #604: what is written into a field later is kept by the arena of the object, also where the object was made by a
 // callee, is a parameter, or the value is built in an inner block where its own arena would be scoped to the block.
 class N {
@@ -111,6 +111,29 @@ fun from_an_inner_block_of_a_counted_holder(): i32 {
     }
     return b.n.id
 }
+class Watched {
+    f: Option<ArenaRef<N>>
+}
+fun watched(k: i32): Watched {
+    val n = N(k)
+    val r: ArenaRef<N> = n
+    return Watched(Some(r))
+}
+fun watch(w: Watched): N {
+    w.f = watched(5).f
+    return N(0)
+}
+fun an_option_of_a_ref(): i32 {
+    val w = watched(0)
+    if (true) {
+        val z = watch(w)
+    }
+    when (w.f) {
+        Some(r) => { return if val x = r { x.id } else { 1 } }
+        None => { return 2 }
+    }
+    return 3
+}
 fun main(): i32 {
     var i = 0
     while (i < 4) {
@@ -121,5 +144,6 @@ fun main(): i32 {
     println(into_a_parameter())
     println(from_an_inner_block())
     println(from_an_inner_block_of_a_counted_holder())
+    println(an_option_of_a_ref())
     return 0
 }
