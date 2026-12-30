@@ -279,6 +279,7 @@ fn golden_text() -> String {
     for k in stmts(&s, &o, &o2, &d, &ArenaTarget::Current, ty) {
         out += &format!("== {}\n", render(&k));
         k.events(&mut |e| out += &format!("  {}\n", render(&e)));
+        k.walk(&mut |u| out += &format!("  use {}\n", render(&u)));
     }
     for t in terms(&s, &o, &o2, &d, &ArenaTarget::Current) {
         out += &format!("== {}\n", render(&t));
@@ -286,6 +287,7 @@ fn golden_text() -> String {
         for i in 0..t.edge_count() {
             t.edge_events(i, &mut |e| out += &format!("  edge {i}: {}\n", render(&e)));
         }
+        t.walk(&mut |u| out += &format!("  use {}\n", render(&u)));
     }
     out
 }
