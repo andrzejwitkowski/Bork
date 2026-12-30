@@ -178,6 +178,8 @@ pub enum When<'a> {
     /// The value in this place holds objects its copy does not copy: in a nullable payload, an enum field or a closure capture, not in a `Vec`
     /// or an array, whose elements are copied bitwise. "May", as above.
     KeepsObjects(&'a Place),
+    /// The value in this place carries no arena of its own (`TyCtx::is_homed`).
+    Homed(&'a Place),
     /// The kind of this handle is known only at run time.
     Strong(&'a Operand),
     NotStrong(&'a Operand),
@@ -218,8 +220,9 @@ pub enum Event<'a> {
     Read { from: Src<'a>, depth: Depth },
     Consume { from: Src<'a>, depth: Depth },
     Write { to: Slot<'a>, from: Option<Src<'a>>, kind: WriteKind<'a> },
-    /// The address of a captured variable is put into the environment.
-    Expose { capture: &'a Operand, function: &'a str, index: u32 },
+    /// The address of a captured variable is put into the environment, and with it the arena that is `home` to the variable, under the condition: a
+    /// value whose arena cannot be read from the value. That arena is the one of the slot, not the one of what the slot holds.
+    Expose { capture: &'a Operand, function: &'a str, index: u32, home: Option<(Local, When<'a>)> },
     Arena(ArenaEvent<'a>),
     Lease(LeaseOp<'a>, When<'a>),
     Observe(ObserveEvent),
@@ -377,7 +380,7 @@ fn rvalue_events<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(Event<'a>)) -> (Opti
         Rvalue::Closure { function, captures, modes, owned_refs, arena } => {
             for (i, c) in captures.iter().enumerate() {
                 if modes.get(i) == Some(&CaptureMode::ByAddress) {
-                    f(Event::Expose { capture: c, function, index: i as u32 });
+                    f(Event::Expose { capture: c, function, index: i as u32, home: c.place().map(|p| (p.local, When::Homed(p))) });
                 } else {
                     operand(c, Depth::Target, f);
                 }
@@ -684,7 +687,7 @@ pub(super) fn as_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
                 Slot::Cell(_) | Slot::Env(_) | Slot::Contents(_) => {}
             },
         },
-        Event::Expose { capture, function: _, index: _ } => f(Use::Op(capture)),
+        Event::Expose { capture, function: _, index: _, home: _ } => f(Use::Op(capture)),
         Event::Arena(a) => match a {
             ArenaEvent::Name(t) => f(Use::Arena(t)),
             ArenaEvent::Enter(r) | ArenaEvent::End(r) => f(Use::Region(r)),

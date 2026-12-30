@@ -1,0 +1,134 @@
+# name	program	edits	verdict	exit code of a right run	runs: plain, then -g under off, tracing, rc-hybrid	first finding
+p1	p1	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of th
+p1_control_direct_store	p1_control_direct_store	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of th
+p1_control_inline	p1_control_inline	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of th
+p1_control_top_level	p1_control_top_level	-	accepted	7	7 / 7 / 7 / 7	-
+p2	p2	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of th
+p3	p3	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of th
+p3_control_no_closure	p3_control_no_closure	-	frontend	refused	-	`n` is freed before the value that stores it, but that value would still point at it; build it directly in the constructor, or declare it at the top level of th
+p4	p4	-	accepted	7	7 / 7 / 7 / 7	-
+p4_scoped	p4	scope:main:N:1	refused	refused	-	main: bb0[21]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(9)) is not proven
+p4_loop	p4_loop	-	accepted	14	14 / 14 / 14 / 14	-
+p4_loop_scoped	p4_loop	scope:main:N:1	refused	refused	-	main: bb2[18]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(18)) is not proven
+p5	p5	-	accepted	7	7 / 7 / 7 / 7	-
+p5_scoped	p5	scope:main:N:1	refused	refused	-	main: bb0[19]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+p5_loop	p5_loop	-	accepted	14	14 / 14 / 14 / 14	-
+p5_loop_scoped	p5_loop	scope:main:N:1	refused	refused	-	main: bb2[16]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(16)) is not proven
+p6_source	p6_source	-	accepted	7	7 / 7 / 7 / 7	-
+p7	p7	-	accepted	7	7 / 7 / 7 / 7	-
+p7_fresh	p7	fresh:mk	accepted	7	7 / 7 / 7 / 7	-
+p7_control_outer	p7_control_outer	-	frontend	refused	-	assigning a value whose bytes live in an inner region to `b` is not supported: that arena is freed before `b` goes out of scope
+g_T1	g	no-origins	accepted	0	0 / 0 / 0 / 0	-
+g_T2	g	no-origins+plan-drop:Node:1	accepted	0	0 / 0 / 0 / 0	-
+g_Z1	g	no-origins+plan-scoped:Wrap:0	refused	refused	-	main: bb1[23]: Conf: Create: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+g_Z2	g	no-origins+merge:main:Wrap:0:Node:0	accepted	1	1 / 1 / 1 / 1	-
+ice_577	ice_577	-	refused	2	-	main: bb0[17]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(2)) is not proven
+p5_none	p5_none	-	accepted	7	7 / 7 / 7 / 7	-
+p5_none_scoped	p5_none	scope:main:N:0	refused	refused	-	main: bb0[14]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(4)) is not proven
+p5_byvalue	p5_byvalue	-	accepted	7	7 / 7 / 7 / 7	-
+p5_byvalue_scoped	p5_byvalue	scope:main:N:1	refused	refused	-	main: bb0[18]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(6)) is not proven
+p5_ref	p5_ref	-	accepted	7	7 / 7 / 7 / 7	-
+p5_ref_scoped	p5_ref	scope:main:N:1	refused	refused	-	main: bb0[15]: I5': Create: an adaptive Ref is made into scoped arena Dyn(Local(7))
+p4_none	p4_none	-	accepted	7	7 / 7 / 7 / 7	-
+p4_none_scoped	p4_none	scope:main:N:0	refused	refused	-	main: bb0[16]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(6)) is not proven
+p7_unknown	p7	unknown:mk	accepted	7	7 / 7 / 7 / 7	-
+p7_block	p7_block	-	accepted	7	7 / 7 / 7 / 7	-
+p7_block_unknown	p7_block	unknown:mk	accepted	7	7 / 7 / 7 / 7	-
+p7_block_control	p7_block_control	-	accepted	7	7 / 7 / 7 / 7	-
+p5_task	p5_task	-	accepted	7	7 / 7 / 7 / 7	-
+p5_task_scoped	p5_task	scope:main:N:1	refused	refused	-	main: bb0[18]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(6)) is not proven
+p7_block_scoped	p7_block	plan-scoped:N:1	refused	refused	-	main: bb4[3]: SP: _2 points into dynamic arena _4 that has no protected strong root at the safepoint
+p7_block_scoped_unknown	p7_block	plan-scoped:N:1+unknown:mk	refused	refused	-	main: bb4[3]: SP: _2 points into dynamic arena _4 that has no protected strong root at the safepoint
+p7_block_control_scoped	p7_block_control	plan-scoped:N:0	refused	refused	-	main: bb4[3]: SP: _2 points into dynamic arena _4 that has no protected strong root at the safepoint
+p7_block_control_scoped_fresh	p7_block_control	plan-scoped:N:0+fresh:mk	refused	refused	-	main: bb4[3]: SP: _2 points into dynamic arena _4 that has no protected strong root at the safepoint
+p4_none_owner	p4_none	owner:main:0	accepted	7	7 / 7 / 7 / 7	-
+p4_none_scoped_owner	p4_none	scope:main:N:0+owner:main:0	accepted	refused	7 / 7 / 7 / 7	-
+p5_none_scoped_owner	p5_none	scope:main:N:0+owner:main:0	refused	refused	-	main: bb0: Conf: a Ref that may point into scoped arena Dyn(Local(4)) is passed to a call
+rev_adapt	rev_adapt	-	accepted	7	7 / 7 / 7 / 7	-
+rev_adapt_scoped_owner	rev_adapt	scope:main:N:0+owner:main:0	accepted	refused	aborts	-
+rev_adapt_before	rev_adapt_before	-	accepted	7	7 / 7 / 7 / 7	-
+rev_adapt_before_scoped_owner	rev_adapt_before	scope:main:N:0+owner:main:0	accepted	refused	aborts	-
+rev_nested	rev_nested	-	accepted	7	7 / 7 / 7 / 7	-
+rev_nested_scoped_owner	rev_nested	scope:main:N:0+owner:main:0	accepted	refused	aborts	-
+rev_nested_before	rev_nested_before	-	accepted	7	7 / 7 / 7 / 7	-
+rev_nested_before_scoped_owner	rev_nested_before	scope:main:N:0+owner:main:0	accepted	refused	aborts	-
+rev_write	rev_write	-	accepted	7	7 / 7 / 7 / 7	-
+rev_write_before	rev_write_before	-	accepted	7	7 / 7 / 7 / 7	-
+rev_write_nested	rev_write_nested	-	accepted	7	7 / 7 / 7 / 7	-
+rev_write_scoped_owner	rev_write	scope:main:N:0+owner:main:0	accepted	refused	aborts	-
+rev_write_before_scoped_owner	rev_write_before	scope:main:N:0+owner:main:0	accepted	refused	aborts	-
+rev_write_nested_scoped_owner	rev_write_nested	scope:main:N:0+owner:main:0	accepted	refused	aborts	-
+s7_block	s7_block	-	accepted	7	7 / 7 / 7 / 7	-
+s7_closure	s7_closure	-	accepted	3	3 / 3 / 3 / 3	-
+s7_pair_outer	s7_pair_outer	-	accepted	7	7 / 7 / 7 / 7	-
+s7_swap	s7_swap	-	accepted	7	7 / 7 / 7 / 7	-
+s7_byvalue	s7_byvalue	-	accepted	7	7 / 7 / 7 / 7	-
+s7_returns	s7_returns	-	accepted	7	7 / 7 / 7 / 7	-
+s7_callable	s7_callable	-	accepted	7	7 / 7 / 7 / 7	-
+i533	i533	-	accepted	0	0 / 0 / 0 / 0	-
+i533_scoped	i533	scope:main:N:0	accepted	0	aborts	-
+i533_other	i533_other	-	accepted	0	0 / 0 / 0 / 0	-
+i533_other_scoped	i533_other	scope:main:N:0	accepted	0	aborts	-
+ok_ref	ok_ref	-	accepted	7	7 / 7 / 7 / 7	-
+ok_cursor	ok_cursor	-	accepted	2	2 / 2 / 2 / 2	-
+ok_cursor_outside	ok_cursor_outside	-	accepted	2	2 / 2 / 2 / 2	-
+ok_counter	ok_counter	-	accepted	4	4 / 4 / 4 / 4	-
+ok_object	ok_object	-	accepted	5	5 / 5 / 5 / 5	-
+ok_callable	ok_callable	-	accepted	2	2 / 2 / 2 / 2	-
+ok_passed	ok_passed	-	accepted	7	7 / 7 / 7 / 7	-
+ok_argument	ok_argument	-	accepted	7	7 / 7 / 7 / 7	-
+ok_field	ok_field	-	accepted	7	7 / 7 / 7 / 7	-
+ok_push	ok_push	-	accepted	7	7 / 7 / 7 / 7	-
+loop_565	loop_565	-	accepted	21	21 / 21 / 21 / 21	-
+loop_565_free	loop_565	free:main:N:0	panic	21	-	assertion `left != right` failed: the edit changes nothing   left: false  right: false
+d1	d1	-	accepted	1	1 / 1 / 1 / 1	-
+d2	d2	-	accepted	0	0 / 0 / 0 / 0	-
+d3	d3	-	accepted	1	1 / 1 / 1 / 1	-
+d4	d4	-	refused	1	-	main: bb2[0]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(2)) is not proven
+d5	d5	-	accepted	1	1 / 1 / 1 / 1	-
+d6	d6	-	accepted	1	1 / 1 / 1 / 1	-
+d7	d7	-	accepted	1	1 / 1 / 1 / 1	-
+x565_env_i32_churn	x565_env_i32_churn	-	accepted	5	5 / 5 / 5 / 5	-
+x565_conv2	x565_conv2	-	accepted	0	0 / 0 / 0 / 0	-
+d4_owner	d4	owner:main:1	accepted	1	1 / 1 / 1 / 1	-
+home_literal	home_literal	-	accepted	9	9 / 9 / 9 / 9	-
+home_literal_scoped	home_literal	scope:main:N:1	accepted	9	9 / 9 / 9 / 9	-
+home_factory	home_factory	-	accepted	9	9 / 9 / 9 / 9	-
+home_factory_scoped	home_factory	scope:main:N:1	accepted	9	9 / 9 / 9 / 9	-
+b_twice	b_twice	-	accepted	0	0 / 0 / 0 / 0	-
+b_twice_scoped	b_twice	scope:main:N:0	accepted	0	aborts	-
+b_chain	b_chain	-	accepted	0	0 / 0 / 0 / 0	-
+b_chain_scoped	b_chain	scope:main:N:0	accepted	0	aborts	-
+b_cycle	b_cycle	-	accepted	0	0 / 0 / 0 / 0	-
+b_cycle_scoped	b_cycle	scope:main:N:0	refused	0	-	main: bb1[23]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+b_between	b_between	-	accepted	0	0 / 0 / 0 / 0	-
+b_between_scoped	b_between	scope:main:N:0	accepted	0	aborts	-
+b_source_after	b_source_after	-	accepted	0	0 / 0 / 0 / 0	-
+b_source_after_scoped	b_source_after	scope:main:N:0	refused	0	-	main: bb1[19]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+b_one_path	b_one_path	-	accepted	0	0 / 0 / 0 / 0	-
+b_one_path_scoped	b_one_path	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+b_one_path_further	b_one_path_further	-	accepted	0	0 / 0 / 0 / 0	-
+b_one_path_further_scoped	b_one_path_further	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+b_two_paths	b_two_paths	-	accepted	0	0 / 0 / 0 / 0	-
+b_two_paths_scoped	b_two_paths	scope:main:N:0	accepted	0	aborts	-
+b_loop	b_loop	-	accepted	0	0 / 0 / 0 / 0	-
+b_loop_scoped	b_loop	scope:main:N:0	accepted	0	aborts	-
+b_closed_value	b_closed_value	-	accepted	0	0 / 0 / 0 / 0	-
+b_closed_value_scoped	b_closed_value	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+b_rebound	b_rebound	-	accepted	7	7 / 7 / 7 / 7	-
+b_replaced	b_replaced	-	refused	7	-	main: bb1: Conf: a Ref that may point into scoped arena Dyn(Local(2)) is passed to a call
+b_vec	b_vec	-	accepted	7	7 / 7 / 7 / 7	-
+home_creator	home_creator	-	accepted	9	9 / 9 / 9 / 9	-
+home_creator_scoped	home_creator	scope:main:N:1	refused	9	-	main: bb1[8]: Conf: Store: the owner of a counted lease into scoped arena Dyn(Local(16)) is not proven
+home_closure_other	home_literal	scope:main:N:1+home-current:main$closure0	accepted	9	aborts	-
+home_creator_beside	home_creator	beside:main:Q:1:N:0	accepted	9	9 / 9 / 9 / 9	-
+b_closed_source	b_closed_source	-	accepted	0	0 / 0 / 0 / 0	-
+b_closed_source_scoped	b_closed_source	scope:main:N:0	refused	0	-	main: bb4[2]: Conf: Rehome: the owner of a counted lease into scoped arena Dyn(Local(7)) is not proven
+s7_block_scoped	s7_block	scope?:main:N:0	accepted	7	aborts	-
+s7_closure_scoped	s7_closure	scope?:main:N:0	accepted	3	aborts	-
+s7_pair_outer_scoped	s7_pair_outer	scope?:main:N:0	accepted	7	aborts	-
+s7_swap_scoped	s7_swap	scope?:main:N:0	accepted	7	aborts	-
+s7_byvalue_scoped	s7_byvalue	scope?:main:N:0	accepted	7	aborts	-
+s7_returns_scoped	s7_returns	scope?:make:N:0	refused	7	-	make: bb0[6]: Conf: RegisterStrongRoot: counted lease Sink -> scoped arena Dyn(Local(3)) is outside Scope(parent r0)
+loop_565_scoped	loop_565	scope?:main:N:0	accepted	21	21 / 21 / 21 / 21	-
+x565_conv2_scoped	x565_conv2	scope?:main:N:0	accepted	0	aborts	-

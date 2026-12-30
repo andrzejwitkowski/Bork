@@ -366,6 +366,20 @@ impl TyCtx {
         self.is_trivially_copy(id) || self.is_managed_ref(id) || matches!(self.data(id), TyData::String)
     }
 
+    /// The element of an array the back end has as plain storage, through borrows and `?`.
+    pub fn plain_array_elem(&self, id: TyId) -> Option<TyId> {
+        self.array_elem(id).filter(|&e| {
+            let scalar = matches!(self.data(self.ref_inner(e).unwrap_or(e)), TyData::Prim(p) if *p != Prim::Unit);
+            scalar || self.is_text(e) || self.is_managed_ref(e)
+        })
+    }
+
+    /// A `Ref`, text, array or callable value: its arena cannot be read from the value (a closure without captures is a constant), so the home of a
+    /// variable of this type is the arena of its slot.
+    pub fn is_homed(&self, id: TyId) -> bool {
+        self.is_managed_ref(id) || self.is_text(id) || self.is_callable(id) || self.plain_array_elem(id).is_some()
+    }
+
     /// `Vec`, `Buf` and `SegBuf` elements: array elements, plus `Fn` values. An element is only reached by reading it out,
     /// which would give an `FnOnce` or an `FnMut` a second owner.
     pub fn is_vec_elem_supported(&self, id: TyId) -> bool {
