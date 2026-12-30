@@ -131,7 +131,7 @@ MUTATIONS = [
     ("can_reuse skips makes_a_writer", LEASE,
      "&& !addressed::makes_a_writer(body, tcx, cur_sums)",
      "&& true",
-     NO_GROW),
+     WRITES_DIST),
     ("SlotHome returned as Own::Param", LEASE,
      "Ident::Cur(Own::SlotHome(*l))",
      "Ident::Cur(Own::Param(*l))",
@@ -158,7 +158,7 @@ MUTATIONS = [
      SLOT_HOME),
     ("RetOrigin::Fresh trusted as FreshFree in ref_target_of", LEASE,
      "Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == ends::arena(Own::Sink)) => Some(RefTarget::FreshFree),",
-     "Own::Dyn(n) if self.unscoped.contains(&n) || self.body.blocks.iter().filter_map(|b| b.term.as_ref()).any(|t| matches!(t.kind, TermKind::Call { ret_origin: RetOrigin::Fresh, .. })) => Some(RefTarget::FreshFree),",
+     "Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == ends::arena(Own::Sink)) => Some(RefTarget::FreshFree),\n            Own::AnyScoped if self.body.blocks.iter().filter_map(|b| b.term.as_ref()).any(|t| matches!(t.kind, TermKind::Call { ret_origin: RetOrigin::Fresh, .. })) => Some(RefTarget::FreshFree),",
      FRESH),
 ]
 

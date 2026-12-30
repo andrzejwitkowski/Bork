@@ -568,8 +568,27 @@ fun main(): i32 {\n\
     st2.oid.insert(w2, 42);
     st2.refs.insert(w2, Tg::new());
     st2.pv.insert(w2, Pv::of_pairs(Some(BTreeMap::new())));
-    cx2.block(cl_bi2, &mut st2, &mut |_, _| {});
+    let out2 = cx2.block(cl_bi2, &mut st2, &mut |_, _| {});
     assert!(st2.addr_open && !st2.oid.contains_key(&w2), "Targets(empty) must open state and drop oid");
+    assert!(out2.raises.iter().any(|(l, v)| *l == w2 && v.tg.is_empty()), "Targets(empty) must raise None: {:?}", out2.raises);
+    assert!(st2.carrier.get(&w2).is_some_and(|c| c.contains(&End::Arena(Own::AnyScoped))), "Targets(empty) must add unknown_end");
+
+    // `can_reuse` must re-run a body that creates a writer closure in Phase C even when `fx.adapts` is empty.
+    let cr_src = "class N { id: i32 }\n\
+fun relay(a: Ref<N>): Ref<N> {\n\
+    var w: Ref<N> = None\n\
+    val f = { -> w = a }\n\
+    f()\n\
+    return w\n\
+}\n\
+fun main(): i32 {\n\
+    val n: Ref<N> = N(7)\n\
+    val r = relay(n)\n\
+    return if val x = r { x.id } else { 0 }\n\
+}\n";
+    let (tcx_cr, bodies_cr) = program_bodies(cr_src);
+    let sums_cr = Summaries::of(&bodies_cr, &tcx_cr);
+    assert_eq!(sums_cr.ref_results.get("relay"), Some(&BTreeSet::from([RefTarget::Arg(0)])), "relay must be re-run in Phase C: {:?}", sums_cr.ref_results);
 }
 
 #[test]
@@ -709,7 +728,8 @@ fun main(): i32 {\n\
         debug: None,
         region: RegionId(0),
     };
-    j_body.blocks = vec![Block { stmts: vec![cl_j, set_none], term: Some(Terminator { kind: TermKind::Return, ..main_j.blocks[0].term.as_ref().unwrap().clone() }) }];
+    // Run `set_none` before `cl_j` so `addr_closure` and exit `judge_edge` both see `a = {}`; only entry `judge_edge` sees `Dyn(sc_j)`.
+    j_body.blocks = vec![Block { stmts: vec![set_none, cl_j], term: Some(Terminator { kind: TermKind::Return, ..main_j.blocks[0].term.as_ref().unwrap().clone() }) }];
     let sc_region = main_j.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match s.kind { StmtKind::ArenaCreateDynamic { dst, .. } if dst == sc_j => Some(s.region), _ => None }).unwrap();
     let mut cx_j = make_ctx(&j_body, &tcx_j, None, &sums_j);
     cx_j.scoped.insert(sc_j, Some(sc_region));
