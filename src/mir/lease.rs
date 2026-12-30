@@ -5613,7 +5613,12 @@ impl Ctx<'_> {
                         opq = true;
                     }
                     self.store_caps_with_param(st, dst, &c, opq, param_opq, &mut gens);
-                    if *arena != ArenaTarget::ResultSink && self.has_local_env(st, src) {
+                    // `copy_closure_into` re-homes the closure's environment into `arena`, so copying a callable into
+                    // `ResultSink` or a captured caller slot (`SlotHome`) leaves no body-local environment behind.
+                    let to_caller = *arena == ArenaTarget::ResultSink
+                        || (self.place_ty(src).is_some_and(|t| self.tcx.is_callable(t))
+                            && matches!(self.ident(arena, region, st), Ident::Cur(Own::SlotHome(_))));
+                    if !to_caller && self.has_local_env(st, src) {
                         self.store_local_env(st, dst, &mut gens);
                     }
                     if dst.is_bare() && src.is_bare() {
