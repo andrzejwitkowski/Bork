@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/bork-logo.png" alt="Bork" width="280">
+  <img src="assets/bork-mascot.png" alt="Bork mascot" width="280">
 </p>
 
 <p align="center">
