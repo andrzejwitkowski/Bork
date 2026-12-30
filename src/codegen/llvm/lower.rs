@@ -234,7 +234,7 @@ fn op_place_ty(cx: &Codegen<'_>, body: &Body, op: &Operand) -> Option<TyId> {
     place_ty(cx, body, op.place()?)
 }
 
-pub(super) fn supported(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, body: &Body) -> bool {
+fn supported(cx: &Codegen<'_>, callees: &Callees<'_, '_>, function: &HirFunction, body: &Body) -> bool {
     check(cx, callees, function, body).is_some()
 }
 
@@ -704,7 +704,32 @@ struct Lower<'a, 'ctx> {
     region_scope: HashMap<RegionId, Local>,
 }
 
-pub(super) fn lower_function<'ctx>(
+#[cfg(test)]
+thread_local! {
+    pub(super) static LOWER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn lower_program<'ctx>(
+    cx: &Codegen<'ctx>,
+    callees: &Callees<'_, 'ctx>,
+    functions: &[HirFunction],
+    program: crate::mir::safepoint::VerifiedProgram,
+) -> Result<(), Diagnostic> {
+    for (function, body) in functions.iter().zip(program.into_bodies()) {
+        if !supported(cx, callees, function, &body) {
+            return Err(super::codegen_error(
+                format!("internal error: MIR lowering does not cover `{}` (rerun with BORK_MIR_BACKEND_TRACE=1)", function.name),
+                None,
+            ));
+        }
+        #[cfg(test)]
+        LOWER_CALLS.with(|c| c.set(c.get() + 1));
+        lower_function(cx, callees, function, &body)?;
+    }
+    Ok(())
+}
+
+fn lower_function<'ctx>(
     cx: &Codegen<'ctx>,
     callees: &Callees<'_, 'ctx>,
     function: &HirFunction,

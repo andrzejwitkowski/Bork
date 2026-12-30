@@ -203,10 +203,60 @@ pub fn verify_safepoints(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
     verify_safepoints_with(body, tcx, &super::Summaries::default())
 }
 
+/// A whole program whose bodies all passed structural checks, Conf, T1, placement, SP, and certification.
+/// Private field: constructed only by [`verify_program`].
+pub struct VerifiedProgram(Vec<Body>);
+
+impl VerifiedProgram {
+    pub fn bodies(&self) -> &[Body] {
+        &self.0
+    }
+
+    pub fn into_bodies(self) -> Vec<Body> {
+        self.0
+    }
+}
+
+/// First failure returned by [`verify_program`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejected {
+    pub function: String,
+    pub errors: Vec<VerifyError>,
+    pub dump: String,
+}
+
+fn cert_error(message: impl Into<String>, at: BlockId) -> VerifyError {
+    VerifyError { block: Some(at), stmt: None, message: message.into() }
+}
+
+/// Verifies every body of a program against its computed summaries before lowering.
+pub fn verify_program(bodies: Vec<Body>, tcx: &TyCtx) -> Result<VerifiedProgram, Rejected> {
+    let sums = super::Summaries::of_checked(&bodies, tcx).map_err(|(function, u)| {
+        let dump = bodies.iter().find(|b| b.name == function).map_or_else(String::new, |b| super::print::print_body(b, tcx));
+        Rejected { function, errors: vec![cert_error(u.to_string(), u.at)], dump }
+    })?;
+    verify_with_contracts(bodies, tcx, &sums)
+}
+
+fn verify_with_contracts(bodies: Vec<Body>, tcx: &TyCtx, sums: &super::Summaries) -> Result<VerifiedProgram, Rejected> {
+    for body in &bodies {
+        let errors = verify_executable_with(body, tcx, sums);
+        if !errors.is_empty() {
+            return Err(Rejected { function: body.name.clone(), errors, dump: super::print::print_body(body, tcx) });
+        }
+    }
+    Ok(VerifiedProgram(bodies))
+}
+
 pub fn verify_safepoints_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
     let mut errors = placement(body);
     let live = live_points(body, tcx);
-    errors.extend(super::lease::check_sp(body, tcx, &live, sums).into_iter().filter(|(_, _, m)| m.starts_with("SP:")).map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+    match super::lease::check_split(body, tcx, &live, sums) {
+        Ok((_, sp_found)) => {
+            errors.extend(sp_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+        }
+        Err(u) => errors.push(cert_error(u.to_string(), u.at)),
+    }
     errors
 }
 
@@ -215,16 +265,22 @@ pub fn verify_executable(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
     verify_executable_with(body, tcx, &super::Summaries::default())
 }
 
-/// [`verify_executable`] with the program's buffer-result summaries (#434); the codegen gate and `--emit-mir` use this.
+/// [`verify_executable`] with the program's summaries (#434); checks C1, C2 and C6 (no C5, callers may supply another body's contracts).
 pub fn verify_executable_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let mut errors = super::verify::check_structure(body, tcx, sums);
+    let (mut errors, mistyped) = super::verify::check_structure(body, tcx, sums);
     if !errors.is_empty() {
+        errors.splice(0..0, mistyped);
         return errors;
     }
     let live = live_points(body, tcx);
-    let (sp_found, lease_found): (Vec<_>, Vec<_>) = super::lease::check_sp(body, tcx, &live, sums).into_iter().partition(|(_, _, m)| m.starts_with("SP:"));
-    if !lease_found.is_empty() {
-        return lease_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }).collect();
+    let (lease_found, sp_found) = match super::lease::check_split(body, tcx, &live, sums) {
+        Ok(both) => both,
+        Err(u) => return vec![cert_error(u.to_string(), u.at)],
+    };
+    let mut out = mistyped;
+    out.extend(lease_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+    if !out.is_empty() {
+        return out;
     }
     errors = placement(body);
     errors.extend(sp_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
@@ -362,7 +418,7 @@ mod tests {
 
     fn state(e: &Env, b: &Body) -> Vec<String> {
         let live = live_points(b, &e.tcx);
-        super::super::lease::check_sp(b, &e.tcx, &live, &super::super::Summaries::default()).into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
+        super::super::lease::check_split(b, &e.tcx, &live, &super::super::Summaries::default()).expect("certified").1.into_iter().map(|(_, _, m)| m).collect()
     }
 
     fn has(msgs: &[String], needle: &str) {

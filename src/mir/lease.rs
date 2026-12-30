@@ -776,13 +776,17 @@ pub(super) fn site_bases(body: &Body) -> Vec<u32> {
     body.blocks.iter().scan(0u32, |n, b| Some(std::mem::replace(n, *n + b.stmts.len() as u32))).collect()
 }
 
-pub(super) fn check(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Found {
-    run(body, tcx, None, sums).0
+pub(super) fn check(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Result<Found, certify::Uncertified> {
+    let checked = run_certified(body, tcx, None, sums, sums.effects.contains_key(&body.name), false)?;
+    Ok(checked.into_parts().0)
 }
 
-/// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call.
-pub(super) fn check_sp(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints, sums: &Summaries) -> Found {
-    run(body, tcx, Some(live), sums).0
+/// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call, keeping non-`SP:`
+/// and `SP:` findings apart from the same certified run.
+pub(super) fn check_split(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints, sums: &Summaries) -> Result<(Found, Found), certify::Uncertified> {
+    let checked = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false)?;
+    let (found, sp_found, _) = checked.into_parts();
+    Ok((found, sp_found))
 }
 
 /// What a class instance is called where facts about its fields are kept (`Summaries::key`): instances that some flow of the program takes for each
@@ -1161,6 +1165,10 @@ fn callee_first_sccs(unique: &BTreeMap<&str, &Body>) -> Vec<Vec<String>> {
 
 impl Summaries {
     pub fn of<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Summaries {
+        Self::of_checked(bodies, tcx).unwrap_or_else(|(name, u)| panic!("internal error: invalid MIR for `{name}`: {u}"))
+    }
+
+    pub(super) fn of_checked<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Result<Summaries, (String, certify::Uncertified)> {
         let bodies: Vec<&Body> = bodies.into_iter().collect();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for b in &bodies {
@@ -1222,6 +1230,8 @@ impl Summaries {
         let mut contained_fields = BTreeSet::new();
         let mut ret_in_sink = BTreeSet::new();
         if all_names_unique {
+            #[cfg(test)]
+            let _phase = certify::PhaseGuard::enter(certify::Phase::PhaseB);
             for scc in &sccs {
                 let is_rec = scc.len() != 1 || calls_in_body(unique[scc[0].as_str()]).contains(&scc[0].as_str());
                 let mut runs = Vec::new();
@@ -1234,7 +1244,10 @@ impl Summaries {
                             effect_only.adapts.insert(m, BTreeSet::new());
                         }
                     }
-                    runs = scc.iter().map(|m| run_with_audit(unique[m.as_str()], tcx, None, &effect_only, !is_rec && !closure_bodies.contains(m.as_str()), true)).collect();
+                    runs = scc
+                        .iter()
+                        .map(|m| run_with_audit(unique[m.as_str()], tcx, None, &effect_only, !is_rec && !closure_bodies.contains(m.as_str()), true).map_err(|u| (m.clone(), u)))
+                        .collect::<Result<Vec<_>, _>>()?;
                     if !*premise || runs.iter().all(|r| r.0.is_empty() && r.4.adapts.is_empty()) {
                         break;
                     }
@@ -1273,14 +1286,16 @@ impl Summaries {
         }
         // Phase C: transactional export of all summaries. If ANY body fails verification while `contained_fields` or `ret_in_sink`
         // was non-empty, discard the entire Phase C result and rebuild cleanly without either premise (P0.2: no summary may ever
-        // depend on an invalidated premise, regardless of SCC order).
-        let (sums, all_verified) = build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &contained_fields, &ret_in_sink, Some(&phase_b));
+        // depend on an invalidated premise, regardless of SCC order). Certificate errors always propagate and never trigger a rebuild.
+        #[cfg(test)]
+        let _phase = certify::PhaseGuard::enter(certify::Phase::PhaseC);
+        let (sums, all_verified) = build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &contained_fields, &ret_in_sink, Some(&phase_b))?;
         if !all_verified && (!contained_fields.is_empty() || !ret_in_sink.is_empty()) {
             let empty_fields = BTreeSet::new();
             let empty_sink = BTreeSet::new();
-            return build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &empty_fields, &empty_sink, None).0;
+            return Ok(build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &empty_fields, &empty_sink, None)?.0);
         }
-        sums
+        Ok(sums)
     }
 
     /// Whether `callee`'s summary proves it writes no class field (#440 case 1); unknown callees do not.
@@ -1328,7 +1343,7 @@ fn build_final_summaries(
     contained_fields: &BTreeSet<FieldId>,
     ret_in_sink: &BTreeSet<String>,
     phase_b: Option<&BTreeMap<String, (Run, bool)>>,
-) -> (Summaries, bool) {
+) -> Result<(Summaries, bool), (String, certify::Uncertified)> {
     let mut sums = Summaries {
         contained_fields: contained_fields.clone(),
         ret_in_sink: ret_in_sink.clone(),
@@ -1376,23 +1391,23 @@ fn build_final_summaries(
                 phase_b.and_then(|pb| pb.get(m)).filter(|run| can_reuse(unique[m.as_str()], &m_calls, sums, run))
             };
             // Whether every member verifies, and whether none adapts (#530), under the same premise as in Phase B.
-            let verify_scc = |sums: &Summaries| {
+            let verify_scc = |sums: &Summaries| -> Result<(bool, bool), (String, certify::Uncertified)> {
                 count!(members, scc.len());
                 let mut keeps = true;
                 for m in scc {
                     let (found, none) = match reuse(m, sums) {
                         Some(run) => (Found::new(), run.0 .4.adapts.is_empty()),
                         None => {
-                            let run = run_with(unique[m.as_str()], tcx, None, sums, false);
+                            let run = run_with(unique[m.as_str()], tcx, None, sums, false).map_err(|u| (m.clone(), u))?;
                             (run.0, run.4.adapts.is_empty())
                         }
                     };
                     if !found.is_empty() {
-                        return (false, false);
+                        return Ok((false, false));
                     }
                     keeps &= none;
                 }
-                (true, keeps)
+                Ok((true, keeps))
             };
             // Phase B dropped the premise and nothing it did not know has come up: its result stands.
             let dropped = scc.iter().all(|m| effect_only.adapts.get(m).is_none() && reuse(m, &sums).is_some());
@@ -1402,14 +1417,14 @@ fn build_final_summaries(
                 for m in scc {
                     sums.adapts.insert(m, BTreeSet::new());
                 }
-                verify_scc(&sums)
+                verify_scc(&sums)?
             };
             if !keeps {
                 count!(reruns, 1);
                 for m in scc {
                     sums.adapts.remove(m);
                 }
-                ok = ok && verify_scc(&sums).0;
+                ok = ok && verify_scc(&sums)?.0;
             }
             if !ok {
                 for m in scc {
@@ -1431,13 +1446,13 @@ fn build_final_summaries(
         let is_closure = closure_bodies.contains(name);
         let (found, rets, refs, caps, fx) = match phase_b.and_then(|pb| pb.get(name)) {
             Some(run) if can_reuse(body, &first_calls, &sums, run) => run.0.clone(),
-            _ => run_with(body, tcx, None, &sums, !is_closure),
+            _ => run_with(body, tcx, None, &sums, !is_closure).map_err(|u| (name.to_string(), u))?,
         };
         let exportable = !rets.is_empty() && !refs.is_empty() && !is_closure;
         if !found.is_empty() || (!exportable && !fx.requires.is_empty()) {
             // Re-verify non-exportable bodies with deferral disabled before accepting whole-program premises
             // (PR #490 thread PRRT_kwDOUjWs-c7GifrL).
-            let failed = !found.is_empty() || !run_with(body, tcx, None, &sums, false).0.is_empty();
+            let failed = !found.is_empty() || !run_with(body, tcx, None, &sums, false).map_err(|u| (name.to_string(), u))?.0.is_empty();
             if failed {
                 sums.field_effects.remove(name);
                 sums.field_preserving.remove(name);
@@ -1459,7 +1474,7 @@ fn build_final_summaries(
             sums.effects.insert(name.to_string(), fx);
         }
     }
-    (sums, all_verified)
+    Ok((sums, all_verified))
 }
 
 /// #489: canonical field identity for a single-step class-field projection (`x.f` or `(*x).f`).
@@ -2013,7 +2028,7 @@ fn buf_result(body: &Body, tcx: &TyCtx, sums: &Summaries, rets: &BTreeMap<usize,
 
 #[cfg(test)]
 fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<BufResult> {
-    let (found, rets, _, _, _) = run_with(body, tcx, None, sums, true);
+    let (found, rets, _, _, _) = run_with(body, tcx, None, sums, true).expect("certified");
     // A body the verifier rejects proves nothing.
     if !found.is_empty() {
         return None;
@@ -2084,32 +2099,16 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
 
 type Run = (Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects);
 
-/// The final verification of a body: its owner requirements are deferred to its callers exactly when `sums` carries its contract.
-fn run(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries) -> Run {
-    run_with(body, tcx, sp, sums, sums.effects.contains_key(&body.name))
-}
-
-/// `defer`: a requirement that only a parameter's arena can prove is recorded as a candidate of the contract instead of
-/// reported (the caller of `Summaries::of`, which then exports it, or the final verification of an exported body).
-fn run_with(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool) -> Run {
-    let (found, rets, refs, caps, fx, _) = run_with_audit(body, tcx, sp, sums, defer, false);
-    (found, rets, refs, caps, fx)
-}
-
-fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> (Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects, Option<FieldAudit>) {
-    count!(bodies, 1);
-    let mut cx = make_ctx(body, tcx, sp, sums);
-    cx.collect_audit = collect_audit;
-    cx.defer = defer;
+fn entry_state(cx: &Ctx<'_>) -> S {
     let mut entry = S::default();
-    for (i, l) in body.locals.iter().enumerate() {
+    for (i, l) in cx.body.locals.iter().enumerate() {
         if l.kind != LocalKind::Arg {
             continue;
         }
         let local = Local(i as u32);
         // The position of the argument in `Call.args` (receiver included, hidden arguments not).
-        let pos = body.locals[..i].iter().filter(|a| a.kind == LocalKind::Arg).count();
-        if tcx.is_managed_ref(l.ty) {
+        let pos = cx.body.locals[..i].iter().filter(|a| a.kind == LocalKind::Arg).count();
+        if cx.tcx.is_managed_ref(l.ty) {
             entry.refs.insert(local, BTreeSet::from([Own::RefArg(pos)]));
         } else if !cx.is_buf(l.ty) {
             entry.f.insert(local, Own::Param(local));
@@ -2119,7 +2118,7 @@ fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePo
             entry.bufs.set(local, Fact::of(Store::Entry(pos)));
         }
         // The caller proves protection of what it passes (every argument is live at the call, and `sp_check` runs there).
-        if tcx.uses_arena_storage(l.ty) && !tcx.is_managed_ref(l.ty) {
+        if cx.tcx.uses_arena_storage(l.ty) && !cx.tcx.is_managed_ref(l.ty) {
             entry.pv.insert(local, Pv::of_pairs(Some(BTreeMap::new())));
         }
         // #482 (A): a callable, holder, or `Ref`-holding parameter may carry arbitrary values from the caller
@@ -2128,13 +2127,38 @@ fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePo
             entry.caps_param_opaque.insert(local);
         }
     }
+    entry
+}
+
+fn run_certified(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> Result<certify::LocallyChecked, certify::Uncertified> {
+    count!(bodies, 1);
+    #[cfg(test)]
+    let _body = certify::BodyGuard::enter(&body.name);
+    let mut cx = make_ctx(body, tcx, sp, sums);
+    cx.collect_audit = collect_audit;
+    cx.defer = defer;
+    #[allow(unused_mut)]
+    let mut entry = entry_state(&cx);
+    #[cfg(test)]
+    if certify::active_fault().weaken_entry {
+        entry = S::default();
+    }
     let sol = certify::solve(entry, &|bi| cx.succs(bi), &|bi, st, rep| { cx.block(bi, st, rep); }, &|bi, st| cx.edges(bi, st), &join);
-    let mut found = Vec::new();
+    certify::certify(&cx, &entry_state(&cx), &sol)
+}
+
+/// `defer`: a requirement that only a parameter's arena can prove is recorded as a candidate of the contract instead of
+/// reported (the caller of `Summaries::of`, which then exports it, or the final verification of an exported body).
+fn run_with(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool) -> Result<Run, certify::Uncertified> {
+    let (found, rets, refs, caps, fx, _) = run_with_audit(body, tcx, sp, sums, defer, false)?;
+    Ok((found, rets, refs, caps, fx))
+}
+
+fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> Result<(Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects, Option<FieldAudit>), certify::Uncertified> {
+    let (found, _, outs) = run_certified(body, tcx, sp, sums, defer, collect_audit)?.into_parts();
     let (mut rets, mut refs, mut caps, mut fx) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BufEffects::default());
     let mut audit = collect_audit.then(FieldAudit::default);
-    for bi in sol.keys() {
-        let mut st = sol.get(bi).expect("key in solution").clone();
-        let out = cx.block(bi, &mut st, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
+    for (bi, out) in outs {
         fx.join(&out.fx);
         if let Some(r) = out.ret {
             rets.insert(bi, r.buf);
@@ -2148,7 +2172,7 @@ fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePo
             a.by_block.insert(bi, ba);
         }
     }
-    (found, rets, refs, caps, fx, audit)
+    Ok((found, rets, refs, caps, fx, audit))
 }
 
 /// The SP facts of the locals a statement is about to overwrite: `derive` reads what the statement reads, and a statement
@@ -6269,6 +6293,17 @@ impl Ctx<'_> {
             out.push(refine(*c != 0));
         }
         out.push(refine(cases.iter().all(|(c, _)| *c == 0)));
+        #[cfg(test)]
+        {
+            let fault = certify::active_fault();
+            if fault.drop_edge_entry {
+                out.pop();
+            } else if fault.skip_feasible_switch_edge {
+                if let Some(slot) = out.iter_mut().find(|e| e.is_some()) {
+                    *slot = None;
+                }
+            }
+        }
         out
     }
 }
@@ -6623,7 +6658,7 @@ fun main(): i32 {\n    val z = make(Ctx(1))\n    return 0\n}\n";
         let before: usize = make.blocks.iter().map(|b| b.stmts.len()).sum();
         make.blocks.iter_mut().for_each(|b| b.stmts.retain(|s| !matches!(s.kind, StmtKind::ArenaCreateDynamic { .. })));
         assert!(make.blocks.iter().map(|b| b.stmts.len()).sum::<usize>() < before, "the body had an ArenaCreateDynamic to remove");
-        assert!(Summaries::of(&bodies, &checked.tcx).ref_results.get("make").is_none());
+        assert!(matches!(Summaries::of_checked(&bodies, &checked.tcx), Err((name, u)) if name == "make" && u.rule == certify::Rule::C2 && u.what.contains("rooted")));
     }
 
     #[test]
@@ -8539,7 +8574,7 @@ fun main(): i32 {
         }
         let sums = Summaries::of(&bodies, &checked.tcx);
         let main = bodies.into_iter().find(|b| b.name == "main").unwrap();
-        let found = check(&main, &checked.tcx, &sums);
+        let found = check(&main, &checked.tcx, &sums).expect("certified");
         (found, sums, main)
     }
 
@@ -8969,7 +9004,7 @@ fun main(): i32 {
         let sums = Summaries::of(&bodies, &checked.tcx);
         assert!(!sums.cap_results.contains_key("ret_alias"), "ret_alias must remain opaque in cap_results: {:?}", sums.cap_results);
         let pa = bodies.iter().find(|b| b.name == "pass_alias").unwrap();
-        let found = check(pa, &checked.tcx, &sums);
+        let found = check(pa, &checked.tcx, &sums).expect("certified");
         let read_bb = call_block(pa, "read");
         assert!(!found.iter().any(|f| f.0 == read_bb && f.2.contains("Conf:")), "pass_alias read(g) must not treat param alias as locally scoped: {found:?}");
     }
@@ -9342,7 +9377,7 @@ fun main(): i32 { return go(H({ -> 1 })) }
         assert!(forced);
         let sums = Summaries::of(&bodies, &checked.tcx);
         let go = bodies.iter().find(|b| b.name == "go").unwrap();
-        let found = check(go, &checked.tcx, &sums);
+        let found = check(go, &checked.tcx, &sums).expect("certified");
         assert!(found.iter().all(|f| !f.2.contains("Conf:")), "param callable in field/nested object must not trigger Conf: {found:?}");
 
         // --- 7. B.11/B.12: Loop back-edge propagation of `closure_targets` + `fcaps` ---
@@ -9469,7 +9504,7 @@ fun main(): i32 { return go(OH(H({ -> 0 }))) }
         assert!(forced);
         let sums = Summaries::of(&bodies, &checked.tcx);
         let go = bodies.iter().find(|b| b.name == "go").unwrap();
-        let found = check(go, &checked.tcx, &sums);
+        let found = check(go, &checked.tcx, &sums).expect("certified");
         assert!(found.iter().all(|f| !f.2.contains("Conf:")), "param write must not poison unescaped independent OH: {found:?}");
 
         // --- 12. P2 (`fobjs_poison` soundness): escaped OH written via param MUST still fail `Conf` ---
@@ -9506,7 +9541,7 @@ fun main(): i32 { return go(OH(H({ -> 0 }))) }
         }
         let sums = Summaries::of(&bodies, &checked.tcx);
         let go = bodies.iter().find(|b| b.name == "go").unwrap();
-        let found = check(go, &checked.tcx, &sums);
+        let found = check(go, &checked.tcx, &sums).expect("certified");
         let read_bb = call_block(go, "read");
         assert!(found.iter().any(|f| f.0 == read_bb && f.2.contains("Conf:")), "escaped OH after param write must fail Conf on read: {found:?}");
     }

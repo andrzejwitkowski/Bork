@@ -210,15 +210,21 @@ pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
 pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    run_verifier(body, tcx, sums, true)
+    let (mut errors, mistyped) = run_verifier(body, tcx, sums, true);
+    if errors.iter().any(|e| e.message.starts_with("internal certificate error")) {
+        return errors;
+    }
+    errors.splice(0..0, mistyped);
+    errors
 }
 
-/// Structural, env-home, path and value checks without running the lease pass.
-pub(super) fn check_structure(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
+/// Structural, env-home, path and value checks without running the lease pass. Returns `(errors, mistyped)` separately
+/// so the lease pass still runs when only `mistyped` is non-empty, preserving diagnostic order.
+pub(super) fn check_structure(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> (Vec<VerifyError>, Vec<VerifyError>) {
     run_verifier(body, tcx, sums, false)
 }
 
-fn run_verifier(body: &Body, tcx: &TyCtx, sums: &super::Summaries, run_lease: bool) -> Vec<VerifyError> {
+fn run_verifier(body: &Body, tcx: &TyCtx, sums: &super::Summaries, run_lease: bool) -> (Vec<VerifyError>, Vec<VerifyError>) {
     let mut v = Verifier {
         body,
         tcx,
@@ -229,7 +235,7 @@ fn run_verifier(body: &Body, tcx: &TyCtx, sums: &super::Summaries, run_lease: bo
         seen_moved: std::collections::HashSet::new(),
     };
     v.run(run_lease);
-    v.errors
+    (v.errors, v.mistyped)
 }
 
 pub fn verify_or_panic(body: &Body, tcx: &TyCtx) {
@@ -418,11 +424,15 @@ impl Verifier<'_> {
             self.check_values();
         }
         if run_lease && self.errors.is_empty() {
-            for (b, si, m) in super::lease::check(self.body, self.tcx, self.sums) {
-                self.err(Some(b), si, m);
+            match super::lease::check(self.body, self.tcx, self.sums) {
+                Ok(found) => {
+                    for (b, si, m) in found {
+                        self.err(Some(b), si, m);
+                    }
+                }
+                Err(u) => self.err(Some(u.at), None, u.to_string()),
             }
         }
-        self.errors.splice(0..0, std::mem::take(&mut self.mistyped));
     }
 
     /// Locals whose value the init/move check follows: variables and temporaries, not the hidden ABI locals.

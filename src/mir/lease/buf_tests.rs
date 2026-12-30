@@ -196,7 +196,7 @@ fn the_mixed_return_fixture_reaches_the_all_return_ownership_check_not_buf_leave
         let body = bodies.iter().find(|b| b.name == name).unwrap();
         let sums = Summaries::default();
         assert!(!make_ctx(body, &tcx, None, &sums).buf_leaves(body), "{name} must not be rejected by buf_leaves");
-        assert!(super::run(body, &tcx, None, &sums).0.is_empty(), "{name} must not be rejected by the verifier");
+        assert!(super::check(body, &tcx, &sums).expect("certified").is_empty(), "{name} must not be rejected by the verifier");
         assert!(buf_summary(body, &tcx, &sums).is_none(), "{name}");
     }
 }

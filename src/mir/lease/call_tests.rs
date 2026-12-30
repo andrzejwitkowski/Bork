@@ -167,12 +167,12 @@ fn an_owner_requirement_nobody_exports_is_rejected_where_it_arises() {
     let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
     let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
     let expand = bodies.iter().find(|b| b.name == "H.expand").unwrap();
-    let found = super::check(expand, &checked.tcx, &super::Summaries::default());
+    let found = super::check(expand, &checked.tcx, &super::Summaries::default()).expect("certified");
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].2.contains("BufGrow") && found[0].2.contains("does not export its contract"), "{found:?}");
     // With its contract the same body is clean.
     let sums = super::Summaries::of(&bodies, &checked.tcx);
-    assert!(super::check(expand, &checked.tcx, &sums).is_empty());
+    assert!(super::check(expand, &checked.tcx, &sums).expect("certified").is_empty());
 }
 
 const FIELD_PROGRAM: &str = "class F {\n    buf: Buf<i32>\n    n: i32\n\
