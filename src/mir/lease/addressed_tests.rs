@@ -344,6 +344,27 @@ fun main(): i32 {\n\
     exact_sums.closure_writes.insert(cl_name, BTreeMap::from([(v_pos, CaptureWrite::Targets(BTreeSet::from([RefTarget::Arg(a_pos)])))]));
     let exact_errs = verify_executable_with(main2, &tcx2, &exact_sums);
     assert!(exact_errs.iter().any(|e| e.message.contains("Conf: a closure may store") && e.message.contains(&format!("Dyn(Local({}))", sc.0))), "{exact_errs:?}");
+
+    // Direct check that `raise` records a non-growing write in `BlockOut::raises` (for C3), even when `grow` returns `false`.
+    let none_src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    var w: ArenaRef<N> = None\n\
+    val f = { -> w = None }\n\
+    f()\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n";
+    let (tcx_n, bodies_n) = program_bodies(none_src);
+    let sums_n = Summaries::of(&bodies_n, &tcx_n);
+    let main_n = body_named(&bodies_n, "main");
+    let w_n = local_named(main_n, "w");
+    let cx_n = make_ctx(main_n, &tcx_n, None, &sums_n);
+    let cl_bi = main_n.blocks.iter().position(|b| b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. })))).expect("closure block");
+    let mut st_n = S::default();
+    st_n.addr_open = true;
+    st_n.refs.insert(w_n, Tg::new());
+    st_n.pv.insert(w_n, Pv::of_pairs(Some(BTreeMap::new())));
+    let out_n = cx_n.block(cl_bi, &mut st_n, &mut |_, _| {});
+    assert!(out_n.raises.iter().any(|(l, v)| *l == w_n && v.tg.is_empty()), "raise must be recorded even when grow returns false: {:?}", out_n.raises);
 }
 
 #[test]
@@ -539,16 +560,28 @@ fun main(): i32 {\n\
     assert!(errs.iter().any(|e| e.message.contains("Conf: a Ref that may point into scoped arena")), "absent contract must fail closed as Unknown: {errs:?}");
     let real_sums = Summaries::of(&bodies2, &tcx2);
     assert!(verify_executable_with(body_named(&bodies2, "main"), &tcx2, &real_sums).is_empty(), "Targets(empty) alone beside scoped passes");
+    let main2 = body_named(&bodies2, "main");
+    let w2 = local_named(main2, "w");
+    let cx2 = make_ctx(main2, &tcx2, None, &real_sums);
+    let cl_bi2 = main2.blocks.iter().position(|b| b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. })))).expect("closure block");
+    let mut st2 = S::default();
+    st2.oid.insert(w2, 42);
+    st2.refs.insert(w2, Tg::new());
+    st2.pv.insert(w2, Pv::of_pairs(Some(BTreeMap::new())));
+    cx2.block(cl_bi2, &mut st2, &mut |_, _| {});
+    assert!(st2.addr_open && !st2.oid.contains_key(&w2), "Targets(empty) must open state and drop oid");
 }
 
 #[test]
 fn ret_origin_fresh_is_never_trusted_as_fresh_free() {
     let src = "class N { id: i32 }\n\
 fun mk(): ArenaRef<N> { return N(7) }\n\
+fun ret_mk(): Ref<N> { return mk() }\n\
 fun main(): i32 {\n\
     var w: ArenaRef<N> = None\n\
     val f = { -> w = mk() }\n\
     f()\n\
+    val _r = ret_mk()\n\
     return if val x = w { x.id } else { 0 }\n\
 }\n";
     let (tcx, mut bodies) = program_bodies(src);
@@ -563,6 +596,7 @@ fun main(): i32 {\n\
     let cl = sums.closure_writes.keys().find(|k| k.starts_with("main$")).expect("closure");
     // `mk` has no unscoped `ref_results` proof (it returns an `ArenaRef` without `ResultSink` rehome), so `RetOrigin::Fresh` must NOT yield `FreshFree`.
     assert_eq!(sums.closure_writes[cl].get(&0), Some(&CaptureWrite::Unknown), "{:?}", sums.closure_writes[cl]);
+    assert!(sums.ref_results.get("ret_mk").is_none(), "RetOrigin::Fresh must not yield FreshFree ref_results: {:?}", sums.ref_results.get("ret_mk"));
 }
 
 // --- C3 / C4 / C5, rollback, `can_reuse`, frozen independence, queue orders
@@ -612,6 +646,81 @@ fun main(): i32 { return branch(true) }\n";
     closed.refs.insert(v, BTreeSet::from([Own::Lex(RegionId(0))]));
     assert!(!certify::leq(&closed, &open, &|x, y| cx.addressed.join(x, y)));
     assert!(certify::leq(&open, &open, &|x, y| cx.addressed.join(x, y)));
+
+    // Direct exit C4 check: 1-block body with indirect chain `a -> b -> v` opens `addr_open` inside the block.
+    // With `skip_edge_close`, `open_addr` raises `b` directly from `a` (C3 holds) but leaves `b -> v` unclosed at block exit.
+    // Declare `b` before `a` so `open_addr` visits `b` (empty) before `a` raises `b`, leaving `b -> v` for `close`.
+    let chain_src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    var b: ArenaRef<N> = None\n\
+    var a: ArenaRef<N> = N(1)\n\
+    var v: ArenaRef<N> = None\n\
+    val f1 = { -> b = a }\n\
+    val f2 = { -> v = b }\n\
+    f1()\n\
+    f2()\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx_c, bodies_c) = program_bodies(chain_src);
+    let sums_c = Summaries::of(&bodies_c, &tcx_c);
+    let main_c = body_named(&bodies_c, "main");
+    let a_c = local_named(main_c, "a");
+    let mut exit_body = main_c.clone();
+    let mut cl_stmts: Vec<Statement> = main_c.blocks.iter().flat_map(|b| &b.stmts).filter(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))).cloned().collect();
+    assert_eq!(cl_stmts.len(), 2);
+    // Run `f2` (`v = b`) first while `b` is empty, then `f1` (`b = a`) raises `b` with `close` skipped.
+    cl_stmts.reverse();
+    exit_body.blocks = vec![Block { stmts: cl_stmts, term: Some(Terminator { kind: TermKind::Return, ..main_c.blocks[0].term.as_ref().unwrap().clone() }) }];
+    let cx_exit = make_ctx(&exit_body, &tcx_c, None, &sums_c);
+    let mut entry_c = S::default();
+    entry_c.refs.insert(a_c, BTreeSet::from([Own::Lex(RegionId(0))]));
+    {
+        let _g = fault_guard(SolverFault { skip_edge_close: true, ..Default::default() });
+        let sol_c = certify::solve(entry_c.clone(), &|i| cx_exit.succs(i), &|i, s, r| { cx_exit.block(i, s, r); }, &|i, s| cx_exit.edges(i, s), &|p, q| cx_exit.addressed.join(p, q));
+        let err = certify::certify(&cx_exit, &entry_c, &sol_c, false).err().expect("exit C4 must catch unclosed b -> v");
+        assert_eq!(err.rule, Rule::C4, "{err:?}");
+        assert!(err.what.contains("block exit"), "{err:?}");
+    }
+
+    // Direct entry judge check: entry holds `a = v = {scoped}` (open, valid C4), then block overwrites read-only `a` with `None`
+    // so exit sees `a = {}` and only entry `judge_edge` reports the escape into `v`.
+    let j_src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    var v: ArenaRef<N> = None\n\
+    if (true) {\n\
+        var a: ArenaRef<N> = N(1)\n\
+        val f = { -> v = a }\n\
+        a = None\n\
+        f()\n\
+    }\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx_j, mut bodies_j) = program_bodies(j_src);
+    let sums_j = Summaries::of(&bodies_j, &tcx_j);
+    let sc_j = scope_nth(bodies_j.iter_mut().find(|b| b.name == "main").unwrap(), "N", 0);
+    let main_j = body_named(&bodies_j, "main");
+    let (a_j, v_j) = (local_named(main_j, "a"), local_named(main_j, "v"));
+    let mut j_body = main_j.clone();
+    let cl_j = main_j.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))).unwrap().clone();
+    let set_none = Statement {
+        span: Default::default(),
+        node: None,
+        kind: StmtKind::Assign(Place::local(a_j), Rvalue::Use(Operand::Const(Const::None))),
+        debug: None,
+        region: RegionId(0),
+    };
+    j_body.blocks = vec![Block { stmts: vec![cl_j, set_none], term: Some(Terminator { kind: TermKind::Return, ..main_j.blocks[0].term.as_ref().unwrap().clone() }) }];
+    let sc_region = main_j.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match s.kind { StmtKind::ArenaCreateDynamic { dst, .. } if dst == sc_j => Some(s.region), _ => None }).unwrap();
+    let mut cx_j = make_ctx(&j_body, &tcx_j, None, &sums_j);
+    cx_j.scoped.insert(sc_j, Some(sc_region));
+    assert!(!edges_of(&j_body, &tcx_j, &sums_j).is_empty(), "j_body must have edge a -> v");
+    let mut entry_j = S::default();
+    entry_j.addr_open = true;
+    entry_j.refs.insert(a_j, BTreeSet::from([Own::Dyn(sc_j)]));
+    entry_j.refs.insert(v_j, BTreeSet::from([Own::Dyn(sc_j)]));
+    let sol_j = certify::solve(entry_j.clone(), &|i| cx_j.succs(i), &|_, _, _| {}, &|i, s| cx_j.edges(i, s), &|p, q| cx_j.addressed.join(p, q));
+    let found_j = certify::certify(&cx_j, &entry_j, &sol_j, false).expect("certified").into_parts().0;
+    assert!(found_j.iter().any(|(_, _, m)| m.contains("Conf: a closure may store") && m.contains(&format!("Dyn(Local({}))", sc_j.0))), "entry judge_edge must fire even when a is cleared before exit: {found_j:?}");
 }
 
 #[test]
@@ -849,4 +958,15 @@ fun main(): i32 { return use_all() }\n";
     // Distinct `SlotHome`s are never provably disjoint; buffer `identity` rejects `SlotHome`.
     assert!(!super::storage::provably_disjoint(Own::SlotHome(Local(1)), Own::SlotHome(Local(2))));
     assert_eq!(super::calls::prove_owner(&BTreeSet::from([super::storage::Store::Known(BufKey::Site(1))]), Some(Own::SlotHome(Local(1))), Some(Own::SlotHome(Local(1))), super::calls::OwnerReq::Strict), Err(super::calls::OwnerReqFailure::OwnerUnknown));
+
+    // Explicit `CaptureMode::InPlace` check for `ident` returning `SlotHome`.
+    let mut ip_body = cl.clone();
+    let ref_ty = ip_body.locals.iter().find(|d| tcx.is_managed_ref(d.ty)).expect("Ref local").ty;
+    ip_body.locals = vec![
+        LocalDecl { ty: ref_ty, kind: LocalKind::Return, name: None, region: RegionId(0) },
+        LocalDecl { ty: ref_ty, kind: LocalKind::Arg, name: None, region: RegionId(0) },
+    ];
+    ip_body.env_modes = vec![crate::hir::CaptureMode::InPlace];
+    let ip_cx = make_ctx(&ip_body, &tcx, None, &sums);
+    assert_eq!(ip_cx.ident(&ArenaTarget::Home(Local(1)), RegionId(0), &S::default()), Ident::Cur(Own::SlotHome(Local(1))));
 }
