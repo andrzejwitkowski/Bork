@@ -1248,6 +1248,8 @@ fn home_proof_produces_in_home_only_with_verified_evidence() {
     let tpl = cl_copy.blocks[0].stmts[0].clone();
     let last_block = cl_copy.blocks.len() - 1;
     cl_copy.blocks[last_block].stmts.push(Statement { kind: StmtKind::Assign(Place::local(tmp), Rvalue::Use(Operand::Copy(Place::local(h_param)))), ..tpl.clone() });
+    cl_copy.blocks[last_block].stmts.push(Statement { kind: StmtKind::Assign(Place::local(h_param), Rvalue::Use(Operand::Copy(Place::local(tmp)))), ..tpl.clone() });
+    cl_copy.blocks[last_block].stmts.push(Statement { kind: StmtKind::Assign(Place::local(tmp), Rvalue::Use(Operand::Copy(Place::local(h_param)))), ..tpl.clone() });
     cl_copy.blocks[last_block].stmts.push(Statement { kind: StmtKind::Assign(Place::local(h_param), Rvalue::Use(Operand::Copy(Place::local(tmp)))), ..tpl });
     let sums_c = Summaries::of(&copy_bodies, &tcx_l);
     assert_eq!(sums_c.closure_writes.get("main$closure0").and_then(|w| w.get(&0)), Some(&CaptureWrite::InHome));
@@ -1498,6 +1500,29 @@ fun main(): i32 {\n\
     narrowed.insert(outer.clone(), BTreeMap::from([(0, CaptureWrite::InHome)]));
     let (_, ok_recomp) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &effect_only, &empty_fields, &empty_sink, &narrowed, None).expect("certifies");
     assert!(!ok_recomp, "narrowed outer contract must trigger Phase C rollback");
+
+    // 6. Direct `InHome` write followed by a nested unknown write still yields `Unknown` in outer.
+    let mixed_src = "class N { id: i32 }\n\
+class Q { id: i32\n link: ArenaRef<N> }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(3)\n\
+    var h = Q(1, None)\n\
+    val outer = { ->\n\
+        h = Q(2, n)\n\
+        val inner = { -> h = Q(5, n) }\n\
+        inner()\n\
+    }\n\
+    outer()\n\
+    return h.id\n\
+}\n";
+    let (m_tcx, m_bodies) = program_bodies(mixed_src);
+    let m_sums = Summaries::of(&m_bodies, &m_tcx);
+    let m_outer = m_sums
+        .closure_writes
+        .keys()
+        .find(|k| body_named(&m_bodies, k).blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))))
+        .expect("mixed outer closure");
+    assert_eq!(m_sums.closure_writes[m_outer].get(&0), Some(&CaptureWrite::Unknown), "{:?}", m_sums.closure_writes[m_outer]);
 }
 
 #[test]
@@ -1553,6 +1578,10 @@ fun main(): i32 {\n\
     param_old.homed.insert(h, h);
     assert_eq!(cx.ident(&ArenaTarget::Home(h), RegionId(0), &param_old), Ident::Old(d));
     assert!(!cx.is_current_object_home(&param_old, h, RegionId(0)));
+    param_old.addr_open = true;
+    let before_old = cx.addr_before(&param_old, &[h]);
+    cx.addr_defined(&mut param_old, before_old, false, &mut |_, _| {}, None);
+    assert!(!param_old.homed.contains_key(&h), "Ident::Old must not preserve symbolic homed via has_home");
 
     // 5. Reassigned `ByAddress` param that lost `homed[h]` -> false even with `Ident::Unknown` or `Ident::Cur`.
     let mut lost_unk = S::default();

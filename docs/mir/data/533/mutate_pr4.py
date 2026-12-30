@@ -52,8 +52,8 @@ MUTATIONS = [
      "unsure: BTreeSet::new(),",
      CONS),
     ("join skips close_unsure", LEASE,
-     "    st.close_unsure();\n    st\n}",
-     "    st\n}",
+     "    close_unsure(&mut unsure, &fobjs);\n    S {",
+     "    S {",
      CONS),
     ("absent closure_writes contract treated as InHome", ADDR,
      "let kept = matches!(write, Some(Some(CaptureWrite::InHome)));",
@@ -95,6 +95,10 @@ MUTATIONS = [
      "&& !matches!(self.ident(&ArenaTarget::Home(h), region, st), Ident::Old(_))\n            && (!self.is_param(h) || st.homed.get(&h) == Some(&h))",
      "&& (self.is_param(h) || !matches!(self.ident(&ArenaTarget::Home(h), region, st), Ident::Old(_)))",
      LIB("mir::lease::addressed_tests::is_current_object_home_checks_old_and_param_home")),
+    ("BeforeFact::has_home drops symbolic homed across repeated copy-back", ADDR,
+     "                        has_home: Self::home_of(st, d).is_some()\n                            || (self.is_param(d)\n                                && st.homed.get(&d) == Some(&d)\n                                && !matches!(self.ident(&super::ArenaTarget::Home(d), RegionId(0), st), super::Ident::Old(_))),",
+     "                        has_home: Self::home_of(st, d).is_some(),",
+     PROD),
 ]
 
 

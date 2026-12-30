@@ -762,7 +762,10 @@ impl Ctx<'_> {
                         caps_param_opaque: false,
                         local_env: false,
                         pts: st.pts.get(&d).cloned(),
-                        has_home: Self::home_of(st, d).is_some(),
+                        has_home: Self::home_of(st, d).is_some()
+                            || (self.is_param(d)
+                                && st.homed.get(&d) == Some(&d)
+                                && !matches!(self.ident(&super::ArenaTarget::Home(d), RegionId(0), st), super::Ident::Old(_))),
                     },
                     Held::Elements => BeforeFact {
                         tg: None,
