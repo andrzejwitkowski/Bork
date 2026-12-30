@@ -615,6 +615,8 @@ fun main(): i32 {\n\
     // `mk` has no unscoped `ref_results` proof (it returns an `ArenaRef` without `ResultSink` rehome), so `RetOrigin::Fresh` must NOT yield `FreshFree`.
     assert_eq!(sums.closure_writes[cl].get(&0), Some(&CaptureWrite::Unknown), "{:?}", sums.closure_writes[cl]);
     assert!(sums.ref_results.get("ret_mk").is_none(), "RetOrigin::Fresh must not yield FreshFree ref_results: {:?}", sums.ref_results.get("ret_mk"));
+    let cx_r = make_ctx(body_named(&bodies, "ret_mk"), &tcx, None, &sums);
+    assert_eq!(cx_r.ref_target_of(&S::default(), Own::AnyScoped), None);
 }
 
 // --- C3 / C4 / C5, rollback, `can_reuse`, frozen independence, queue orders
