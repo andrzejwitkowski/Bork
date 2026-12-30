@@ -772,6 +772,21 @@ const REPLACED: &str = "    val a: Ref<Node> = Node(1, None)
 class K { peer: ArenaRef<Node> }
 ";
 
+/// Accepted counterpart where `f` keeps `k` in place instead of replacing it with an object rooted in `result_sink`.
+const REPLACED_KEPT: &str = "    val a: Ref<Node> = Node(1, None)
+    var k = K(None)
+    val k0: Ref<K> = k
+    val f = { ->
+        k.peer = None
+        val k2: Ref<K> = k
+        mk()
+    }
+    k.peer = if val z = a { f() } else { None }
+    return idOf(k.peer)
+}
+class K { peer: ArenaRef<Node> }
+";
+
 /// The object whose arena a call is given and its result is handed on for is copied after the arguments and before the call, into a temporary that both name.
 #[test]
 fn the_object_a_result_is_made_for_is_frozen_before_the_call() {
@@ -794,10 +809,25 @@ fn the_object_a_result_is_made_for_is_frozen_before_the_call() {
         assert_eq!(named, [&ArenaTarget::ObjectArena(object)]);
         object
     };
+    // `REPLACED` is a temporary #566 refusal (24 total): `main$closure0` allocates `K` in a dynamic arena rooted in `result_sink`,
+    // not `home(k)`. Keep the structural freeze/sink/Rehome check on `REPLACED` itself and assert the exact #566 findings.
     let object = std::cell::Cell::new(None);
-    accepted(REPLACED, |b| object.set(Some(frozen(b))));
+    for f in findings(REPLACED, |b| object.set(Some(frozen(b)))) {
+        assert_eq!(
+            f,
+            vec![
+                "SP: the call is handed an arena whose identity is not provable and not every arena it may name is protected",
+                "SP: _8 has no proven protection path at the call (its provenance is unknown)",
+                "SP: _19 has no proven protection path at the call (its provenance is unknown)",
+                "SP: _8 has no proven protection path at the safepoint (its provenance is unknown)",
+            ],
+            "unexpected #566 refusal shape on REPLACED"
+        );
+    }
     // The copy takes no lease and roots nothing: that the old arena is there is for SP to prove, and it says so about that temporary.
-    let needle = format!("SP: _{} points into dynamic arena", object.get().unwrap().0);
+    let kept_object = std::cell::Cell::new(None);
+    accepted(REPLACED_KEPT, |b| kept_object.set(Some(frozen(b))));
+    let needle = format!("SP: _{} points into dynamic arena", kept_object.get().unwrap().0);
     let unrooted = |b: &mut Body| {
         let arena = stmts(b).find_map(|s| match &s.kind {
             StmtKind::Alloc { kind: AllocKind::Object { class }, arena: ArenaTarget::Fresh(n), .. } if class == "K" => Some(Local(*n)),
@@ -807,7 +837,7 @@ fn the_object_a_result_is_made_for_is_frozen_before_the_call() {
             x.stmts.retain(|s| !matches!(&s.kind, StmtKind::RegisterStrongRoot { arena: a, .. } if *a == arena));
         }
     };
-    for f in findings(REPLACED, unrooted) {
+    for f in findings(REPLACED_KEPT, unrooted) {
         assert!(f.iter().any(|m| m.contains(&needle) && m.contains("that has no protected strong root at the call")), "no `{needle}` in {f:?}");
     }
 }

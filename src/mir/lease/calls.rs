@@ -50,8 +50,7 @@ pub(super) enum FieldGrowth {
 pub(super) enum CaptureWrite {
     /// Only references (or callables) targeting these; an empty set means only `None` was stored.
     Targets(BTreeSet<RefTarget>),
-    /// An object always placed in the home of this captured variable (representation/algebra for PR 3; HomeProof rules are PR 4).
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// An object always placed in the current home of this captured variable (`HomeProof`, RFC 0009 §5.3).
     InHome,
     /// A write of an unknown value (or more than [`MAX_ADDR`] targets).
     Unknown,
