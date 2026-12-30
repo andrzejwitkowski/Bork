@@ -69,6 +69,14 @@ pub(super) struct BeforeFact {
     carrier: Option<Ends>,
     pv: Option<Pv>,
     caps_param_opaque: bool,
+    local_env: bool,
+}
+
+/// Drops positive identity proofs of a callable local when its slot may hold a different closure.
+fn invalidate_callable(st: &mut S, v: Local) -> bool {
+    st.closure_targets.remove(&v).is_some()
+        | st.closure_targets_incomplete.insert(v)
+        | st.closure_may_write.insert(v)
 }
 
 /// Fixed per-body metadata for addressed-capture analysis. Contains no mutable state or solver history.
@@ -476,6 +484,8 @@ impl Addressed {
                 if tg.contains(&Own::AnyScoped) {
                     st.caps_opaque.insert(v);
                 }
+                // Replacing a callable invalidates positive proofs from its previous value, even if `caps` is unchanged.
+                grew |= invalidate_callable(st, v);
                 st.carrier.entry(v).or_default().extend(unknown_end());
                 count!(addr_grow, usize::from(grew));
                 grew
@@ -655,6 +665,7 @@ impl Ctx<'_> {
                         carrier: st.carrier.get(&d).cloned(),
                         pv: st.pv.get(&d).cloned(),
                         caps_param_opaque: false,
+                        local_env: false,
                     },
                     Held::Callable => {
                         let mut tg = st.caps.get(&d).cloned().unwrap_or_default();
@@ -667,9 +678,10 @@ impl Ctx<'_> {
                             carrier: None,
                             pv: None,
                             caps_param_opaque: st.caps_param_opaque.contains(&d),
+                            local_env: st.local_env.contains(&d),
                         }
                     }
-                    Held::Elements => BeforeFact { tg: None, old: BTreeSet::new(), carrier: None, pv: None, caps_param_opaque: false },
+                    Held::Elements => BeforeFact { tg: None, old: BTreeSet::new(), carrier: None, pv: None, caps_param_opaque: false, local_env: false },
                 };
                 (d, fact)
             })
@@ -801,12 +813,21 @@ impl Ctx<'_> {
         }
         st.addr_open = true;
         for (&l, var) in &self.addressed.vars {
-            if var.written && var.held == Held::Ref {
-                st.oid.remove(&l);
-                if let Some(pv) = st.pv.remove(&l) {
-                    let has_u = st.refs.get(&l).is_some_and(|t| t.contains(&Own::AnyScoped));
-                    st.pv.insert(l, normalize_pv_for(pv, has_u));
+            if !var.written {
+                continue;
+            }
+            match var.held {
+                Held::Ref => {
+                    st.oid.remove(&l);
+                    if let Some(pv) = st.pv.remove(&l) {
+                        let has_u = st.refs.get(&l).is_some_and(|t| t.contains(&Own::AnyScoped));
+                        st.pv.insert(l, normalize_pv_for(pv, has_u));
+                    }
                 }
+                Held::Callable => {
+                    invalidate_callable(st, l);
+                }
+                Held::Elements => {}
             }
         }
         let sources = self.addressed.edge_sources();
@@ -905,9 +926,13 @@ impl Ctx<'_> {
                         if was.caps_param_opaque {
                             st.caps_param_opaque.insert(l);
                         }
+                        if was.local_env {
+                            st.local_env.insert(l);
+                        }
                         if !tg.is_empty() {
                             st.caps.insert(l, tg);
                         }
+                        invalidate_callable(st, l);
                     }
                     Held::Elements => unreachable!(),
                 }

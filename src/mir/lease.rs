@@ -1375,7 +1375,7 @@ impl Summaries {
                     if found.is_empty() && !is_rec {
                         effect_only.adapts.insert(m, fx.adapts.clone());
                         if is_closure && fx.requires.is_empty() {
-                            closure_writes.insert(m.clone(), writes);
+                            closure_writes.insert(m.clone(), writes.clone());
                         }
                     }
                     let mut had_unproven = false;
@@ -1392,7 +1392,7 @@ impl Summaries {
                         had_unproven = a.by_block.values().any(|ba| ba.had_unproven_field_read);
                         audits.insert(m.clone(), a.by_block);
                     }
-                    phase_b.insert(m.clone(), ((found, rets, refs, caps, fx), had_unproven));
+                    phase_b.insert(m.clone(), ((found, rets, refs, caps, fx, writes), had_unproven));
                 }
             }
             ret_in_sink = effect_only.ret_in_sink.clone();
@@ -1487,7 +1487,8 @@ fn build_final_summaries(
         ..Summaries::default()
     };
     let mut all_verified = true;
-    let can_reuse = |body: &Body, calls: &[&str], cur_sums: &Summaries, ((found, _, _, _, fx), had_unproven): &(Run, bool)| -> bool {
+    let writes_ok = |sums: &Summaries, name: &str, writes: &Writes| sums.closure_writes.get(name).is_none_or(|exp| calls::covers(exp, writes));
+    let can_reuse = |body: &Body, calls: &[&str], cur_sums: &Summaries, ((found, _, _, _, fx, _), had_unproven): &(Run, bool)| -> bool {
         let calls_closure = || body.blocks.iter().any(|b| matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. })));
         found.is_empty()
             && !had_unproven
@@ -1527,14 +1528,14 @@ fn build_final_summaries(
                 count!(members, scc.len());
                 let mut keeps = true;
                 for m in scc {
-                    let (found, none) = match reuse(m, sums) {
-                        Some(run) => (Found::new(), run.0 .4.adapts.is_empty()),
+                    let (found, none, ok_writes) = match reuse(m, sums) {
+                        Some(run) => (Found::new(), run.0 .4.adapts.is_empty(), writes_ok(sums, m, &run.0 .5)),
                         None => {
                             let run = run_with(unique[m.as_str()], tcx, None, sums, false).map_err(|u| (m.clone(), u))?;
-                            (run.0, run.4.adapts.is_empty())
+                            (run.0, run.4.adapts.is_empty(), writes_ok(sums, m, &run.5))
                         }
                     };
-                    if !found.is_empty() {
+                    if !found.is_empty() || !ok_writes {
                         return Ok((false, false));
                     }
                     keeps &= none;
@@ -1542,7 +1543,10 @@ fn build_final_summaries(
                 Ok((true, keeps))
             };
             // Phase B dropped the premise and nothing it did not know has come up: its result stands.
-            let dropped = scc.iter().all(|m| effect_only.adapts.get(m).is_none() && reuse(m, &sums).is_some());
+            let dropped = scc.iter().all(|m| {
+                effect_only.adapts.get(m).is_none()
+                    && reuse(m, &sums).is_some_and(|r| writes_ok(&sums, m, &r.0 .5))
+            });
             let (mut ok, keeps) = if dropped {
                 (true, true)
             } else {
@@ -1576,15 +1580,21 @@ fn build_final_summaries(
         };
         sums.field_effects.insert(name.to_string(), fx_fields);
         let is_closure = closure_bodies.contains(name);
-        let (found, rets, refs, caps, fx) = match phase_b.and_then(|pb| pb.get(name)) {
+        let (found, rets, refs, caps, fx, writes) = match phase_b.and_then(|pb| pb.get(name)) {
             Some(run) if can_reuse(body, &first_calls, &sums, run) => run.0.clone(),
             _ => run_with(body, tcx, None, &sums, !is_closure).map_err(|u| (name.to_string(), u))?,
         };
         let exportable = is_exportable(&rets, &refs, is_closure);
-        if !found.is_empty() || (!exportable && !fx.requires.is_empty()) {
+        let writes_uncovered = is_closure && !writes_ok(&sums, name, &writes);
+        if !found.is_empty() || writes_uncovered || (!exportable && !fx.requires.is_empty()) {
             // Re-verify non-exportable bodies with deferral disabled before accepting whole-program premises
             // (PR #490 thread PRRT_kwDOUjWs-c7GifrL).
-            let failed = !found.is_empty() || !run_with(body, tcx, None, &sums, false).map_err(|u| (name.to_string(), u))?.0.is_empty();
+            let failed = !found.is_empty()
+                || writes_uncovered
+                || {
+                    let rerun = run_with(body, tcx, None, &sums, false).map_err(|u| (name.to_string(), u))?;
+                    !rerun.0.is_empty() || (is_closure && !writes_ok(&sums, name, &rerun.5))
+                };
             if failed {
                 sums.field_effects.remove(name);
                 sums.field_preserving.remove(name);
@@ -2160,7 +2170,7 @@ fn buf_result(body: &Body, tcx: &TyCtx, sums: &Summaries, rets: &BTreeMap<usize,
 
 #[cfg(test)]
 fn buf_summary(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Option<BufResult> {
-    let (found, rets, _, _, _) = run_with(body, tcx, None, sums, true).expect("certified");
+    let (found, rets, _, _, _, _) = run_with(body, tcx, None, sums, true).expect("certified");
     // A body the verifier rejects proves nothing.
     if !found.is_empty() {
         return None;
@@ -2230,7 +2240,7 @@ fn make_ctx<'a>(body: &'a Body, tcx: &'a TyCtx, sp: Option<&'a super::safepoint:
     cx
 }
 
-type Run = (Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects);
+type Run = (Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects, Writes);
 
 fn entry_state(cx: &Ctx<'_>) -> S {
     let mut entry = S::default();
@@ -2291,8 +2301,8 @@ fn run_certified(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoi
 /// `defer`: a requirement that only a parameter's arena can prove is recorded as a candidate of the contract instead of
 /// reported (the caller of `Summaries::of`, which then exports it, or the final verification of an exported body).
 fn run_with(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool) -> Result<Run, certify::Uncertified> {
-    let (found, rets, refs, caps, fx, _, _) = run_with_audit(body, tcx, sp, sums, defer, false)?;
-    Ok((found, rets, refs, caps, fx))
+    let (found, rets, refs, caps, fx, writes, _) = run_with_audit(body, tcx, sp, sums, defer, false)?;
+    Ok((found, rets, refs, caps, fx, writes))
 }
 
 fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> Result<(Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects, Writes, Option<FieldAudit>), certify::Uncertified> {
@@ -6455,10 +6465,11 @@ impl Ctx<'_> {
         let buf_owner = a0.and_then(|p| self.read(st, region, p));
         // A T1 owner comparison needs the *current* instance of the destination arena (`resolve_cur`).
         let dest = arena.and_then(|a| self.resolve_cur(a, region, st));
+        let dest_own = dest.filter(|o| !matches!(o, Own::SlotHome(_)));
         let (mut own, mut carrier, mut tg, mut buf) = (None, None, None, None);
         match op {
             IntrinsicOp::BufEmpty => (own, buf) = (Some(Own::Empty), Some(BufOp::Empty(site))),
-            IntrinsicOp::ArenaOf => own = dest.filter(|o| !matches!(o, Own::SlotHome(_))),
+            IntrinsicOp::ArenaOf => own = dest_own,
             IntrinsicOp::BufAlloc => (own, buf) = (buf_owner.filter(|_| a0.is_some_and(Place::is_bare)), Some(BufOp::Alloc(BufKey::Site(site)))),
             IntrinsicOp::BufGrow | IntrinsicOp::SegGrow if arena.is_some() => {
                 if let Some(p) = a0 {
@@ -6468,7 +6479,7 @@ impl Ctx<'_> {
                     Some(p) if self.buf_local(p).is_some() || self.field_key(p).is_some() => dead.push(p.clone()),
                     _ => rep(Some(si), format!("T1: {op:?} of a buffer reached through a projection that is not one field, so its relocation cannot be tracked")),
                 }
-                (own, buf) = (dest, Some(BufOp::Alloc(BufKey::Site(site))));
+                (own, buf) = (dest_own, Some(BufOp::Alloc(BufKey::Site(site))));
             }
             IntrinsicOp::SlotStore if arena.is_some() => {
                 match a0 {

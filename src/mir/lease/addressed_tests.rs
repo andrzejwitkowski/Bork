@@ -949,6 +949,15 @@ fun main(): i32 { return use_all() }\n";
             let mut gens = Vec::new();
             cx.intrinsic(&mut ao_st, Some(&Place::local(Local(0))), IntrinsicOp::ArenaOf, &[], Some(&ArenaTarget::Home(l)), RegionId(0), 998, &mut |_, _| {}, 0, &mut gens, &mut Vec::new(), &mut Vec::new());
             assert!(gens.iter().all(|g| !matches!(g.own, Some(Own::SlotHome(_)))), "ArenaOf must not store SlotHome in f");
+            // `BufGrow` and `SegGrow` on an empty buffer with `arena = Home(l)` must not leak `SlotHome` into `Gen.own`.
+            for op in [IntrinsicOp::BufGrow, IntrinsicOp::SegGrow] {
+                let mut bg_st = S::default();
+                let empty_buf = Local(0);
+                bg_st.bufs.make_empty(empty_buf, 1);
+                let mut bg_gens = Vec::new();
+                cx.intrinsic(&mut bg_st, Some(&Place::local(Local(0))), op, &[Operand::Copy(Place::local(empty_buf))], Some(&ArenaTarget::Home(l)), RegionId(0), 997, &mut |_, _| {}, 0, &mut bg_gens, &mut Vec::new(), &mut Vec::new());
+                assert!(bg_gens.iter().all(|g| !matches!(g.own, Some(Own::SlotHome(_)))), "{op:?} on empty buffer must not store SlotHome in f");
+            }
             let mut sink_sums = sums.clone();
             sink_sums.ret_in_sink.insert("mk_obj".into());
             let mut call_body = cl.clone();
@@ -990,4 +999,116 @@ fun main(): i32 { return use_all() }\n";
     ip_body.env_modes = vec![crate::hir::CaptureMode::InPlace];
     let ip_cx = make_ctx(&ip_body, &tcx, None, &sums);
     assert_eq!(ip_cx.ident(&ArenaTarget::Home(Local(1)), RegionId(0), &S::default()), Ident::Cur(Own::SlotHome(Local(1))));
+}
+
+#[test]
+fn replacing_callable_invalidates_stale_closure_facts_even_with_same_caps() {
+    let src = "class H { v: i32 }\n\
+fun main(): i32 {\n\
+    val h = H(1)\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    val ro: () -> i32 = { -> h.v }\n\
+    val f = { ->\n\
+        cb = { -> 2 }\n\
+        ro()\n\
+    }\n\
+    f()\n\
+    return cb()\n\
+}\n";
+    let (tcx, bodies) = program_bodies(src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let main = body_named(&bodies, "main");
+    let cb = local_named(main, "cb");
+    let ro = local_named(main, "ro");
+    let cx = make_ctx(main, &tcx, None, &sums);
+    let same = WriteVal { tg: BTreeSet::from([Own::Lex(RegionId(0))]), old: BTreeSet::new(), pairs: None };
+
+    // `grow` with identical `caps` must still drop `closure_targets` and mark incomplete + may_write.
+    let mut st = S::default();
+    st.caps.insert(cb, same.tg.clone());
+    st.closure_targets.insert(cb, BTreeSet::from([7]));
+    let grew = cx.addressed.grow(&mut st, cb, &same);
+    assert!(grew, "invalidating stale closure facts must trigger propagation");
+    assert!(!st.closure_targets.contains_key(&cb));
+    assert!(st.closure_targets_incomplete.contains(&cb));
+    assert!(st.closure_may_write.contains(&cb));
+
+    // Weak update in `addr_defined` (open state) must drop `closure_targets`, mark incomplete + may_write, and keep `local_env`.
+    let mut wk = S::default();
+    wk.addr_open = true;
+    wk.caps.insert(cb, same.tg.clone());
+    wk.closure_targets.insert(cb, BTreeSet::from([7]));
+    wk.local_env.insert(cb);
+    let before = cx.addr_before(&wk, &[cb]);
+    wk.local_env.remove(&cb);
+    cx.addr_defined(&mut wk, before, false, &mut |_, _| {}, None);
+    assert!(!wk.closure_targets.contains_key(&cb));
+    assert!(wk.closure_targets_incomplete.contains(&cb));
+    assert!(wk.closure_may_write.contains(&cb));
+    assert!(wk.local_env.contains(&cb));
+
+    // Positive control: read-only captured callable keeps its exact targets, completeness, and read-only proof after `open_addr`.
+    let mut ctrl = S::default();
+    let h_site = cx.site_class.iter().find_map(|(&s, c)| (c.instance == "H").then_some(s)).expect("H alloc site");
+    ctrl.pts.insert(local_named(main, "h"), BTreeSet::from([h_site]));
+    ctrl.closure_targets.insert(ro, BTreeSet::from([h_site]));
+    ctrl.closure_targets.insert(cb, BTreeSet::from([h_site]));
+    let cl_bi = main.blocks.iter().position(|b| b.stmts.iter().any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. })))).expect("closure block");
+    cx.block(cl_bi, &mut ctrl, &mut |_, _| {});
+    if ctrl.addr_open {
+        assert_eq!(ctrl.closure_targets.get(&ro), Some(&BTreeSet::from([h_site])));
+        assert!(!ctrl.closure_targets_incomplete.contains(&ro));
+        assert!(!ctrl.closure_may_write.contains(&ro));
+        assert!(!ctrl.closure_targets.contains_key(&cb));
+        assert!(ctrl.closure_targets_incomplete.contains(&cb));
+        assert!(ctrl.closure_may_write.contains(&cb));
+    } else {
+        panic!("expected closure creation to open addr_open");
+    }
+}
+
+#[test]
+fn phase_c_uncovered_writes_sets_all_verified_false_and_can_reuse_cannot_skip_it() {
+    let src = "class N { id: i32 }\n\
+fun writer(): i32 {\n\
+    var w: ArenaRef<N> = None\n\
+    val f = { -> w = None }\n\
+    f()\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { return writer() }\n";
+    let (tcx, bodies) = program_bodies(src);
+    let body_refs: Vec<&Body> = bodies.iter().collect();
+    let (unique, closure_bodies, _) = program_index(&body_refs);
+    let sccs = callee_first_sccs(&unique);
+    let base = Summaries::of(&bodies, &tcx);
+    let cl = base.closure_writes.keys().next().expect("closure").clone();
+    let cl_body = unique[cl.as_str()];
+    let mut effect_only = Summaries {
+        env_modes: base.env_modes.clone(),
+        read_only_captures: base.read_only_captures.clone(),
+        views: base.views.clone(),
+        sigs: base.sigs.clone(),
+        ..Summaries::default()
+    };
+    effect_only.adapts.insert(cl.as_str(), BTreeSet::new());
+    let empty_fields = BTreeSet::new();
+    let empty_sink = BTreeSet::new();
+
+    // Narrowed contract (`Never`) while closure actually writes `None` (`Targets({})`):
+    let narrowed = BTreeMap::from([(cl.clone(), Writes::new())]);
+    // 1. Recomputed path (`phase_b = None`).
+    let (_, ok_recomp) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &effect_only, &empty_fields, &empty_sink, &narrowed, None).expect("certifies");
+    assert!(!ok_recomp, "uncovered writes on recomputed path must trigger rollback");
+
+    // 2. Reused path (`phase_b` carries `Targets({})` with empty `found`/`adapts` so `can_reuse` returns true).
+    let cl_run = run_with(cl_body, &tcx, None, &effect_only, false).expect("certifies");
+    assert_eq!(cl_run.5.get(&0), Some(&CaptureWrite::Targets(BTreeSet::new())));
+    let pb = BTreeMap::from([(cl.clone(), (cl_run, false))]);
+    let (_, ok_reused) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &effect_only, &empty_fields, &empty_sink, &narrowed, Some(&pb)).expect("certifies");
+    assert!(!ok_reused, "can_reuse must not bypass Phase C closure_writes coverage check");
+
+    // 3. Matching contract succeeds.
+    let (_, ok_match) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &effect_only, &empty_fields, &empty_sink, &base.closure_writes, Some(&pb)).expect("certifies");
+    assert!(ok_match, "matching closure_writes contract must stay verified");
 }

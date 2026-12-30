@@ -31,6 +31,8 @@ SLOT_HOME = LIB("mir::lease::addressed_tests::slot_home_is_distinct_from_param_a
 JOIN_OBL = ITEST("r3_addressed", "join_carries_an_obligation_into_a_block_without_writes")
 DIR_B = ITEST("r3_addressed", "direction_b_creator_writes_scoped_ref_after_closure_creation_is_refused")
 
+PHASE_C_WR = LIB("mir::lease::addressed_tests::phase_c_uncovered_writes_sets_all_verified_false_and_can_reuse_cannot_skip_it")
+CALLABLE = LIB("mir::lease::addressed_tests::replacing_callable_invalidates_stale_closure_facts_even_with_same_caps")
 MUTATIONS = [
     ("grow and fact_leq ignore pv pairs", ADDR,
      "let pairs_grew = !assigned || new_pairs != cur_pairs;",
@@ -153,9 +155,25 @@ MUTATIONS = [
      "if true {",
      SLOT_HOME),
     ("ArenaOf allows SlotHome into f", LEASE,
-     "IntrinsicOp::ArenaOf => own = dest.filter(|o| !matches!(o, Own::SlotHome(_))),",
+     "IntrinsicOp::ArenaOf => own = dest_own,",
      "IntrinsicOp::ArenaOf => own = dest,",
      SLOT_HOME),
+    ("BufGrow/SegGrow allows SlotHome into Gen.own", LEASE,
+     "(own, buf) = (dest_own, Some(BufOp::Alloc(BufKey::Site(site))));",
+     "(own, buf) = (dest, Some(BufOp::Alloc(BufKey::Site(site))));",
+     SLOT_HOME),
+    ("Phase C skips closure_writes coverage check", LEASE,
+     "let writes_uncovered = is_closure && !writes_ok(&sums, name, &writes);",
+     "let writes_uncovered = false;",
+     PHASE_C_WR),
+    ("Held::Callable grow skips invalidating stale closure facts", ADDR,
+     "grew |= invalidate_callable(st, v);",
+     "// mutated",
+     CALLABLE),
+    ("addr_defined skips invalidating callable on weak update", ADDR,
+     "if !tg.is_empty() {\n                            st.caps.insert(l, tg);\n                        }\n                        invalidate_callable(st, l);",
+     "if !tg.is_empty() {\n                            st.caps.insert(l, tg);\n                        }",
+     CALLABLE),
     ("RetOrigin::Fresh trusted as FreshFree in ref_target_of", LEASE,
      "Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == ends::arena(Own::Sink)) => Some(RefTarget::FreshFree),",
      "Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == ends::arena(Own::Sink)) => Some(RefTarget::FreshFree),\n            Own::AnyScoped if self.body.blocks.iter().filter_map(|b| b.term.as_ref()).any(|t| matches!(t.kind, TermKind::Call { ret_origin: RetOrigin::Fresh, .. })) => Some(RefTarget::FreshFree),",
