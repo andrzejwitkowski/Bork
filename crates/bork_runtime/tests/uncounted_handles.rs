@@ -1,4 +1,4 @@
-//! What a handle without a lease (`Arena`, RFC 0008 5.2) can still do when its arena is gone. The verifier of the MIR relies on it (`looks_at_target` in `src/mir/lease.rs`, #591):
+//! What a handle without a lease (`Arena`, RFC 0008 5.2) can still do when its arena is gone. The verifier of the MIR relies on it (`goes_to_target` in `src/mir/lease.rs`, #591):
 //! it lets the first kind through after the observation that kept the arena, and refuses the second.
 
 use bork_runtime as _; // links the runtime symbols declared below

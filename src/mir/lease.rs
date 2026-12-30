@@ -20,6 +20,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::body::*;
+use super::event::{as_use, ArenaEvent, At, By, Callee, Cell, Depth, Event, LeaseOp, ObserveEvent, Of, Slot, Src, WriteKind};
 
 mod storage;
 mod calls;
@@ -1010,199 +1011,62 @@ pub(super) fn read_only_captures(body: &Body, tcx: &TyCtx) -> Vec<bool> {
         cap_of[local_i] = Some(idx);
     }
     let mut ro = vec![true; capture_count];
-    let mark = |l: Local, ro: &mut [bool]| {
+    let mut mark = |l: Local| {
         count!(capture_ro_ops, 1);
         if let Some(Some(i)) = cap_of.get(l.0 as usize) {
             ro[*i] = false;
         }
     };
-    let mark_op_if_move = |op: &Operand, ro: &mut [bool]| {
-        count!(capture_ro_ops, 1);
-        if let Operand::Move(p) = op {
-            if let Some(Some(i)) = cap_of.get(p.local.0 as usize) {
-                ro[*i] = false;
-            }
-        }
+    // A call may write through a `&rw` it is lent.
+    let lent = |op: &Operand| match op {
+        Operand::Reborrow(p) => place_ty(body, tcx, p).is_some_and(|t| tcx.is_rw_ref(t)).then_some(p.local),
+        Operand::Copy(_) | Operand::Move(_) | Operand::Const(_) => None,
     };
-    let mark_op_if_rw_reborrow = |op: &Operand, ro: &mut [bool]| {
-        if let Operand::Reborrow(p) = op {
-            let is_rw = place_ty(body, tcx, p).is_some_and(|t| tcx.is_rw_ref(t));
-            if is_rw {
-                mark(p.local, ro);
+    // What an instruction writes, takes out, releases, lends or puts the address of; a slot of a buffer counts for its buffer.
+    let mut written = |e: Event<'_>| match e {
+        Event::Write { to, from, kind } => {
+            match to {
+                Slot::Place(p) => mark(p.local),
+                Slot::Local(l) => mark(l),
+                Slot::Cell(c) => c.buf.place().into_iter().for_each(|p| mark(p.local)),
+                Slot::Env(_) | Slot::Contents(_) => {}
+            }
+            if let (WriteKind::Borrow { rw: true }, Some(Src::Place(src))) = (kind, from) {
+                mark(src.local);
             }
         }
+        Event::Consume { from: Src::Cell(c), .. } => c.buf.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Consume { from, .. } => from.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Read { from: Src::Cell(Cell { buf, at: At::Lend(_) }), .. } => buf.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Expose { capture, .. } => capture.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Arena(ArenaEvent::Dynamic(l) | ArenaEvent::Again { dst: l, .. }) => mark(l),
+        Event::Observe(ObserveEvent::Take(l)) => mark(l),
+        Event::Lease(LeaseOp::Unlink { of: Of::Emptied(Slot::Cell(c)), .. }, _) => c.buf.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().into_iter().for_each(|p| mark(p.local)),
+        Event::Invoke { callee, args, dest, .. } => {
+            mark(dest.local);
+            let called = match callee {
+                Callee::Value(op) => Some(op),
+                Callee::Named(_) => None,
+            };
+            args.iter().chain(called).filter_map(lent).for_each(&mut mark);
+        }
+        Event::Read { .. }
+        | Event::Arena(ArenaEvent::Name(_) | ArenaEvent::Enter(_) | ArenaEvent::End(_) | ArenaEvent::Root(_))
+        | Event::Observe(ObserveEvent::Register(_) | ObserveEvent::Release(_))
+        | Event::Lease(..)
+        | Event::Nothing(_) => {}
     };
     for block in &body.blocks {
         for stmt in &block.stmts {
             count!(capture_ro_stmts, 1);
-            match &stmt.kind {
-                StmtKind::Assign(dst, rv) => {
-                    mark(dst.local, &mut ro);
-                    match rv {
-                        Rvalue::Closure { captures, modes, .. } => {
-                            for (c, &mode) in captures.iter().zip(modes) {
-                                count!(capture_ro_ops, 1);
-                                if mode == crate::hir::CaptureMode::ByAddress || matches!(c, Operand::Move(_)) {
-                                    if let Some(p) = c.place() {
-                                        mark(p.local, &mut ro);
-                                    }
-                                }
-                            }
-                        }
-                        Rvalue::Use(o) | Rvalue::Unary(_, o) | Rvalue::Cast(o, _) => mark_op_if_move(o, &mut ro),
-                        Rvalue::Binary(_, l, r) => {
-                            mark_op_if_move(l, &mut ro);
-                            mark_op_if_move(r, &mut ro);
-                        }
-                        Rvalue::Slice { base, lo, hi } => {
-                            mark_op_if_move(base, &mut ro);
-                            mark_op_if_move(lo, &mut ro);
-                            mark_op_if_move(hi, &mut ro);
-                        }
-                        Rvalue::Len(_) => {}
-                    }
-                }
-                StmtKind::Alloc { dst, .. }
-                | StmtKind::CopyInto { dst, .. }
-                | StmtKind::Promote { dst, .. } => mark(dst.local, &mut ro),
-                StmtKind::ArenaCreateDynamic { dst, .. }
-                | StmtKind::RegionReset { dst, .. } => mark(*dst, &mut ro),
-                StmtKind::Borrow { dst, src, rw } => {
-                    mark(dst.local, &mut ro);
-                    if *rw {
-                        mark(src.local, &mut ro);
-                    }
-                }
-                StmtKind::Move { dst, src } => {
-                    mark(dst.local, &mut ro);
-                    mark(src.local, &mut ro);
-                }
-                StmtKind::Ref(op) => match op {
-                    RefOp::Create { dst, object, .. } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(object, &mut ro);
-                    }
-                    RefOp::Clone { dst, src } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(src, &mut ro);
-                    }
-                    RefOp::MoveOut { dst, src } => {
-                        mark(dst.local, &mut ro);
-                        mark(src.local, &mut ro);
-                    }
-                    RefOp::Store { slot, value, .. } => {
-                        mark(slot.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                    RefOp::Rehome { dst, value, .. } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                    RefOp::Drop(v) => {
-                        count!(capture_ro_ops, 1);
-                        if let Some(p) = v.place() {
-                            mark(p.local, &mut ro);
-                        }
-                    }
-                    RefOp::Eq { dst, lhs, rhs } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(lhs, &mut ro);
-                        mark_op_if_move(rhs, &mut ro);
-                    }
-                    RefOp::Count { dst, value, .. } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                    RefOp::IsNone { dst, value } => {
-                        mark(dst.local, &mut ro);
-                        mark_op_if_move(value, &mut ro);
-                    }
-                },
-                StmtKind::Observe { obs, object, absent, value } => {
-                    mark(*obs, &mut ro);
-                    mark(*object, &mut ro);
-                    mark(*absent, &mut ro);
-                    mark_op_if_move(value, &mut ro);
-                }
-                StmtKind::Intrinsic { dst, op, args, .. } => {
-                    if let Some(d) = dst {
-                        mark(d.local, &mut ro);
-                    }
-                    match op {
-                        IntrinsicOp::SlotStore
-                        | IntrinsicOp::SlotTake
-                        | IntrinsicOp::SlotDrop
-                        | IntrinsicOp::BufGrow
-                        | IntrinsicOp::SegGrow => {
-                            if let Some(p) = args.first().and_then(Operand::place) {
-                                mark(p.local, &mut ro);
-                            }
-                        }
-                        IntrinsicOp::SlotViewRw => {
-                            if let Some(p) = args.get(1).and_then(Operand::place) {
-                                mark(p.local, &mut ro);
-                            }
-                        }
-                        IntrinsicOp::PrintInt
-                        | IntrinsicOp::PrintlnInt
-                        | IntrinsicOp::PrintStr
-                        | IntrinsicOp::PrintlnStr
-                        | IntrinsicOp::StringEq
-                        | IntrinsicOp::Utf8Valid
-                        | IntrinsicOp::StringFromUtf8
-                        | IntrinsicOp::Concat
-                        | IntrinsicOp::StrongCount
-                        | IntrinsicOp::WeakCount
-                        | IntrinsicOp::BufAlloc
-                        | IntrinsicOp::BufEmpty
-                        | IntrinsicOp::SlotLoad
-                        | IntrinsicOp::SlotView
-                        | IntrinsicOp::BufCap
-                        | IntrinsicOp::ArenaOf => {}
-                    }
-                    for a in args {
-                        mark_op_if_move(a, &mut ro);
-                    }
-                }
-                StmtKind::RegisterStrongRoot { .. }
-                | StmtKind::ObservationRegister { .. }
-                | StmtKind::ObservationRelease(_)
-                | StmtKind::RegisterDrop { .. }
-                | StmtKind::RegionEnter(_)
-                | StmtKind::RegionExit(_)
-                | StmtKind::StorageLive(_)
-                | StmtKind::StorageDead(_)
-                | StmtKind::CollectionSafepoint => {}
-            }
+            stmt.kind.events(&mut written);
         }
         if let Some(term) = &block.term {
             count!(capture_ro_stmts, 1);
-            match &term.kind {
-                TermKind::Call { args, dest, .. } => {
-                    mark(dest.local, &mut ro);
-                    for a in args {
-                        mark_op_if_move(a, &mut ro);
-                        mark_op_if_rw_reborrow(a, &mut ro);
-                    }
-                }
-                TermKind::CallClosure { callee, args, dest, .. } => {
-                    mark(dest.local, &mut ro);
-                    mark_op_if_move(callee, &mut ro);
-                    mark_op_if_rw_reborrow(callee, &mut ro);
-                    for a in args {
-                        mark_op_if_move(a, &mut ro);
-                        mark_op_if_rw_reborrow(a, &mut ro);
-                    }
-                }
-                TermKind::Switch { value, .. } => mark_op_if_move(value, &mut ro),
-                TermKind::Match { arms, .. } => {
-                    for arm in arms {
-                        for (l, _) in &arm.bindings {
-                            mark(*l, &mut ro);
-                        }
-                    }
-                }
-                TermKind::Goto(_) | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => {}
+            term.kind.events(&mut written);
+            for i in 0..term.kind.edge_count() {
+                term.kind.edge_events(i, &mut written);
             }
         }
     }
@@ -1646,144 +1510,80 @@ fn is_non_class_slot(body: &Body, tcx: &TyCtx, p: &Place) -> bool {
 
 /// #489: class-field write effect of touching place `p` (bare or typed non-class slot = empty, single class field = singleton,
 /// anything else = `Unknown`).
-fn place_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> FieldEffects {
+pub(super) fn place_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, p: &Place) -> FieldEffects {
     if p.is_bare() || is_non_class_slot(body, tcx, p) {
         return FieldEffects::empty();
     }
     class_field_id(body, tcx, sums, p).map_or(FieldEffects::Unknown, |f| FieldEffects::Known(BTreeSet::from([f])))
 }
 
-fn operand_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, op: &Operand) -> FieldEffects {
-    match op {
-        Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => FieldEffects::empty(),
-        Operand::Move(p) => place_field_effect(body, tcx, sums, p),
-    }
-}
-
-fn rvalue_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, r: &Rvalue) -> FieldEffects {
-    match r {
-        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_field_effect(body, tcx, sums, a),
-        Rvalue::Binary(_, a, b) => {
-            let mut fx = operand_field_effect(body, tcx, sums, a);
-            fx.join(&operand_field_effect(body, tcx, sums, b));
-            fx
-        }
-        Rvalue::Len(_) => FieldEffects::empty(),
-        Rvalue::Slice { base, lo, hi } => {
-            let mut fx = operand_field_effect(body, tcx, sums, base);
-            fx.join(&operand_field_effect(body, tcx, sums, lo));
-            fx.join(&operand_field_effect(body, tcx, sums, hi));
-            fx
-        }
-        Rvalue::Closure { .. } => FieldEffects::Unknown,
-    }
-}
-
-fn ref_op_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, op: &RefOp) -> FieldEffects {
-    let mut fx = FieldEffects::empty();
-    match op {
-        RefOp::Create { dst, object, .. } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, object));
-        }
-        RefOp::Clone { dst, src } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, src));
-        }
-        RefOp::Rehome { dst, value, .. } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, value));
-        }
-        RefOp::Store { slot, value, .. } => {
-            fx.join(&place_field_effect(body, tcx, sums, slot));
-            fx.join(&operand_field_effect(body, tcx, sums, value));
-        }
-        RefOp::MoveOut { dst, src } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&place_field_effect(body, tcx, sums, src));
-        }
-        RefOp::Drop(v) => {
-            if let Some(p) = v.place() {
-                fx.join(&place_field_effect(body, tcx, sums, p));
+/// #489: class-field write effect of one event of the instruction: what it writes, takes out of or releases.
+fn event_field_effect(body: &Body, tcx: &TyCtx, sums: &Summaries, e: Event<'_>) -> FieldEffects {
+    let of = |p: &Place| place_field_effect(body, tcx, sums, p);
+    match e {
+        Event::Write { to: Slot::Place(p), from, kind } => match kind {
+            WriteKind::Env { .. } => FieldEffects::Unknown,
+            WriteKind::Promote => {
+                if p.is_bare() {
+                    FieldEffects::empty()
+                } else {
+                    FieldEffects::Unknown
+                }
             }
-        }
-        RefOp::Eq { dst, lhs, rhs } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, lhs));
-            fx.join(&operand_field_effect(body, tcx, sums, rhs));
-        }
-        RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => {
-            fx.join(&place_field_effect(body, tcx, sums, dst));
-            fx.join(&operand_field_effect(body, tcx, sums, value));
-        }
+            // `*x = ..` of an `Assign` on a class handle redefines `x`, it writes no field.
+            WriteKind::Assign | WriteKind::Cast | WriteKind::Rvalue | WriteKind::Slice => {
+                if class_handle_slot(body, tcx, p).is_some() {
+                    FieldEffects::empty()
+                } else {
+                    of(p)
+                }
+            }
+            WriteKind::Borrow { rw } => {
+                let mut fx = of(p);
+                if let (true, Some(Src::Place(src))) = (rw, from) {
+                    fx.join(&of(src));
+                }
+                fx
+            }
+            // The store of the same slot follows.
+            WriteKind::Zero => FieldEffects::empty(),
+            WriteKind::Move
+            | WriteKind::CopyInto
+            | WriteKind::Bind
+            | WriteKind::Alloc { .. }
+            | WriteKind::Create
+            | WriteKind::Clone
+            | WriteKind::MoveOut
+            | WriteKind::Rehome
+            | WriteKind::Store
+            | WriteKind::Intrinsic(_)
+            | WriteKind::Computed
+            | WriteKind::Observed
+            | WriteKind::CallResult => of(p),
+        },
+        // Buffer slots are no class-object fields: `place` has none for them.
+        Event::Consume { from, .. } => from.place().map_or_else(FieldEffects::empty, of),
+        Event::Lease(LeaseOp::Register { slot: Slot::Place(p), .. }, _) => of(p),
+        Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().map_or_else(FieldEffects::empty, of),
+        Event::Write { .. } | Event::Lease(..) | Event::Read { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Observe(_) | Event::Invoke { .. } | Event::Nothing(_) => FieldEffects::empty(),
     }
+}
+
+pub(super) fn stmt_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, s: &StmtKind) -> FieldEffects {
+    let mut fx = FieldEffects::empty();
+    s.events(&mut |e| fx.join(&event_field_effect(body, tcx, sums, e)));
     fx
 }
 
-fn stmt_field_effects(body: &Body, tcx: &TyCtx, sums: &Summaries, s: &StmtKind) -> FieldEffects {
-    match s {
-        StmtKind::StorageLive(_)
-        | StmtKind::StorageDead(_)
-        | StmtKind::RegionEnter(_)
-        | StmtKind::RegionExit(_)
-        | StmtKind::RegionReset { .. }
-        | StmtKind::ArenaCreateDynamic { .. }
-        | StmtKind::ObservationRegister { .. }
-        | StmtKind::ObservationRelease(_)
-        | StmtKind::RegisterStrongRoot { .. }
-        | StmtKind::CollectionSafepoint => FieldEffects::empty(),
-        StmtKind::Observe { value, .. } => operand_field_effect(body, tcx, sums, value),
-        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place_field_effect(body, tcx, sums, place),
-        StmtKind::Borrow { dst, src, rw } => {
-            let mut fx = place_field_effect(body, tcx, sums, dst);
-            if *rw {
-                fx.join(&place_field_effect(body, tcx, sums, src));
-            }
-            fx
-        }
-        StmtKind::Move { dst, src } => {
-            let mut fx = place_field_effect(body, tcx, sums, dst);
-            fx.join(&place_field_effect(body, tcx, sums, src));
-            fx
-        }
-        StmtKind::Assign(dst, r) => {
-            let mut fx = if class_handle_slot(body, tcx, dst).is_some() { FieldEffects::empty() } else { place_field_effect(body, tcx, sums, dst) };
-            fx.join(&rvalue_field_effects(body, tcx, sums, r));
-            fx
-        }
-        StmtKind::Ref(op) => ref_op_field_effects(body, tcx, sums, op),
-        // Buffer intrinsics (`SlotStore`/`SlotTake`/`SlotDrop`/`BufGrow`/`SegGrow`) mutate raw buffer slots, not class-object fields;
-        // any projected `dst` or moved operand is still recorded. `intrinsic_preserves_fields` stays false for those 5 for buffer revivals.
-        StmtKind::Intrinsic { dst, args, .. } => {
-            let mut fx = dst.as_ref().map_or_else(FieldEffects::empty, |p| place_field_effect(body, tcx, sums, p));
-            for a in args {
-                fx.join(&operand_field_effect(body, tcx, sums, a));
-            }
-            fx
-        }
-        StmtKind::CopyInto { dst, .. } => place_field_effect(body, tcx, sums, dst),
-        StmtKind::Promote { dst, .. } => {
-            if dst.is_bare() {
-                FieldEffects::empty()
-            } else {
-                FieldEffects::Unknown
-            }
-        }
+/// What the terminator itself writes. Only a call writes: its result and what it moves out of; a closure call may write anything.
+pub(super) fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
+    let Some(call) = t.invocation() else { return FieldEffects::empty() };
+    if matches!(call.callee, Callee::Value(_)) {
+        return FieldEffects::ClosureUnknown;
     }
-}
-
-fn term_direct_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
-    match t {
-        TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => FieldEffects::empty(),
-        TermKind::Call { args, dest, .. } => {
-            let mut fx = place_field_effect(body, tcx, sums, dest);
-            for a in args {
-                fx.join(&operand_field_effect(body, tcx, sums, a));
-            }
-            fx
-        }
-        TermKind::CallClosure { .. } => FieldEffects::ClosureUnknown,
-    }
+    let mut fx = place_field_effect(body, tcx, sums, call.dest);
+    t.events(&mut |e| fx.join(&event_field_effect(body, tcx, sums, e)));
+    fx
 }
 
 fn term_field_effects(t: &TermKind, body: &Body, tcx: &TyCtx, sums: &Summaries) -> FieldEffects {
@@ -2134,92 +1934,62 @@ fn compute_contained_fields(
 // place; CopyInto/Promote; Rvalue::Closure (captures not audited); SlotStore/SlotTake/SlotDrop/BufGrow/SegGrow;
 // CallClosure; a Call to a callee absent from `field_preserving` (unknown, external, duplicate, recursive).
 
-/// Reading is preserving; moving out of a projected place mutates the field or slot it names.
-fn operand_preserves(op: &Operand) -> bool {
-    match op {
-        Operand::Const(_) | Operand::Copy(_) | Operand::Reborrow(_) => true,
-        Operand::Move(p) => p.is_bare(),
+/// Whether one event keeps every class field as it was: reading does; writing to a projected place, taking out of one, `CopyInto`, `Promote`, a
+/// closure value and a change to a buffer slot do not.
+fn event_preserves_fields(e: Event<'_>) -> bool {
+    match e {
+        Event::Write { to, from, kind } => {
+            let bare = match to {
+                Slot::Place(p) => p.is_bare(),
+                Slot::Local(_) | Slot::Env(_) | Slot::Contents(_) => true,
+                Slot::Cell(_) => false,
+            };
+            match kind {
+                WriteKind::CopyInto | WriteKind::Promote | WriteKind::Env { .. } => false,
+                WriteKind::Borrow { rw } => bare && (!rw || matches!(from, Some(Src::Place(p)) if p.is_bare())),
+                WriteKind::Zero
+                | WriteKind::Assign
+                | WriteKind::Move
+                | WriteKind::Cast
+                | WriteKind::Rvalue
+                | WriteKind::Slice
+                | WriteKind::Bind
+                | WriteKind::Alloc { .. }
+                | WriteKind::Create
+                | WriteKind::Clone
+                | WriteKind::MoveOut
+                | WriteKind::Rehome
+                | WriteKind::Store
+                | WriteKind::Intrinsic(_)
+                | WriteKind::Computed
+                | WriteKind::Observed
+                | WriteKind::CallResult => bare,
+            }
+        }
+        Event::Consume { from: Src::Cell(_), .. } => false,
+        Event::Consume { from, .. } => from.place().is_none_or(Place::is_bare),
+        Event::Lease(LeaseOp::Register { slot: Slot::Place(p), .. }, _) => p.is_bare(),
+        Event::Lease(LeaseOp::Unlink { of: Of::Emptied(Slot::Cell(_)), .. }, _) => false,
+        Event::Lease(LeaseOp::Unlink { of: Of::Value(v), by: By::Drop }, _) => v.place().is_none_or(Place::is_bare),
+        Event::Lease(..) | Event::Read { .. } | Event::Expose { .. } | Event::Arena(_) | Event::Observe(_) | Event::Invoke { .. } | Event::Nothing(_) => true,
     }
 }
 
-fn rvalue_preserves_fields(r: &Rvalue) -> bool {
-    match r {
-        Rvalue::Use(a) | Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => operand_preserves(a),
-        Rvalue::Binary(_, a, b) => operand_preserves(a) && operand_preserves(b),
-        Rvalue::Len(_) => true,
-        Rvalue::Slice { base, lo, hi } => operand_preserves(base) && operand_preserves(lo) && operand_preserves(hi),
-        Rvalue::Closure { .. } => false,
-    }
-}
-
-fn ref_op_preserves_fields(op: &RefOp) -> bool {
-    match op {
-        RefOp::Create { dst, object, .. } => dst.is_bare() && operand_preserves(object),
-        RefOp::Clone { dst, src } => dst.is_bare() && operand_preserves(src),
-        RefOp::Rehome { dst, value, .. } => dst.is_bare() && operand_preserves(value),
-        RefOp::Store { slot, value, .. } => slot.is_bare() && operand_preserves(value),
-        RefOp::MoveOut { dst, src } => dst.is_bare() && src.is_bare(),
-        RefOp::Drop(v) => v.place().is_none_or(Place::is_bare),
-        RefOp::Eq { dst, lhs, rhs } => dst.is_bare() && operand_preserves(lhs) && operand_preserves(rhs),
-        RefOp::Count { dst, value, .. } | RefOp::IsNone { dst, value } => dst.is_bare() && operand_preserves(value),
-    }
-}
-
-fn intrinsic_preserves_fields(op: IntrinsicOp) -> bool {
-    match op {
-        IntrinsicOp::PrintInt
-        | IntrinsicOp::PrintlnInt
-        | IntrinsicOp::PrintStr
-        | IntrinsicOp::PrintlnStr
-        | IntrinsicOp::StringEq
-        | IntrinsicOp::Utf8Valid
-        | IntrinsicOp::StrongCount
-        | IntrinsicOp::WeakCount
-        | IntrinsicOp::BufAlloc
-        | IntrinsicOp::BufEmpty
-        | IntrinsicOp::BufCap
-        | IntrinsicOp::SlotLoad
-        | IntrinsicOp::SlotView
-        | IntrinsicOp::SlotViewRw
-        | IntrinsicOp::ArenaOf
-        | IntrinsicOp::StringFromUtf8
-        | IntrinsicOp::Concat => true,
-        IntrinsicOp::SlotStore | IntrinsicOp::SlotTake | IntrinsicOp::SlotDrop | IntrinsicOp::BufGrow | IntrinsicOp::SegGrow => false,
-    }
-}
-
-fn stmt_preserves_fields(s: &StmtKind) -> bool {
-    match s {
-        StmtKind::StorageLive(_)
-        | StmtKind::StorageDead(_)
-        | StmtKind::RegionEnter(_)
-        | StmtKind::RegionExit(_)
-        | StmtKind::RegionReset { .. }
-        | StmtKind::ArenaCreateDynamic { .. }
-        | StmtKind::ObservationRegister { .. }
-        | StmtKind::ObservationRelease(_)
-        | StmtKind::RegisterStrongRoot { .. }
-        | StmtKind::CollectionSafepoint => true,
-        StmtKind::Observe { value, .. } => operand_preserves(value),
-        StmtKind::RegisterDrop { place, .. } | StmtKind::Alloc { dst: place, .. } => place.is_bare(),
-        StmtKind::Borrow { dst, src, rw } => dst.is_bare() && (!*rw || src.is_bare()),
-        StmtKind::Move { dst, src } => dst.is_bare() && src.is_bare(),
-        StmtKind::Assign(dst, r) => dst.is_bare() && rvalue_preserves_fields(r),
-        StmtKind::Ref(op) => ref_op_preserves_fields(op),
-        StmtKind::Intrinsic { dst, op, args, .. } => dst.as_ref().is_none_or(Place::is_bare) && intrinsic_preserves_fields(*op) && args.iter().all(operand_preserves),
-        StmtKind::CopyInto { .. } | StmtKind::Promote { .. } => false,
-    }
+pub(super) fn stmt_preserves_fields(s: &StmtKind) -> bool {
+    let mut kept = true;
+    s.events(&mut |e| kept &= event_preserves_fields(e));
+    kept
 }
 
 /// Whether a terminator keeps every class field as it was: a `Call` only to a `field_preserving` callee, with preserving
 /// arguments and a bare destination (a projected one is a field write `block` does not apply to `fo`). Shared by the
 /// summary and the caller's transfer, so the two cannot disagree.
-fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
-    match t {
-        TermKind::Goto(_) | TermKind::Switch { .. } | TermKind::Match { .. } | TermKind::Return | TermKind::Unreachable | TermKind::Abort(_) => true,
-        TermKind::Call { callee, args, dest, .. } => dest.is_bare() && sums.preserves_field_owners(callee) && args.iter().all(operand_preserves),
-        TermKind::CallClosure { .. } => false,
-    }
+pub(super) fn term_preserves_fields(t: &TermKind, sums: &Summaries) -> bool {
+    let Some(call) = t.invocation() else { return true };
+    let Callee::Named(callee) = call.callee else { return false };
+    let mut kept = call.dest.is_bare() && sums.preserves_field_owners(callee);
+    t.events(&mut |e| kept &= event_preserves_fields(e));
+    kept
 }
 
 /// Whole-body fail-closed audit (#440 case 1): every statement and terminator on the allowlist, and (belt) no `Def`,
@@ -2535,13 +2305,16 @@ impl Gen {
     }
 }
 
-/// Whether a statement goes on to what its operands lead to (#591). The ones that do not take the bits of a value: a copy keeps what the value
+/// Whether an access of a statement goes on to what its operand leads to (#591). One that does not takes the bits of a value: a copy keeps what the value
 /// depends on (`Ends`), and a handle can be cloned, moved, compared, asked for `None` and dropped when its target is gone, as an expired weak
-/// one is (RFC 0008 5.5, `refs.rs`: only `observe`, `rehome`, `store` and the counts read the control of a handle without a lease). What is not
-/// named here goes on.
-fn looks_at_target(s: &StmtKind) -> bool {
-    !matches!(s, StmtKind::Assign(_, Rvalue::Use(_)) | StmtKind::Borrow { .. } | StmtKind::Move { .. } | StmtKind::RegisterDrop { .. })
-        && !matches!(s, StmtKind::Ref(RefOp::Clone { .. } | RefOp::MoveOut { .. } | RefOp::Eq { .. } | RefOp::IsNone { .. } | RefOp::Drop(_)))
+/// one is (RFC 0008 5.5, `refs.rs`: only `observe`, `rehome`, `store` and the counts read the control of a handle without a lease). An address put
+/// into an environment goes on.
+fn goes_to_target(e: &Event<'_>) -> bool {
+    match e {
+        Event::Read { depth, .. } | Event::Consume { depth, .. } => *depth == Depth::Target,
+        Event::Expose { .. } => true,
+        Event::Write { .. } | Event::Arena(_) | Event::Lease(..) | Event::Observe(_) | Event::Invoke { .. } | Event::Nothing(_) => false,
+    }
 }
 
 /// The type a place names: a local, then class fields, enum payloads and `Some` payloads.
@@ -4038,7 +3811,7 @@ impl Ctx<'_> {
 
     /// One use of a handle, or of a closure that may have captured one (#591): is the observation it was read under over? A slot in an object, or
     /// behind a borrow, is read there, so any use needs the object. A variable or a temporary is there itself: only what goes on to the target
-    /// needs that (`looks_at_target`). Whether an object itself may still be read is SP's question, on proofs of its own.
+    /// needs that (`goes_to_target`). Whether an object itself may still be read is SP's question, on proofs of its own.
     fn needs_kept(&self, st: &S, u: Use<'_>, looks: bool, rep: &mut Report, si: Option<usize>) {
         let p = match u {
             Use::Op(op) => op.place(),
@@ -5532,8 +5305,10 @@ impl Ctx<'_> {
             StmtKind::Observe { obs, .. } => Self::end_observation(st, *obs, "it: the slot is taken again", rep, si),
             _ => {}
         }
-        let looks = looks_at_target(&s.kind);
-        s.kind.walk(&mut |u| self.needs_kept(st, u, looks, rep, Some(si)));
+        s.kind.events(&mut |e| {
+            let looks = goes_to_target(&e);
+            as_use(e, &mut |u| self.needs_kept(st, u, looks, rep, Some(si)));
+        });
         let mut defs = Vec::new();
         let (mut tdef, mut tcons) = (Vec::new(), Vec::new());
         s.kind.walk(&mut |u| self.collect(u, &mut defs, &mut tdef, &mut tcons));
