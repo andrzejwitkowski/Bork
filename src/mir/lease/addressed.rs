@@ -1,11 +1,9 @@
-//! #533 (E2b) PR 3: R3 facts for variables whose address a closure has (both flow directions).
+//! #533 (E2b): R3 facts for variables whose address a closure has (both flow directions) and `HomeProof`/`unsure` for objects.
 //!
 //! Pure lattice operations (`grow`, `close`, `join`, `leq`, `fact_of`, `fact_leq`) live on [`Addressed`]
 //! and take no `Ctx`, `Report`, or `BlockOut`. Block transfers record every raw edge contribution in
 //! `BlockOut::raises` and every direct parameter write in `BlockOut::writes`; `certify` checks C3/C4 and
 //! judges obligations independently from the solver.
-//!
-//! Object replacement (`unsure`, `HomeProof`) is PR 4 and is intentionally absent here.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,11 +20,12 @@ use crate::mir::StmtKind;
 /// Limit on non-`Lex` witness targets per addressed variable; `Lex` targets are never capped (D1).
 pub(super) const MAX_ADDR: usize = 8;
 
-/// What an addressed variable holds (PR 3 excludes plain objects until PR 4).
+/// What an addressed variable holds.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Held {
     Ref,
     Callable,
+    Object,
     /// A container holding handles (e.g. `Vec<ArenaRef<N>>`, arrays/enums of handles).
     Elements,
 }
@@ -70,6 +69,45 @@ pub(super) struct BeforeFact {
     pv: Option<Pv>,
     caps_param_opaque: bool,
     local_env: bool,
+    pts: Option<BTreeSet<u32>>,
+    has_home: bool,
+}
+
+fn mark_unsure_sites(st: &mut S, sites: &BTreeSet<u32>) {
+    let mut added = false;
+    for &s in sites {
+        if s != super::UNTRACKED {
+            added |= st.unsure.insert(s);
+        }
+    }
+    if added {
+        st.close_unsure();
+    }
+}
+
+/// Drops identity proofs of a replaced object; when `!keep_home`, also discards `f`, `placed`, `homed`, and `pv` proofs.
+fn replace_object(st: &mut S, l: Local, keep_home: bool) {
+    st.oid.remove(&l);
+    st.fv.remove(&l);
+    st.fv_old.remove(&l);
+    if keep_home {
+        if let Some(pv) = st.pv.get_mut(&l) {
+            pv.map_ways(|mut a| {
+                a.obs.clear();
+                a
+            });
+        }
+    } else {
+        st.f.remove(&l);
+        st.placed.remove(&l);
+        st.homed.remove(&l);
+        st.homed.retain(|_, home| *home != l);
+        let next = match st.pv.get(&l) {
+            Some(many @ Pv::Many { .. }) => many.clone(),
+            _ => Pv::one(unproven()),
+        };
+        st.pv.insert(l, next);
+    }
 }
 
 /// Drops positive identity proofs of a callable local when its slot may hold a different closure.
@@ -87,6 +125,7 @@ pub(super) struct Addressed {
     scoped: BTreeSet<Local>,
     inner: Option<RegionId>,
     has_address: BTreeMap<Local, BTreeSet<Local>>,
+    objects: bool,
 }
 
 fn handles(tcx: &TyCtx, t: crate::ty::TyId) -> bool {
@@ -103,7 +142,11 @@ impl Held {
             Some(Held::Ref)
         } else if tcx.is_callable(ty) {
             Some(Held::Callable)
-        } else if is_container(body, tcx, ty) || (!tcx.holds_object(ty) && may_hold(body, tcx, ty, handles)) {
+        } else if is_container(body, tcx, ty) {
+            Some(Held::Elements)
+        } else if tcx.holds_object(ty) {
+            Some(Held::Object)
+        } else if may_hold(body, tcx, ty, handles) {
             Some(Held::Elements)
         } else {
             None
@@ -264,6 +307,7 @@ impl Addressed {
         for (bi, function, i, cap, _) in &exposes {
             let Some(l) = cap.place().map(|p| p.local) else { continue };
             let is_cont = body.local(l).is_some_and(|d| is_container(body, tcx, d.ty));
+            let is_obj = body.local(l).is_some_and(|d| Held::of(body, tcx, d.ty) == Some(Held::Object));
             if is_cont {
                 add(*bi, l, true);
             }
@@ -272,6 +316,10 @@ impl Addressed {
             }
             // Absent key in an existing contract means proven `Never`.
             if matches!(sums.closure_writes.get(*function).map(|w| w.get(i)), Some(None)) {
+                // A field-mutating closure still requires `unsure` when the creator replaces the object (`b_rebound`).
+                if is_obj {
+                    add(*bi, l, false);
+                }
                 continue;
             }
             add(*bi, l, true);
@@ -324,7 +372,12 @@ impl Addressed {
         let parents: Option<BTreeSet<RegionId>> = scoped_map.values().copied().collect();
         let inner = parents.and_then(|ps| ps.iter().copied().find(|r| ps.iter().all(|p| encloses(*r, *p))));
         let scoped = scoped_map.keys().copied().collect();
-        Addressed { vars, edges, scoped, inner, has_address }
+        let objects = vars.values().any(|v| v.held == Held::Object);
+        Addressed { vars, edges, scoped, inner, has_address, objects }
+    }
+
+    pub(super) fn has_objects(&self) -> bool {
+        self.objects
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -391,7 +444,7 @@ impl Addressed {
     /// Current fact of `l` (without pins or `Ends`), or `None` if unassigned (`Ref`) / not tracked.
     pub(super) fn fact_of(&self, st: &S, l: Local) -> Option<WriteVal> {
         match self.vars.get(&l)?.held {
-            Held::Elements => None,
+            Held::Elements | Held::Object => None,
             Held::Callable => {
                 let mut tg = st.caps.get(&l).cloned().unwrap_or_default();
                 if st.caps_opaque.contains(&l) || st.caps_param_opaque.contains(&l) {
@@ -434,13 +487,13 @@ impl Addressed {
     /// Zero-allocation C4 check that `st[a] <= st[v]`. Returns `Ok(true)` if `a` has a fact, `Ok(false)` if not, `Err(())` if C4 fails.
     pub(super) fn check_edge(&self, st: &S, a: Local, v: Local) -> Result<bool, ()> {
         let Some(va) = self.vars.get(&a) else { return Ok(false) };
-        if va.held == Held::Elements {
+        if matches!(va.held, Held::Elements | Held::Object) {
             return Ok(false);
         }
         let Some(vv) = self.vars.get(&v) else { return Err(()) };
         match (va.held, vv.held) {
-            (Held::Elements, _) => unreachable!(),
-            (_, Held::Elements) => Err(()),
+            (Held::Elements | Held::Object, _) => unreachable!(),
+            (_, Held::Elements | Held::Object) => Err(()),
             // `Callable -> Ref` is unreachable in well-typed Bork MIR (`Own::RefArg` is only created for `is_managed_ref` params); fail closed.
             (Held::Callable, Held::Ref) => Err(()),
             (Held::Callable, Held::Callable) => {
@@ -486,6 +539,7 @@ impl Addressed {
     pub(super) fn grow(&self, st: &mut S, v: Local, x: &WriteVal) -> bool {
         let Some(var) = self.vars.get(&v) else { return false };
         match var.held {
+            Held::Object => false,
             Held::Elements => {
                 st.caps_opaque.insert(v);
                 false
@@ -590,7 +644,7 @@ impl Addressed {
         count!(addr_joins, 1);
         for (&l, var) in &self.vars {
             match var.held {
-                Held::Elements => {}
+                Held::Elements | Held::Object => {}
                 Held::Callable => {
                     if a.caps.contains_key(&l) || b.caps.contains_key(&l) {
                         let mut tg = a.caps.get(&l).cloned().unwrap_or_default();
@@ -681,6 +735,8 @@ impl Ctx<'_> {
                         pv: st.pv.get(&d).cloned(),
                         caps_param_opaque: false,
                         local_env: false,
+                        pts: None,
+                        has_home: false,
                     },
                     Held::Callable => {
                         let mut tg = st.caps.get(&d).cloned().unwrap_or_default();
@@ -694,9 +750,30 @@ impl Ctx<'_> {
                             pv: None,
                             caps_param_opaque: st.caps_param_opaque.contains(&d),
                             local_env: st.local_env.contains(&d),
+                            pts: None,
+                            has_home: false,
                         }
                     }
-                    Held::Elements => BeforeFact { tg: None, old: BTreeSet::new(), carrier: None, pv: None, caps_param_opaque: false, local_env: false },
+                    Held::Object => BeforeFact {
+                        tg: None,
+                        old: BTreeSet::new(),
+                        carrier: None,
+                        pv: None,
+                        caps_param_opaque: false,
+                        local_env: false,
+                        pts: st.pts.get(&d).cloned(),
+                        has_home: Self::home_of(st, d).is_some(),
+                    },
+                    Held::Elements => BeforeFact {
+                        tg: None,
+                        old: BTreeSet::new(),
+                        carrier: None,
+                        pv: None,
+                        caps_param_opaque: false,
+                        local_env: false,
+                        pts: None,
+                        has_home: false,
+                    },
                 };
                 (d, fact)
             })
@@ -792,7 +869,7 @@ impl Ctx<'_> {
     ) {
         let Some(va) = self.addressed.vars.get(&a) else { return };
         match va.held {
-            Held::Elements => {}
+            Held::Elements | Held::Object => {}
             Held::Ref => {
                 if let Some(tg) = st.refs.get(&a) {
                     self.judge(v, tg, escapes, adaptive, writes);
@@ -842,7 +919,7 @@ impl Ctx<'_> {
                 Held::Callable => {
                     invalidate_callable(st, l);
                 }
-                Held::Elements => {}
+                Held::Elements | Held::Object => {}
             }
         }
         let sources = self.addressed.edge_sources();
@@ -856,8 +933,9 @@ impl Ctx<'_> {
     }
 
     /// Marks a `ByAddress` parameter as having an unknown write (e.g. mutable borrow `&rw` inside a closure body).
+    /// Object handles are borrowed by value (`lower.rs`), so `&rw` mutates fields rather than rebinding the slot.
     pub(super) fn addr_mark_param_unknown(&self, l: Local) {
-        if !self.is_param(l) || !self.addressed.vars.contains_key(&l) {
+        if !self.is_param(l) || matches!(self.addressed.vars.get(&l).map(|v| v.held), None | Some(Held::Object)) {
             return;
         }
         if let Some(i) = self.arg_pos(l) {
@@ -871,6 +949,26 @@ impl Ctx<'_> {
             let (held, written, elements) = (var.held, var.written, var.elements);
             if elements && st.addr_open {
                 st.caps_opaque.insert(l);
+            }
+            if held == Held::Object {
+                if self.is_param(l) {
+                    if let Some(i) = self.arg_pos(l) {
+                        let entry = if st.homed.get(&l) == Some(&l) { CaptureWrite::InHome } else { CaptureWrite::Unknown };
+                        self.cur.borrow_mut().writes.entry(i).and_modify(|e| e.join(entry.clone())).or_insert(entry);
+                    }
+                }
+                if st.addr_open {
+                    if let Some(pts) = &was.pts {
+                        mark_unsure_sites(st, pts);
+                    }
+                    if let Some(pts) = st.pts.get(&l).cloned() {
+                        mark_unsure_sites(st, &pts);
+                    }
+                    if written {
+                        replace_object(st, l, was.has_home);
+                    }
+                }
+                continue;
             }
             if held == Held::Elements {
                 continue;
@@ -886,7 +984,7 @@ impl Ctx<'_> {
                         }
                         tg
                     }
-                    Held::Elements => unreachable!(),
+                    Held::Elements | Held::Object => unreachable!(),
                 };
                 {
                     let mut cur = self.cur.borrow_mut();
@@ -949,7 +1047,7 @@ impl Ctx<'_> {
                         }
                         invalidate_callable(st, l);
                     }
-                    Held::Elements => unreachable!(),
+                    Held::Elements | Held::Object => unreachable!(),
                 }
             } else if held == Held::Ref {
                 st.refs.entry(l).or_insert_with(unknown);
@@ -978,11 +1076,26 @@ impl Ctx<'_> {
                 self.open_addr(st);
                 st.caps_opaque.insert(l);
             }
-            if self.sums.capture_read_only(function, i) == Some(true) || !self.addressed.is_written(l) {
+            if self.sums.capture_read_only(function, i) == Some(true) {
                 continue;
             }
             let Some(var) = self.addressed.vars.get(&l) else { continue };
-            let (held, elements) = (var.held, var.elements);
+            let (held, written, elements) = (var.held, var.written, var.elements);
+            if held == Held::Object {
+                self.open_addr(st);
+                let write = self.sums.closure_writes.get(function).map(|w| w.get(&i));
+                if !matches!(write, Some(None)) {
+                    let kept = matches!(write, Some(Some(CaptureWrite::InHome)));
+                    replace_object(st, l, kept);
+                    if let Some(pts) = st.pts.get(&l).cloned() {
+                        mark_unsure_sites(st, &pts);
+                    }
+                }
+                continue;
+            }
+            if !written {
+                continue;
+            }
             if matches!(self.sums.closure_writes.get(function).map(|w| w.get(&i)), Some(None)) {
                 continue;
             }

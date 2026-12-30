@@ -522,6 +522,10 @@ struct S {
     placed: BTreeSet<Local>,
     /// #533: whether a closure of this body may write a variable it captured by address on some path (OR at joins).
     addr_open: bool,
+    /// #533 (PR 4): allocation sites whose names may lead to an object this body does not know (may-fact, union at joins).
+    unsure: BTreeSet<u32>,
+    /// #533 (PR 4): objects proven to lie in the current `home(h)` of local `h` (must-fact, intersection at joins).
+    homed: BTreeMap<Local, Local>,
 }
 
 fn agree<V: Copy + PartialEq>(a: &BTreeMap<Local, V>, b: &BTreeMap<Local, V>) -> BTreeMap<Local, V> {
@@ -589,6 +593,21 @@ impl S {
             earlier.remove(&o);
         }
     }
+
+    /// Transitively closes `self.unsure` along recorded object-field edges (`fobjs`).
+    fn close_unsure(&mut self) {
+        if self.unsure.is_empty() {
+            return;
+        }
+        let mut work: Vec<u32> = self.unsure.iter().copied().collect();
+        while let Some(s) = work.pop() {
+            for next in self.fobjs.range((s, 0)..=(s, u32::MAX)).flat_map(|(_, n)| n) {
+                if *next != UNTRACKED && self.unsure.insert(*next) {
+                    work.push(*next);
+                }
+            }
+        }
+    }
 }
 
 fn join(a: &S, b: &S) -> S {
@@ -653,7 +672,7 @@ fn join(a: &S, b: &S) -> S {
             closure_targets_incomplete.insert(l);
         }
     }
-    S {
+    let mut st = S {
         f,
         refs,
         carrier: join_ends(&a.carrier, &b.carrier),
@@ -730,7 +749,11 @@ fn join(a: &S, b: &S) -> S {
         adap_open: a.adap_open || b.adap_open,
         placed: a.placed.intersection(&b.placed).copied().collect(),
         addr_open: a.addr_open || b.addr_open,
-    }
+        unsure: a.unsure.union(&b.unsure).copied().collect(),
+        homed: agree(&a.homed, &b.homed),
+    };
+    st.close_unsure();
+    st
 }
 
 struct Ctx<'a> {
@@ -2271,6 +2294,12 @@ fn entry_state(cx: &Ctx<'_>) -> S {
         }
         if cx.addressed.is_written(local) {
             entry.addr_open = true;
+            if cx.body.env_modes.get(pos) == Some(&crate::hir::CaptureMode::ByAddress)
+                && cx.tcx.holds_object(l.ty)
+                && !cx.tcx.is_homed(l.ty)
+            {
+                entry.homed.insert(local, local);
+            }
         }
     }
     if entry.addr_open {
@@ -2881,14 +2910,25 @@ impl Ctx<'_> {
         Self::pv_consistent(st, l, o).then_some(o)
     }
 
+    /// #533 (PR 4): current proven arena of an object placed there (`HomeProof`).
+    fn home_of(st: &S, l: Local) -> Option<Own> {
+        let o = st.f.get(&l).copied()?;
+        (st.placed.contains(&l) && Self::owner_instance(st, l, o) == Some(false)).then_some(o)
+    }
+
+    fn is_current_object_home(&self, st: &S, h: Local, region: RegionId) -> bool {
+        self.body.local(h).is_some_and(|d| self.tcx.holds_object(d.ty) && !self.tcx.is_homed(d.ty))
+            && (self.is_param(h) || !matches!(self.ident(&ArenaTarget::Home(h), region, st), Ident::Old(_)))
+    }
+
     /// The single allocation site `l` names: the newest instance recorded by `oid` (set at `Alloc`, agreed at joins, cleared
     /// for every local when the site allocates again), or the single `pts` candidate of a site that never ran twice.
     fn site_of(st: &S, l: Local) -> Option<u32> {
         if let Some(site) = st.oid.get(&l) {
-            return Some(*site);
+            return Some(*site).filter(|s| !st.unsure.contains(s));
         }
         let site = st.pts.get(&l).filter(|m| m.len() == 1).and_then(|m| m.iter().next().copied()).filter(|s| *s != UNTRACKED)?;
-        (!st.repeated.contains(&site)).then_some(site)
+        (!st.repeated.contains(&site) && !st.unsure.contains(&site)).then_some(site)
     }
 
     /// `resolve` for the owner of a counted lease (`Conf`): an `ObjectArena(l)` may also use the owner `fv` proved for a class
@@ -3005,8 +3045,9 @@ impl Ctx<'_> {
             },
             _ => WriteProof::Unproven,
         };
+        let unsure = st.pts.get(&dst.local).is_some_and(|p| p.iter().any(|s| st.unsure.contains(s)));
         if let Some(a) = &mut self.cur.borrow_mut().audit {
-            a.writes.push((field, proof));
+            a.writes.push((field, if unsure { WriteProof::Unproven } else { proof }));
         }
     }
 
@@ -3382,7 +3423,7 @@ impl Ctx<'_> {
         let pts = tracked_pts(st, base)?;
         let mut out = BTreeSet::new();
         for s in pts {
-            if self.fobjs_poisoned(st, *s, k) {
+            if st.unsure.contains(s) || self.fobjs_poisoned(st, *s, k) {
                 return None;
             }
             let entry = st.fobjs.get(&(*s, k))?;
@@ -3420,6 +3461,9 @@ impl Ctx<'_> {
         while let Some(s) = work.pop() {
             if !seen.insert(s) {
                 continue;
+            }
+            if st.unsure.contains(&s) {
+                incomplete = true;
             }
             let Some(class) = self.site_class.get(&s) else {
                 incomplete = true;
@@ -3552,6 +3596,7 @@ impl Ctx<'_> {
         }
         if is_callable_place {
             for s in sites {
+                opaque |= st.unsure.contains(&s);
                 if let Some(tg) = st.fcaps.get(&(s, last)) {
                     out.extend(tg.iter().copied());
                 }
@@ -3655,6 +3700,7 @@ impl Ctx<'_> {
             if !seen.insert(s) {
                 continue;
             }
+            opaque |= st.unsure.contains(&s);
             if let Some(tg) = st.fcaps_poison_sites.get(&s) {
                 out.extend(tg.iter().copied());
             }
@@ -3878,7 +3924,8 @@ impl Ctx<'_> {
                 || fid.as_ref().is_some_and(|f| st.frefs_untracked_fields.contains(f));
             let mut out = Tg::new();
             for s in raw_pts.iter().filter(|s| **s != UNTRACKED) {
-                if st.frefs_poison.contains(&(*s, k))
+                if st.unsure.contains(s)
+                    || st.frefs_poison.contains(&(*s, k))
                     || st.frefs_poison_sites.contains(s)
                     || (st.escaped_sites.contains(s)
                         && (st.frefs_poison_all || st.frefs_poison_closure || fid.as_ref().is_some_and(|f| st.frefs_poison_fields.contains(f))))
@@ -4148,6 +4195,7 @@ impl Ctx<'_> {
         st.rooted.retain(|_, o| !self.dies_with(*o, r));
         // A class value's owner that ends with the region is no evidence after it (`fo` is cleared by `fo_transfer`).
         st.fv.retain(|_, o| !self.dies_with(*o, r));
+        st.homed.retain(|_, h| !st.f.get(h).is_some_and(|o| self.dies_with(*o, r)));
         // A pointer whose arena was rooted by an owner that dies here is no longer protected on those paths.
         for pv in st.pv.values_mut() {
             pv.map_ways(|mut alt| {
@@ -4417,6 +4465,25 @@ impl Ctx<'_> {
         let hidden_alts: Vec<Option<Pv>> = hidden.iter().zip(&hidden_ids).map(|(a, i)| if *i == Ident::Unknown { self.arena_alts(st, a) } else { None }).collect();
         let prev = Self::snap(st, &defs);
         let addressed = self.addr_before(st, &defs);
+        let call_home: Option<(Local, Local)> = if self.addressed.has_objects() {
+            match &t.kind {
+                TermKind::Call { callee, hidden, dest, ret_borrows, vec_method, .. }
+                    if (dest.is_bare() || self.deref_class_handle_slot(dest).is_some())
+                        && ret_borrows.is_empty()
+                        && vec_method.is_none()
+                        && self.sums.ret_in_sink.contains(callee)
+                        && self.body.local(dest.local).is_some_and(|d| self.tcx.holds_object(d.ty)) =>
+                {
+                    match hidden.last() {
+                        Some(ArenaTarget::Home(h)) if self.is_current_object_home(st, *h, t.region) => Some((dest.local, *h)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         // #434: the owner a callee's returned buffer has, read before the result overwrites its destination.
         let buf_owner = self.call_buf_owner(st, t.region, &t.kind);
         // #467: the requirements of the callee are checked and its effects named and applied to the storage the operands name
@@ -4603,6 +4670,9 @@ impl Ctx<'_> {
             }
         }
         if !self.addressed.is_empty() {
+            if let Some((d, h)) = call_home {
+                st.homed.insert(d, h);
+            }
             if let TermKind::Call { args, .. } | TermKind::CallClosure { args, .. } = &t.kind {
                 for a in args {
                     if let Operand::Reborrow(p) = a {
@@ -5225,6 +5295,10 @@ impl Ctx<'_> {
         st.placed.remove(&l);
         st.oid.remove(&l);
         st.fv.remove(&l);
+        st.homed.remove(&l);
+        if !same_object {
+            st.homed.retain(|_, home| *home != l);
+        }
         st.refs.remove(&l);
         st.carrier.remove(&l);
         st.caps.remove(&l);
@@ -5897,6 +5971,24 @@ impl Ctx<'_> {
         }
         let prev = Self::snap(st, &defs);
         let addressed = self.addr_before(st, &defs);
+        let stmt_home: Option<(Local, Local)> = if self.addressed.has_objects() {
+            match &s.kind {
+                StmtKind::Alloc { dst, arena: ArenaTarget::Home(h), .. }
+                    if (dst.is_bare() || self.deref_class_handle_slot(dst).is_some())
+                        && self.is_current_object_home(st, *h, region) =>
+                {
+                    Some((dst.local, *h))
+                }
+                StmtKind::Assign(dst, Rvalue::Use(Operand::Copy(x) | Operand::Move(x))) | StmtKind::Move { dst, src: x }
+                    if (dst.is_bare() || self.deref_class_handle_slot(dst).is_some()) && x.is_bare() =>
+                {
+                    st.homed.get(&x.local).copied().map(|h| (dst.local, h))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         // #434: what each relocated buffer may name (and its owner), read from the state *before* the statement: the result may
         // overwrite its own source, and the kill below would then hide the identity being consumed.
         let consumed: Vec<storage::Source> = dead
@@ -5975,6 +6067,7 @@ impl Ctx<'_> {
             st.rooted.retain(|_, o| *o != Own::Dyn(*dst));
             // The owner of a class value read out of a field of the earlier instance is no evidence for the new one.
             st.fv.retain(|_, o| *o != Own::Dyn(*dst));
+            st.homed.retain(|_, h| st.f.get(h) != Some(&Own::Dyn(*dst)));
             // A buffer's owner names the arena *instance* it was allocated in, and `Own::Dyn(n)` would now read as the new
             // one: the owner of every buffer local in the earlier instance is dropped (an owner is only ever proof).
             // The same holds for an `arenaOf` value cached as `f`, and for any local whose owner no pointer fact versions (`pv`):
@@ -6307,6 +6400,9 @@ impl Ctx<'_> {
             }
         }
         if !self.addressed.is_empty() {
+            if let Some((d, h)) = stmt_home {
+                st.homed.insert(d, h);
+            }
             if let StmtKind::Borrow { src, rw: true, .. } = &s.kind {
                 self.addr_mark_param_unknown(src.local);
             }
@@ -6314,6 +6410,7 @@ impl Ctx<'_> {
             if let StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) = &s.kind {
                 self.addr_closure(st, function, captures, modes);
             }
+            st.close_unsure();
         }
     }
 

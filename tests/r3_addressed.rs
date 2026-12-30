@@ -158,3 +158,86 @@ fun main(): i32 {\n\
 }\n";
     assert!(findings_with(src, |_| {}).is_empty());
 }
+
+fn arena_of(body: &Body, class: &str, k: usize) -> Local {
+    body.blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .filter_map(|s| match &s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { class: c }, arena: ArenaTarget::Fresh(n), .. } if c == class => Some(Local(*n)),
+            _ => None,
+        })
+        .nth(k)
+        .unwrap_or_else(|| panic!("no arena #{k} for {class} in {}", body.name))
+}
+
+fn set_home_current(body: &mut Body, body_name: &str) {
+    if body.name != body_name {
+        return;
+    }
+    for s in body.blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()) {
+        match &mut s.kind {
+            StmtKind::Alloc { arena: a @ ArenaTarget::Home(_), .. }
+            | StmtKind::RegisterDrop { arena: a @ ArenaTarget::Home(_), .. }
+            | StmtKind::Ref(bork::mir::RefOp::Store { owner: a @ ArenaTarget::Home(_), .. }) => *a = ArenaTarget::Current,
+            _ => {}
+        }
+    }
+}
+
+fn edit_beside(body: &mut Body, body_name: &str, c1: &str, k1: usize, c2: &str, k2: usize) {
+    if body.name != body_name {
+        return;
+    }
+    let to = arena_of(body, c2, k2);
+    let mut of = body.blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()).filter_map(|s| match &mut s.kind {
+        StmtKind::Alloc { dst, kind: AllocKind::Object { class }, arena } if class == c1 => Some((dst.local, arena)),
+        _ => None,
+    });
+    let (object, arena) = of.nth(k1).expect("allocation of class");
+    *arena = ArenaTarget::Fresh(to.0);
+    drop(of);
+    for s in body.blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()) {
+        match &mut s.kind {
+            StmtKind::Ref(bork::mir::RefOp::Store { slot: p, owner: a, .. }) | StmtKind::RegisterDrop { place: p, arena: a, .. } if p.local == object => {
+                *a = ArenaTarget::Fresh(to.0);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn home_closure_other_is_refused() {
+    let src = include_str!("../docs/mir/data/569/programs/home_literal.bork");
+    assert!(findings_with(src, |b| scope_nth_arena(b, "main", "N", 1)).is_empty(), "home_literal_scoped must pass");
+    let errs = findings_with(src, |b| {
+        scope_nth_arena(b, "main", "N", 1);
+        set_home_current(b, "main$closure0");
+    });
+    assert!(errs.iter().any(|m| m.contains("Conf: Store:") && m.contains("not proven")), "{errs:?}");
+}
+
+#[test]
+fn b_rebound_is_refused() {
+    let src = include_str!("../docs/mir/data/569/programs/b_rebound.bork");
+    let errs = findings_with(src, |_| {});
+    assert!(errs.iter().any(|m| m.contains("Conf: a Ref that may point into scoped arena") && m.contains("passed to a call")), "{errs:?}");
+}
+
+#[test]
+fn home_controls_keep_expected_verdicts() {
+    let factory = include_str!("../docs/mir/data/569/programs/home_factory.bork");
+    assert!(findings_with(factory, |b| scope_nth_arena(b, "main", "N", 1)).is_empty(), "home_factory_scoped must pass");
+
+    let creator = include_str!("../docs/mir/data/569/programs/home_creator.bork");
+    assert!(findings_with(creator, |b| edit_beside(b, "main", "Q", 1, "N", 0)).is_empty(), "home_creator_beside must pass");
+    let errs = findings_with(creator, |b| scope_nth_arena(b, "main", "N", 1));
+    assert!(errs.iter().any(|m| m.contains("Conf: Store:") && m.contains("not proven")), "home_creator_scoped: {errs:?}");
+}
+
+#[test]
+fn borrow_then_field_keeps_in_home() {
+    let src = include_str!("fixtures/closure_writes/borrow_then_field.bork");
+    assert!(findings_with(src, |_| {}).is_empty());
+}

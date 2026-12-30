@@ -1226,3 +1226,214 @@ fun main(): i32 {\n\
     sol_ok.insert_for_test(0, good_rc.clone());
     assert!(certify::certify(&cx_rc, &good_rc, &sol_ok, false).is_ok());
 }
+
+// --- PR 4: HomeProof, S::homed, and S::unsure
+
+#[test]
+fn home_proof_produces_in_home_only_with_verified_evidence() {
+    let lit = include_str!("../../../docs/mir/data/569/programs/home_literal.bork");
+    let (tcx_l, bodies_l) = program_bodies(lit);
+    let sums_l = Summaries::of(&bodies_l, &tcx_l);
+    assert_eq!(sums_l.closure_writes.get("main$closure0").and_then(|w| w.get(&0)), Some(&CaptureWrite::InHome));
+
+    // Bare copy of a value allocated in `Home(h)` keeps `InHome` (and fails if the copied value was not homed).
+    let mut copy_bodies = bodies_l.clone();
+    let cl_copy = copy_bodies.iter_mut().find(|b| b.name == "main$closure0").unwrap();
+    let h_param = Local(cl_copy.locals.iter().position(|d| d.kind == LocalKind::Arg).expect("captured h param") as u32);
+    let mut tmp_decl = cl_copy.locals[h_param.0 as usize].clone();
+    tmp_decl.kind = LocalKind::Temp;
+    tmp_decl.name = None;
+    let tmp = Local(cl_copy.locals.len() as u32);
+    cl_copy.locals.push(tmp_decl);
+    let tpl = cl_copy.blocks[0].stmts[0].clone();
+    let last_block = cl_copy.blocks.len() - 1;
+    cl_copy.blocks[last_block].stmts.push(Statement { kind: StmtKind::Assign(Place::local(tmp), Rvalue::Use(Operand::Copy(Place::local(h_param)))), ..tpl.clone() });
+    cl_copy.blocks[last_block].stmts.push(Statement { kind: StmtKind::Assign(Place::local(h_param), Rvalue::Use(Operand::Copy(Place::local(tmp)))), ..tpl });
+    let sums_c = Summaries::of(&copy_bodies, &tcx_l);
+    assert_eq!(sums_c.closure_writes.get("main$closure0").and_then(|w| w.get(&0)), Some(&CaptureWrite::InHome));
+
+    // Call with sink `Home(h)` produces `InHome` iff `ret_in_sink` is proven.
+    let fac = include_str!("../../../docs/mir/data/569/programs/home_factory.bork");
+    let (tcx_f, bodies_f) = program_bodies(fac);
+    let sums_f = Summaries::of(&bodies_f, &tcx_f);
+    assert!(sums_f.ret_in_sink.contains("mk"));
+    assert_eq!(sums_f.closure_writes.get("main$closure0").and_then(|w| w.get(&0)), Some(&CaptureWrite::InHome));
+
+    let mut no_sink = sums_f.clone();
+    no_sink.ret_in_sink.remove("mk");
+    let cl_f = body_named(&bodies_f, "main$closure0");
+    let (_, _, _, _, _, writes_no_sink) = run_with(cl_f, &tcx_f, None, &no_sink, false).expect("certifies");
+    assert_eq!(writes_no_sink.get(&0), Some(&CaptureWrite::Unknown), "missing ret_in_sink must not prove InHome");
+    // C5 rejects the forged `InHome` contract when `ret_in_sink` is missing.
+    let live_f = crate::mir::safepoint::live_points(cl_f, &tcx_f);
+    let (_, c5_err) = check_body_and_c5(cl_f, &tcx_f, &live_f, &no_sink, true).expect("certifies");
+    assert!(c5_err.is_some_and(|e| e.rule == Rule::C5 && e.what.contains("closure_writes")));
+
+    // Allocation in another arena (`Current`) yields `Unknown`.
+    let mut other_bodies = bodies_l.clone();
+    let cl_other = other_bodies.iter_mut().find(|b| b.name == "main$closure0").unwrap();
+    for s in cl_other.blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()) {
+        if let StmtKind::Alloc { arena: a @ ArenaTarget::Home(_), .. } = &mut s.kind {
+            *a = ArenaTarget::Current;
+        }
+    }
+    let sums_other = Summaries::of(&other_bodies, &tcx_l);
+    assert_eq!(sums_other.closure_writes.get("main$closure0").and_then(|w| w.get(&0)), Some(&CaptureWrite::Unknown));
+}
+
+#[test]
+fn home_proof_consumption_keeps_home_drops_identity_and_pins() {
+    let lit = include_str!("../../../docs/mir/data/569/programs/home_literal.bork");
+    let (tcx, bodies) = program_bodies(lit);
+    let sums = Summaries::of(&bodies, &tcx);
+    let main = body_named(&bodies, "main");
+    let h = local_named(main, "h");
+    let (cl_fn, cl_ops, cl_modes) = main
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .find_map(|s| match &s.kind {
+            StmtKind::Assign(_, Rvalue::Closure { function, captures, modes, .. }) => Some((function.as_str(), captures.as_slice(), modes.as_slice())),
+            _ => None,
+        })
+        .expect("closure literal");
+    let q_arena = main
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .find_map(|s| match s.kind {
+            StmtKind::ArenaCreateDynamic { dst, .. } => Some(dst),
+            _ => None,
+        })
+        .expect("dynamic arena in main");
+    let cx = make_ctx(main, &tcx, None, &sums);
+    let obs = Local(main.locals.len() as u32 + 10);
+    let alias = local_named(main, "o");
+    let site_h = 11u32;
+    let site_child = 12u32;
+    let mut base = S::default();
+    base.f.insert(h, Own::Dyn(q_arena));
+    base.placed.insert(h);
+    base.oid.insert(h, site_h);
+    base.fv.insert(h, Own::Dyn(q_arena));
+    base.fv_old.insert(h);
+    base.pts.insert(h, BTreeSet::from([site_h]));
+    base.fobjs.insert((site_h, 0), BTreeSet::from([site_child]));
+    base.pv.insert(h, Pv::one(Alt { pairs: Some(BTreeMap::from([(q_arena, by_sink())])), obs: BTreeSet::from([Pin::Obs(obs)]), poison: false }));
+    base.homed.insert(alias, h);
+    // Alias of the old object keeps its own `f`, `placed`, and `pv` (incl. pin).
+    base.f.insert(alias, Own::Dyn(q_arena));
+    base.placed.insert(alias);
+    base.oid.insert(alias, site_h);
+    base.pts.insert(alias, BTreeSet::from([site_h]));
+    base.pv.insert(alias, base.pv[&h].clone());
+
+    // 1. `InHome`: keeps `f`, `placed`, and `pv` pairs; drops `oid`, `fv`, `fv_old`, and pin; marks `site_h` and reachable `site_child` unsure.
+    let mut kept = base.clone();
+    cx.addr_closure(&mut kept, cl_fn, cl_ops, cl_modes);
+    assert_eq!(kept.f.get(&h), Some(&Own::Dyn(q_arena)));
+    assert!(kept.placed.contains(&h));
+    assert_eq!(kept.pv[&h], Pv::one(Alt { pairs: Some(BTreeMap::from([(q_arena, by_sink())])), obs: BTreeSet::new(), poison: false }));
+    assert!(!kept.oid.contains_key(&h));
+    assert!(!kept.fv.contains_key(&h));
+    assert!(!kept.fv_old.contains(&h));
+    assert!(kept.unsure.contains(&site_h) && kept.unsure.contains(&site_child));
+    // Alias preserves home/provenance/pin while field queries lose precision through `unsure`.
+    assert_eq!(kept.f.get(&alias), Some(&Own::Dyn(q_arena)));
+    assert!(kept.placed.contains(&alias));
+    assert_eq!(kept.pv[&alias], base.pv[&alias]);
+    assert_eq!(Ctx::site_of(&kept, alias), None);
+    let link_field = Place { local: alias, proj: vec![Proj::Field(1)] };
+    assert_eq!(cx.tracked_targets(&kept, &link_field), unknown());
+    assert!(cx.holder_ref_targets(&kept, alias).is_err());
+    assert!(cx.sites_caps_full(&kept, BTreeSet::from([site_h])).1);
+    assert_eq!(cx.field_obj_sites(&kept, alias, 0), None);
+    // `audit_field_write` marks stores through an unsure holder as `Unproven`.
+    let holder_src = "class N { id: i32 }\nclass Holder { q: N }\nfun main(): i32 { val n = N(1)\n val h = Holder(n)\n return h.q.id }\n";
+    let (h_tcx, h_bodies) = program_bodies(holder_src);
+    let h_sums = Summaries::of(&h_bodies, &h_tcx);
+    let h_main = body_named(&h_bodies, "main");
+    let h_var = local_named(h_main, "h");
+    let n_var = local_named(h_main, "n");
+    let mut audit_cx = make_ctx(h_main, &h_tcx, None, &h_sums);
+    audit_cx.collect_audit = true;
+    audit_cx.cur.borrow_mut().audit = Some(BlockAudit::default());
+    let mut audit_st = S::default();
+    audit_st.f.insert(h_var, Own::Lex(RegionId(0)));
+    audit_st.f.insert(n_var, Own::Lex(RegionId(0)));
+    audit_st.pts.insert(h_var, BTreeSet::from([77]));
+    audit_st.unsure.insert(77);
+    let h_q = Place { local: h_var, proj: vec![Proj::Field(0)] };
+    audit_cx.audit_field_write(&audit_st, &h_q, Some(&Place::local(n_var)));
+    assert!(matches!(audit_cx.cur.borrow().audit.as_ref().unwrap().writes.last(), Some((_, WriteProof::Unproven))));
+    assert!(Ctx::site_of(&kept, h).is_none());
+
+    // 2. Absent contract (or `Unknown`) drops `f`, `placed`, `homed`, and turns `pv` unproven (preserving `Pv::Many`).
+    let mut absent_sums = sums.clone();
+    absent_sums.closure_writes.remove(cl_fn);
+    let cx_abs = make_ctx(main, &tcx, None, &absent_sums);
+    let mut lost = base.clone();
+    cx_abs.addr_closure(&mut lost, cl_fn, cl_ops, cl_modes);
+    assert_eq!(lost.f.get(&h), None);
+    assert!(!lost.placed.contains(&h));
+    assert!(!lost.homed.contains_key(&alias));
+    assert_eq!(lost.pv.get(&h), Some(&Pv::one(unproven())));
+
+    let mut many_st = base.clone();
+    many_st.pv.insert(h, Pv::Many { claims: true });
+    cx_abs.addr_closure(&mut many_st, cl_fn, cl_ops, cl_modes);
+    assert_eq!(many_st.pv.get(&h), Some(&Pv::Many { claims: true }));
+
+    // 3. Subsequent creator write after lost home never resurrects `f`/`placed`/`pv`, and second call stays lost.
+    let before = cx_abs.addr_before(&lost, &[h]);
+    let mut after_write = lost.clone();
+    after_write.f.insert(h, Own::Dyn(q_arena));
+    after_write.placed.insert(h);
+    after_write.pv.insert(h, Pv::of_pairs(Some(BTreeMap::from([(q_arena, by_sink())]))));
+    after_write.pts.insert(h, BTreeSet::from([99]));
+    cx_abs.addr_defined(&mut after_write, before, false, &mut |_, _| {}, None);
+    assert_eq!(after_write.f.get(&h), None);
+    assert!(!after_write.placed.contains(&h));
+    assert_eq!(after_write.pv.get(&h), Some(&Pv::one(unproven())));
+    assert!(after_write.unsure.contains(&99) && after_write.unsure.contains(&site_h));
+    cx_abs.addr_closure(&mut after_write, cl_fn, cl_ops, cl_modes);
+    assert_eq!(after_write.f.get(&h), None);
+    assert!(!after_write.placed.contains(&h));
+    assert_eq!(after_write.pv.get(&h), Some(&Pv::one(unproven())));
+
+    // 4. `home_of` rejects `Root::Old(_)`, so an earlier instance never counts as home proof.
+    let mut old_st = base.clone();
+    old_st.pv.insert(h, Pv::of_pairs(Some(BTreeMap::from([(q_arena, Root::Old(Some(BTreeSet::from([Own::Sink]))))]))));
+    assert_eq!(Ctx::home_of(&old_st, h), None);
+    assert_eq!(Ctx::home_of(&base, h), Some(Own::Dyn(q_arena)));
+
+    // 5. CFG join intersects `homed`, unions `unsure` (closing over `fobjs`), and loses home when one branch lacks proof.
+    let mut j_a = S::default();
+    j_a.homed.insert(alias, h);
+    j_a.homed.insert(h, h);
+    j_a.unsure.insert(site_h);
+    j_a.f.insert(h, Own::Dyn(q_arena));
+    j_a.placed.insert(h);
+    let mut j_b = S::default();
+    j_b.homed.insert(alias, h);
+    j_b.fobjs.insert((site_h, 0), BTreeSet::from([site_child]));
+    let joined = join(&j_a, &j_b);
+    assert_eq!(joined.homed, BTreeMap::from([(alias, h)]));
+    assert!(joined.unsure.contains(&site_h) && joined.unsure.contains(&site_child));
+    assert_eq!(joined.f.get(&h), None);
+    assert!(!joined.placed.contains(&h));
+
+    // 6. `ArenaCreateDynamic` drops `homed` referencing `h` in the recreated arena; `close` drops `homed` dying with `r`.
+    let mut rec = S::default();
+    rec.f.insert(h, Own::Dyn(q_arena));
+    rec.homed.insert(alias, h);
+    let recreate = StmtKind::ArenaCreateDynamic { dst: q_arena, parent: ArenaTarget::Current, scoped: false };
+    cx.stmt(&mut rec, &Statement { span: Default::default(), node: None, debug: None, region: RegionId(0), kind: recreate }, 999, 0, &mut |_, _| {});
+    assert!(!rec.homed.contains_key(&alias), "recreating h's arena must clear homed pointing to h");
+
+    let mut lex_st = S::default();
+    lex_st.f.insert(h, Own::Lex(RegionId(0)));
+    lex_st.homed.insert(alias, h);
+    cx.close(&mut lex_st, RegionId(0), false, &mut |_, _| {}, 0);
+    assert!(!lex_st.homed.contains_key(&alias), "ending h's region must clear homed pointing to h");
+}
