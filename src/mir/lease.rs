@@ -596,19 +596,15 @@ impl S {
 
     /// Transitively closes `self.unsure` along recorded object-field edges (`fobjs`).
     fn close_unsure(&mut self) {
-        close_unsure(&mut self.unsure, &self.fobjs);
-    }
-}
-
-fn close_unsure(unsure: &mut BTreeSet<u32>, fobjs: &BTreeMap<(u32, u32), BTreeSet<u32>>) {
-    if unsure.is_empty() {
-        return;
-    }
-    let mut work: Vec<u32> = unsure.iter().copied().collect();
-    while let Some(s) = work.pop() {
-        for next in fobjs.range((s, 0)..=(s, u32::MAX)).flat_map(|(_, n)| n) {
-            if *next != UNTRACKED && unsure.insert(*next) {
-                work.push(*next);
+        if self.unsure.is_empty() {
+            return;
+        }
+        let mut work: Vec<u32> = self.unsure.iter().copied().collect();
+        while let Some(s) = work.pop() {
+            for next in self.fobjs.range((s, 0)..=(s, u32::MAX)).flat_map(|(_, n)| n) {
+                if *next != UNTRACKED && self.unsure.insert(*next) {
+                    work.push(*next);
+                }
             }
         }
     }
@@ -676,9 +672,7 @@ fn join(a: &S, b: &S) -> S {
             closure_targets_incomplete.insert(l);
         }
     }
-    let mut unsure = if a.unsure.is_empty() && b.unsure.is_empty() { BTreeSet::new() } else { a.unsure.union(&b.unsure).copied().collect() };
-    close_unsure(&mut unsure, &fobjs);
-    S {
+    let mut st = S {
         f,
         refs,
         carrier: join_ends(&a.carrier, &b.carrier),
@@ -755,9 +749,11 @@ fn join(a: &S, b: &S) -> S {
         adap_open: a.adap_open || b.adap_open,
         placed: a.placed.intersection(&b.placed).copied().collect(),
         addr_open: a.addr_open || b.addr_open,
-        unsure,
+        unsure: if a.unsure.is_empty() && b.unsure.is_empty() { BTreeSet::new() } else { a.unsure.union(&b.unsure).copied().collect() },
         homed: if a.homed.is_empty() || b.homed.is_empty() { BTreeMap::new() } else { agree(&a.homed, &b.homed) },
-    }
+    };
+    st.close_unsure();
+    st
 }
 
 struct Ctx<'a> {
