@@ -26,6 +26,8 @@ use super::body::*;
 use super::event::{as_use, ArenaEvent, At, By, Callee, Cell, Depth, Event, LeaseOp, ObserveEvent, Of, Slot, Src, WriteKind};
 
 mod certify;
+#[cfg(test)]
+mod certify_tests;
 mod storage;
 mod calls;
 mod ends;
@@ -1163,25 +1165,75 @@ fn callee_first_sccs(unique: &BTreeMap<&str, &Body>) -> Vec<Vec<String>> {
     comps
 }
 
+/// Subset of `effect_only` read while collecting Phase B audits (`contained_fields` evidence).
+#[derive(Clone, Debug, Default)]
+pub(in crate::mir) struct PhaseBPremises {
+    pub(super) field_effects: BTreeMap<String, FieldEffects>,
+    pub(super) adapts: BTreeMap<String, BTreeSet<Option<usize>>>,
+    pub(super) field_preserving: BTreeSet<String>,
+    pub(super) ret_in_sink: BTreeSet<String>,
+}
+
+/// Phase B audits and premises kept only until `verify_with_contracts` checks `contained_fields`.
+#[derive(Clone, Debug)]
+pub(in crate::mir) struct ContainedEvidence {
+    audits: BTreeMap<String, BTreeMap<usize, BlockAudit>>,
+    premises: PhaseBPremises,
+}
+
+fn program_index<'a>(bodies: &[&'a Body]) -> (BTreeMap<&'a str, &'a Body>, BTreeSet<&'a str>, bool) {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for b in bodies {
+        *counts.entry(b.name.as_str()).or_default() += 1;
+    }
+    let unique: BTreeMap<&str, &Body> = bodies.iter().filter(|b| counts[b.name.as_str()] == 1).map(|b| (b.name.as_str(), *b)).collect();
+    // A body a closure value names is called by `CallClosure`, which no call edge checks: it exports no contract.
+    let closure_bodies: BTreeSet<&str> = bodies.iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect();
+    let all_names_unique = bodies.len() == unique.len() && closure_bodies.iter().all(|c| unique.contains_key(c));
+    (unique, closure_bodies, all_names_unique)
+}
+
+pub(super) fn closure_body_names(bodies: &[Body]) -> BTreeSet<&str> {
+    bodies.iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect()
+}
+
+fn sig_of(b: &Body) -> Option<(Vec<TyId>, TyId)> {
+    Some((b.locals.iter().filter(|l| l.kind == LocalKind::Arg).map(|l| l.ty).collect(), b.local(b.ret)?.ty))
+}
+
+pub(super) fn check_body_and_c5(
+    body: &Body,
+    tcx: &TyCtx,
+    live: &super::safepoint::LivePoints,
+    sums: &Summaries,
+    is_closure: bool,
+) -> Result<(Found, Found, Option<certify::Uncertified>), certify::Uncertified> {
+    let checked = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false)?;
+    let c5 = certify::check_body_c5(body, tcx, sums, is_closure, checked.outs());
+    let (found, sp_found, _) = checked.into_parts();
+    Ok((found, sp_found, c5))
+}
+
+pub(super) fn check_program_c5(
+    bodies: &[Body],
+    tcx: &TyCtx,
+    sums: &Summaries,
+    evidence: Option<&ContainedEvidence>,
+) -> Option<(String, certify::Uncertified)> {
+    certify::check_program_c5(bodies, tcx, sums, evidence)
+}
+
 impl Summaries {
     pub fn of<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Summaries {
-        Self::of_checked(bodies, tcx).unwrap_or_else(|(name, u)| panic!("internal error: invalid MIR for `{name}`: {u}"))
+        Self::of_checked(bodies, tcx).unwrap_or_else(|(name, u)| panic!("internal error: invalid MIR for `{name}`: {u}")).0
     }
 
-    pub(super) fn of_checked<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Result<Summaries, (String, certify::Uncertified)> {
+    pub(super) fn of_checked<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Result<(Summaries, Option<ContainedEvidence>), (String, certify::Uncertified)> {
         let bodies: Vec<&Body> = bodies.into_iter().collect();
-        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-        for b in &bodies {
-            *counts.entry(b.name.as_str()).or_default() += 1;
-        }
-        let unique: BTreeMap<&str, &Body> = bodies.iter().filter(|b| counts[b.name.as_str()] == 1).map(|b| (b.name.as_str(), *b)).collect();
-        // A body a closure value names is called by `CallClosure`, which no call edge checks: it exports no contract.
-        let closure_bodies: BTreeSet<&str> = bodies.iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect();
+        let (unique, closure_bodies, all_names_unique) = program_index(&bodies);
         let mut audits: BTreeMap<String, BTreeMap<usize, BlockAudit>> = BTreeMap::new();
         let sccs = callee_first_sccs(&unique);
-        let all_names_unique = bodies.len() == unique.len() && closure_bodies.iter().all(|c| unique.contains_key(c));
         // Phase A (#489): compute transitive `field_effects` once (callee-first, syntax + transitive effects only).
-        let sig_of = |b: &Body| Some((b.locals.iter().filter(|l| l.kind == LocalKind::Arg).map(|l| l.ty).collect(), b.local(b.ret)?.ty));
         let sigs = unique.iter().filter_map(|(n, b)| Some((n.to_string(), sig_of(b)?))).collect();
         let mut effect_only = Summaries { sigs, ..Summaries::default() };
         count!(summaries_bodies, bodies.len());
@@ -1293,9 +1345,18 @@ impl Summaries {
         if !all_verified && (!contained_fields.is_empty() || !ret_in_sink.is_empty()) {
             let empty_fields = BTreeSet::new();
             let empty_sink = BTreeSet::new();
-            return Ok(build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &empty_fields, &empty_sink, None)?.0);
+            return Ok((build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &empty_fields, &empty_sink, None)?.0, None));
         }
-        Ok(sums)
+        let evidence = (!contained_fields.is_empty()).then(|| ContainedEvidence {
+            audits,
+            premises: PhaseBPremises {
+                field_effects: effect_only.field_effects,
+                adapts: effect_only.adapts.entries().clone(),
+                field_preserving: effect_only.field_preserving,
+                ret_in_sink,
+            },
+        });
+        Ok((sums, evidence))
     }
 
     /// Whether `callee`'s summary proves it writes no class field (#440 case 1); unknown callees do not.
@@ -4191,8 +4252,7 @@ impl Ctx<'_> {
             }
         }
         if let TermKind::Return = t.kind {
-            let in_sink = self.collect_audit
-                && self.body.abi.result_sink
+            let in_sink = self.body.abi.result_sink
                 && Self::owner_fact(st, self.body.ret) == Some(Own::Sink)
                 && Self::owner_instance(st, self.body.ret, Own::Sink) == Some(false);
             let fields = st.bufs.field_growth();

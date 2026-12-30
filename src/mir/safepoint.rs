@@ -231,19 +231,55 @@ fn cert_error(message: impl Into<String>, at: BlockId) -> VerifyError {
 
 /// Verifies every body of a program against its computed summaries before lowering.
 pub fn verify_program(bodies: Vec<Body>, tcx: &TyCtx) -> Result<VerifiedProgram, Rejected> {
-    let sums = super::Summaries::of_checked(&bodies, tcx).map_err(|(function, u)| {
+    let (sums, evidence) = super::Summaries::of_checked(&bodies, tcx).map_err(|(function, u)| {
         let dump = bodies.iter().find(|b| b.name == function).map_or_else(String::new, |b| super::print::print_body(b, tcx));
         Rejected { function, errors: vec![cert_error(u.to_string(), u.at)], dump }
     })?;
-    verify_with_contracts(bodies, tcx, &sums)
+    verify_with_contracts(bodies, tcx, &sums, evidence.as_ref())
 }
 
-fn verify_with_contracts(bodies: Vec<Body>, tcx: &TyCtx, sums: &super::Summaries) -> Result<VerifiedProgram, Rejected> {
+// `verify_program` is the only non-test caller; tests pass mutated `sums` to check C5.
+pub(super) fn verify_with_contracts(
+    bodies: Vec<Body>,
+    tcx: &TyCtx,
+    sums: &super::Summaries,
+    evidence: Option<&super::lease::ContainedEvidence>,
+) -> Result<VerifiedProgram, Rejected> {
+    let closure_bodies = super::lease::closure_body_names(&bodies);
+    let mut stale: Option<Rejected> = None;
     for body in &bodies {
-        let errors = verify_executable_with(body, tcx, sums);
+        let (mut errors, mistyped) = super::verify::check_structure(body, tcx, sums);
         if !errors.is_empty() {
+            errors.splice(0..0, mistyped);
             return Err(Rejected { function: body.name.clone(), errors, dump: super::print::print_body(body, tcx) });
         }
+        let live = live_points(body, tcx);
+        let (lease_found, sp_found, c5) = match super::lease::check_body_and_c5(body, tcx, &live, sums, closure_bodies.contains(body.name.as_str())) {
+            Ok(ok) => ok,
+            Err(u) => return Err(Rejected { function: body.name.clone(), errors: vec![cert_error(u.to_string(), u.at)], dump: super::print::print_body(body, tcx) }),
+        };
+        let mut ordinary = mistyped;
+        ordinary.extend(lease_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+        if !ordinary.is_empty() {
+            return Err(Rejected { function: body.name.clone(), errors: ordinary, dump: super::print::print_body(body, tcx) });
+        }
+        let mut sp_errs = placement(body);
+        sp_errs.extend(sp_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+        if !sp_errs.is_empty() {
+            return Err(Rejected { function: body.name.clone(), errors: sp_errs, dump: super::print::print_body(body, tcx) });
+        }
+        if stale.is_none() {
+            if let Some(u) = c5 {
+                stale = Some(Rejected { function: body.name.clone(), errors: vec![cert_error(u.to_string(), u.at)], dump: super::print::print_body(body, tcx) });
+            }
+        }
+    }
+    if let Some(r) = stale {
+        return Err(r);
+    }
+    if let Some((function, u)) = super::lease::check_program_c5(&bodies, tcx, sums, evidence) {
+        let dump = bodies.iter().find(|b| b.name == function).map_or_else(String::new, |b| super::print::print_body(b, tcx));
+        return Err(Rejected { function, errors: vec![cert_error(u.to_string(), u.at)], dump });
     }
     Ok(VerifiedProgram(bodies))
 }

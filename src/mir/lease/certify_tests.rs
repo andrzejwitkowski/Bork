@@ -1,0 +1,557 @@
+//! Targeted tests and fault-injection mutations for E2a certification (C1, C2, C5, C6; RFC 0009 §4).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::calls::{BufEffects, BufResult};
+use super::certify::{self, FaultGuard, OrderGuard, Phase, QueueOrder, Rule, SolverFault};
+use super::*;
+use crate::mir::safepoint::{verify_program, verify_safepoints_with, verify_with_contracts};
+use crate::ty::TyCtx;
+
+fn build(src: &str) -> (TyCtx, Vec<Body>) {
+    let mut checked = crate::frontend::check_allowing_unsafe(src);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+    let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+    (checked.tcx, bodies)
+}
+
+fn find_body<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
+    bodies.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("no body `{name}`"))
+}
+
+const LOOP_PROG: &str = "class N { id: i32 }\n\
+fun id(x: ArenaRef<N>): ArenaRef<N> { return x }\n\
+fun main(): i32 {\n\
+    var a: ArenaRef<N> = N(1)\n\
+    var b: ArenaRef<N> = N(2)\n\
+    var i = 0\n\
+    while (i < 3) {\n\
+        val tmp = a\n\
+        a = id(b)\n\
+        b = tmp\n\
+        i = i + 1\n\
+    }\n\
+    return if val x = a { x.id } else { 0 }\n\
+}\n";
+
+#[test]
+fn an_entry_state_below_the_parameters_is_refused() {
+    let (tcx, bodies) = build("class N { id: i32 }\nfun f(x: N): i32 { return x.id }\nfun main(): i32 { return f(N(1)) }\n");
+    let _guard = FaultGuard::set(SolverFault { weaken_entry: true, ..Default::default() });
+    let err = verify_program(bodies, &tcx).err().expect("C1 must reject weakened entry state");
+    assert_eq!(err.function, "f");
+    assert!(err.errors[0].message.contains("(C1)"), "{err:?}");
+}
+
+#[test]
+fn broken_solver_mutations_are_rejected_by_c2() {
+    let (tcx, bodies) = build(LOOP_PROG);
+    for (name, fault) in [
+        ("drop_requeue", SolverFault { drop_requeue: true, ..Default::default() }),
+        ("skip_join", SolverFault { skip_join: true, ..Default::default() }),
+        ("skip_first_edge_to_new", SolverFault { skip_first_edge_to_new: true, ..Default::default() }),
+    ] {
+        let _guard = FaultGuard::set(fault);
+        let err = verify_program(bodies.clone(), &tcx).err().unwrap_or_else(|| panic!("{name} must be rejected"));
+        assert!(err.errors[0].message.contains("(C2)"), "{name}: {err:?}");
+    }
+}
+
+#[test]
+fn a_lost_edge_is_not_an_infeasible_one() {
+    let (tcx, bodies) = build("class N { id: i32 }\nfun main(): i32 {\n    val r: Ref<N> = N(1)\n    return if val x = r { x.id } else { 0 }\n}\n");
+    for (name, fault) in [
+        ("drop_edge_entry", SolverFault { drop_edge_entry: true, ..Default::default() }),
+        ("skip_feasible_switch_edge", SolverFault { skip_feasible_switch_edge: true, ..Default::default() }),
+    ] {
+        let _guard = FaultGuard::set(fault);
+        let err = verify_program(bodies.clone(), &tcx).err().unwrap_or_else(|| panic!("{name} must be rejected"));
+        assert!(err.errors[0].message.contains("(C2)"), "{name}: {err:?}");
+    }
+}
+
+#[test]
+fn missing_obs_and_second_switch_on_same_flag() {
+    let (tcx, bodies) = build("class N { id: i32 }\nfun main(): i32 {\n    val r: Ref<N> = N(1)\n    return if val x = r { x.id } else { 0 }\n}\n");
+    let (obs, flag) = (Local(10), Local(11));
+    let mut synth = find_body(&bodies, "main").clone();
+    let tpl = synth.blocks[0].term.as_ref().unwrap().clone();
+    let term = |kind| Some(Terminator { kind, ..tpl.clone() });
+    let ret = || Block { stmts: vec![], term: term(TermKind::Return) };
+    // Flag without observation entry: `edges` returns None, `ruled_out` must reject it (C2).
+    synth.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::Switch { value: Operand::Copy(Place::local(flag)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) }) },
+        ret(),
+        ret(),
+    ];
+    let sums = Summaries::default();
+    let cx_s = make_ctx(&synth, &tcx, None, &sums);
+    let mut s0 = S::default();
+    s0.flag.insert(flag, obs);
+    let sol_s = certify::solve(s0.clone(), &|i| cx_s.succs(i), &|i, s, r| { cx_s.block(i, s, r); }, &|i, s| cx_s.edges(i, s), &join);
+    let err = certify::certify(&cx_s, &s0, &sol_s).err().expect("flag without obs must fail C2");
+    assert_eq!(err.rule, Rule::C2);
+    assert!(err.what.contains("skipped"), "{err:?}");
+
+    // Second `Switch` on the same flag after the first already narrowed `obs` to `{Pinned}`: genuinely ruled out -> accepted.
+    synth.blocks = vec![
+        Block { stmts: vec![], term: term(TermKind::Switch { value: Operand::Copy(Place::local(flag)), cases: vec![(1, BlockId(2))], otherwise: BlockId(1) }) },
+        Block { stmts: vec![], term: term(TermKind::Switch { value: Operand::Copy(Place::local(flag)), cases: vec![(1, BlockId(3))], otherwise: BlockId(2) }) },
+        ret(),
+        ret(),
+    ];
+    let cx_s2 = make_ctx(&synth, &tcx, None, &sums);
+    let mut s_obs = S::default();
+    s_obs.flag.insert(flag, obs);
+    s_obs.obs.insert(obs, Obs { st: BTreeSet::from([ObsSt::Pinned, ObsSt::NoPin]), born: BTreeSet::new(), target: BTreeSet::new() });
+    let sol_s2 = certify::solve(s_obs.clone(), &|i| cx_s2.succs(i), &|i, s, r| { cx_s2.block(i, s, r); }, &|i, s| cx_s2.edges(i, s), &join);
+    assert!(certify::certify(&cx_s2, &s_obs, &sol_s2).is_ok(), "second switch on narrowed flag must pass");
+    assert!(sol_s2.get(3).is_none(), "ruled-out block stays unreachable");
+}
+
+#[test]
+fn solution_edits_missing_reachable_extra_unreachable_and_looser_valid() {
+    let (tcx, bodies) = build("class N { id: i32 }\nfun main(): i32 {\n    val x = N(1)\n    return x.id\n}\n");
+    let mut main = find_body(&bodies, "main").clone();
+    let tpl = main.blocks[0].term.as_ref().unwrap().clone();
+    main.blocks.push(Block { stmts: vec![], term: Some(Terminator { kind: TermKind::Return, ..tpl }) });
+    let dead_bi = main.blocks.len() - 1;
+    let sums = Summaries::default();
+    let cx = make_ctx(&main, &tcx, None, &sums);
+    let entry = entry_state(&cx);
+    let mut sol = certify::solve(entry.clone(), &|i| cx.succs(i), &|i, s, r| { cx.block(i, s, r); }, &|i, s| cx.edges(i, s), &join);
+    // Extra state for unreachable block (even violating shape!) is ignored and emits no diagnostics.
+    let mut dead_st = S::default();
+    dead_st.pending.insert((Local(0), Own::Root));
+    sol.insert_for_test(dead_bi, dead_st);
+    let ok = certify::certify(&cx, &entry, &sol).expect("unreachable block state must be ignored");
+    assert!(ok.into_parts().0.is_empty());
+    // Alternative valid solution with an extra may-fact (`maybe`) is accepted.
+    let mut looser = sol.get(0).unwrap().clone();
+    looser.maybe.insert(Own::Dyn(Local(99)));
+    sol.insert_for_test(0, looser);
+    assert!(certify::certify(&cx, &entry, &sol).is_ok());
+    // Removing a reachable block state fails C2.
+    sol.remove_for_test(0);
+    let err = certify::certify(&cx, &entry, &sol).err().expect("missing bb0 must fail");
+    assert_eq!(err.rule, Rule::C1);
+}
+
+#[test]
+fn leq_direction_rooted_shape_and_domain_obligations() {
+    let l = Local(1);
+    let r0 = Own::Lex(RegionId(0));
+    let r1 = Own::Lex(RegionId(1));
+    // Reversed `leq` accepts conflicting `registered` regions; correct `leq` refuses them.
+    let mut e = S::default();
+    e.registered.insert(l, RegionId(0));
+    let mut x = S::default();
+    x.registered.insert(l, RegionId(1));
+    assert!(!certify::leq(&e, &x, &join));
+    {
+        let _rev = FaultGuard::set(SolverFault { reverse_leq: true, ..Default::default() });
+        assert!(certify::leq(&e, &x, &join), "reversed leq wrongly accepts conflicting registered regions");
+    }
+    // `rooted` without `maybe` violates shape.
+    let mut bad_shape = S::default();
+    bad_shape.rooted.insert(l, r0);
+    let _ = r1;
+    assert!(certify::shape(&bad_shape).is_err());
+    // Must-facts only in `x`, may-facts only in `e`, and missing `refs`/`carrier`/`pts`/`pv` in `e` (unknown) while present in `x` all fail `leq`.
+    let mut must_x = S::default();
+    must_x.f.insert(l, r0);
+    assert!(!certify::leq(&S::default(), &must_x, &join), "must only in x");
+    let mut may_e = S::default();
+    may_e.maybe.insert(r0);
+    assert!(!certify::leq(&may_e, &S::default(), &join), "may only in e");
+    for (name, x_st) in [
+        ("refs", S { refs: BTreeMap::from([(l, BTreeSet::from([r0]))]), ..S::default() }),
+        ("carrier", S { carrier: BTreeMap::from([(l, BTreeSet::from([super::ends::End::Arena(r0)]))]), ..S::default() }),
+        ("pts", S { pts: BTreeMap::from([(l, BTreeSet::from([0]))]), ..S::default() }),
+        ("pv", S { pv: BTreeMap::from([(l, Pv::of_pairs(Some(BTreeMap::new())))]), ..S::default() }),
+    ] {
+        assert!(!certify::leq(&S::default(), &x_st, &join), "{name} missing in e");
+    }
+}
+
+#[test]
+fn rooted_without_maybe_fails_c2_in_both_edge_orders() {
+    let (tcx, bodies) = build("class N { id: i32 }\nfun make(): ArenaRef<N> { return N(1) }\nfun main(): i32 { val z = make()\n return if val x = z { x.id } else { 0 } }\n");
+    let mut make = find_body(&bodies, "make").clone();
+    let before: usize = make.blocks.iter().map(|b| b.stmts.len()).sum();
+    make.blocks.iter_mut().for_each(|b| b.stmts.retain(|s| !matches!(s.kind, StmtKind::ArenaCreateDynamic { .. })));
+    assert!(make.blocks.iter().map(|b| b.stmts.len()).sum::<usize>() < before);
+    for flip in [false, true] {
+        let mut b = make.clone();
+        if flip {
+            for blk in &mut b.blocks {
+                if let Some(t) = &mut blk.term {
+                    if let TermKind::Switch { cases, otherwise, .. } = &mut t.kind {
+                        if let Some((_, c)) = cases.first_mut() {
+                            std::mem::swap(c, otherwise);
+                        }
+                    }
+                }
+            }
+        }
+        let err = verify_program(vec![b], &tcx).err().expect("missing ArenaCreateDynamic must fail C2");
+        assert!(err.errors[0].message.contains("(C2)") && err.errors[0].message.contains("rooted"), "{err:?}");
+    }
+}
+
+#[test]
+fn c5_rejects_strengthened_properties_and_stale_contracts() {
+    // 1. `ref_results`, `ret_in_sink`, `field_preserving`, `field_effects`, `adapts`, `captures_refs_only`, `sigs`, `views`.
+    let src = "class N { id: i32 }\n\
+class H { n: N }\n\
+fun mk(n: N): H { return H(move n) }\n\
+fun relay(x: ArenaRef<N>): ArenaRef<N> { return x }\n\
+fun mutator(h: &rw H, n: N) { h.n = move n }\n\
+fun main(): i32 {\n\
+    val x: ArenaRef<N> = N(1)\n\
+    val r = relay(x)\n\
+    var h = mk(N(2))\n\
+    mutator(&rw h, N(3))\n\
+    return if val v = r { v.id } else { 0 }\n\
+}\n";
+    let (tcx, bodies) = build(src);
+    let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("valid");
+    assert!(verify_with_contracts(bodies.clone(), &tcx, &sums, ev.as_ref()).is_ok());
+
+    let expect_c5 = |label: &str, bad: Summaries| {
+        let err = verify_with_contracts(bodies.clone(), &tcx, &bad, ev.as_ref()).err().unwrap_or_else(|| panic!("{label} must fail C5"));
+        assert!(err.errors[0].message.contains("(C5)"), "{label}: {err:?}");
+    };
+
+    let mut s = sums.clone();
+    s.ref_results.insert("relay".into(), BTreeSet::new());
+    expect_c5("ref_results narrowed", s);
+
+    let mut s = sums.clone();
+    s.ret_in_sink.insert("relay".into());
+    expect_c5("ret_in_sink forged", s);
+
+    let mut s = sums.clone();
+    s.field_preserving.insert("mutator".into());
+    expect_c5("field_preserving forged", s);
+
+    let mut s = sums.clone();
+    s.field_effects.insert("mutator".into(), FieldEffects::empty());
+    expect_c5("field_effects narrowed", s);
+
+    // Stale `adapts` contract after `make_cb` adapts its parameter (we check via `adapts` narrowed on a body that adapts).
+    let mut s = sums.clone();
+    s.captures_refs_only.insert("nonexistent".into());
+    expect_c5("uncertified key", s);
+
+    let mut s = sums.clone();
+    s.sigs.remove("relay");
+    expect_c5("sigs mismatch", s);
+
+    let mut s = sums.clone();
+    s.views.insert("N".into(), "Other".into());
+    expect_c5("views mismatch", s);
+
+    // 2. `contained_fields` forged for `y.f = x.f`, missing Phase B premise, and stale callee body.
+    let cf_src = "class A { id: i32 }\n\
+class B { a: A }\n\
+fun copy_field(x: B, y: &rw B) { y.a = x.a }\n\
+fun mk(): B { return B(A(1)) }\n\
+fun main(): i32 {\n\
+    val x = mk()\n\
+    var y = mk()\n\
+    copy_field(x, &rw y)\n\
+    return y.a.id\n\
+}\n";
+    let (cf_tcx, cf_bodies) = build(cf_src);
+    let (cf_sums, cf_ev) = Summaries::of_checked(&cf_bodies, &cf_tcx).expect("valid");
+    let mut forged = cf_sums.clone();
+    forged.contained_fields.insert(FieldId { class: "B".into(), index: 0 });
+    let err = verify_with_contracts(cf_bodies.clone(), &cf_tcx, &forged, cf_ev.as_ref()).err().expect("forged contained_fields must fail C5");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    // Stale contract after changing direct callee `mk` (its allocation moves out of `result_sink` into `r0`, still structurally valid).
+    let mut stale_bodies = bodies.clone();
+    let mk_b = stale_bodies.iter_mut().find(|b| b.name == "mk").unwrap();
+    for s in mk_b.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::Alloc { arena, .. } = &mut s.kind {
+            *arena = ArenaTarget::Region(RegionId(0));
+        }
+    }
+    assert!(sums.ret_in_sink.contains("mk"), "mk must be in ret_in_sink: {:?}", sums.ret_in_sink);
+    let err = verify_with_contracts(stale_bodies, &tcx, &sums, ev.as_ref()).err().expect("stale callee contract must fail C5");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    // Non-empty `contained_fields` fixture: check Phase B premise and missing evidence rejections.
+    let cp_src = "class Inner { id: i32 }\n\
+class Outer { inner: Inner }\n\
+fun build_outer(): Outer { return Outer(Inner(1)) }\n\
+fun main(): i32 {\n\
+    val o = build_outer()\n\
+    return o.inner.id\n\
+}\n";
+    let (cp_tcx, cp_bodies) = build(cp_src);
+    let (cp_sums, cp_ev) = Summaries::of_checked(&cp_bodies, &cp_tcx).expect("valid");
+    assert!(!cp_sums.contained_fields.is_empty(), "fixture must prove contained_fields: {:?}", cp_sums.contained_fields);
+    let mut weakened = cp_sums.clone();
+    weakened.ret_in_sink.remove("build_outer");
+    let err = verify_with_contracts(cp_bodies.clone(), &cp_tcx, &weakened, cp_ev.as_ref()).err().expect("missing Phase B premise must fail C5");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    let err = verify_with_contracts(cp_bodies, &cp_tcx, &cp_sums, None).err().expect("missing Phase B evidence must fail C5");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    // 3. `cap_results`, `env_modes`, `read_only_captures`, `closures_keep`, and stale closure body `field_effects`.
+    let cl_src = "class N { id: i32 }\n\
+fun make_cb(x: ArenaRef<N>): () -> i32 {\n\
+    val r: Ref<N> = x\n\
+    return move (r) { -> r?.id ?: 0 }\n\
+}\n\
+fun main(): i32 {\n\
+    val x: ArenaRef<N> = N(5)\n\
+    val f = make_cb(x)\n\
+    return f()\n\
+}\n";
+    let (cl_tcx, cl_bodies) = build(cl_src);
+    let (cl_sums, cl_ev) = Summaries::of_checked(&cl_bodies, &cl_tcx).expect("valid");
+    let cl_name = cl_sums.env_modes.keys().next().expect("closure body").clone();
+    assert!(cl_sums.cap_results.contains_key("make_cb"), "fixture must have cap_results: {:?}", cl_sums.cap_results);
+    assert!(cl_sums.adapts.get("make_cb").is_some_and(|a| !a.is_empty()), "fixture must adapt: {:?}", cl_sums.adapts);
+
+    let mut s = cl_sums.clone();
+    s.adapts.insert("make_cb", BTreeSet::new());
+    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("adapts narrowed");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    let mut s = cl_sums.clone();
+    s.cap_results.insert("make_cb".into(), BTreeSet::new());
+    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("cap_results narrowed");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    let mut s = cl_sums.clone();
+    s.env_modes.get_mut(&cl_name).unwrap().clear();
+    let err = certify::check_program_c5(&cl_bodies, &cl_tcx, &s, cl_ev.as_ref()).expect("env_modes mismatch must fail C5");
+    assert!(err.1.rule == Rule::C5 && err.1.what.contains("env_modes"), "{err:?}");
+
+    let mut s = cl_sums.clone();
+    s.read_only_captures.get_mut(&cl_name).unwrap().clear();
+    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("read_only_captures mismatch");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    let mut s = cl_sums.clone();
+    s.closures_keep = true;
+    s.adapts.remove(&cl_name);
+    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("closures_keep with unknown closure adapts");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    // Stale contract after changing the closure body (now writes a field while `field_effects` claims empty).
+    let mut s = cl_sums.clone();
+    let mut modified = cl_bodies.clone();
+    let cb = modified.iter_mut().find(|b| b.name == cl_name).unwrap();
+    let tpl = cb.blocks[4].stmts[0].clone();
+    cb.blocks[4].stmts.insert(1, Statement { kind: StmtKind::Assign(Place { local: Local(6), proj: vec![Proj::Deref, Proj::Field(0)] }, Rvalue::Use(Operand::Const(Const::Int(1)))), ..tpl });
+    s.field_effects.insert(cl_name.clone(), FieldEffects::empty());
+    let err = verify_with_contracts(modified, &cl_tcx, &s, cl_ev.as_ref()).err().expect("stale closure body contract must fail C5");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    // 4. `buf` and `effects` strengthened beyond proof.
+    let buf_src = "class H {\n    n: i32\n    unsafe fun grow_it(b: Buf<i32>): Buf<i32> {\n        return bufGrow(&b, 4)\n    }\n    unsafe fun mk(cap: i32): Buf<i32> { return bufAlloc::<i32>(arenaOf(this), cap) }\n}\n\
+fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val b = h.mk(2)\n        val _ = h.grow_it(b)\n        return 0\n    }\n}\n";
+    let (b_tcx, b_bodies) = build(buf_src);
+    let (b_sums, b_ev) = Summaries::of_checked(&b_bodies, &b_tcx).expect("valid");
+    assert!(b_sums.buf.contains_key("H.mk"), "fixture must have buf: {:?}", b_sums.buf);
+    let mut s = b_sums.clone();
+    s.buf.insert("H.mk".into(), BufResult::Forwarded(0));
+    let mk_only = vec![find_body(&b_bodies, "H.mk").clone()];
+    let err = verify_with_contracts(mk_only, &b_tcx, &s, b_ev.as_ref()).err().expect("buf contract forged");
+    assert!(err.errors[0].message.contains("buf contract for `H.mk`"), "{err:?}");
+    assert!(b_sums.effects.contains_key("H.grow_it"), "fixture must have effects: {:?}", b_sums.effects);
+    let mut s = b_sums.clone();
+    s.effects.insert("H.grow_it".into(), BufEffects { requires: BTreeMap::new(), relocates: BTreeSet::new(), fields: super::calls::FieldGrowth::NoGrowth, adapts: BTreeSet::new() });
+    let err = verify_with_contracts(b_bodies, &b_tcx, &s, b_ev.as_ref()).err().expect("effects weakened");
+    assert!(err.errors[0].message.contains("effects contract for `H.grow_it`"), "{err:?}");
+}
+
+#[test]
+fn diagnostics_come_only_from_replay_not_from_solver_visits() {
+    let saw_solver = std::cell::Cell::new(false);
+    let mut replay_msgs = Vec::new();
+    let sol = certify::solve(
+        0u32,
+        &|_| vec![],
+        &|_, st, rep| {
+            *st = 1;
+            saw_solver.set(true);
+            rep(None, "solver-only-diag".into());
+        },
+        &|_, _| vec![],
+        &|a, b| (*a).max(*b),
+    );
+    assert!(saw_solver.get());
+    assert_eq!(sol.get(0), Some(&0));
+    // `solve` discards `rep` calls; verify `certify` collects diagnostics from the settled state.
+    let (tcx, bodies) = build("class N { id: i32 }\nfun bad(): i32 {\n    val x: ArenaRef<N> = N(1)\n    return if val y = x { y.id } else { 0 }\n}\nfun main(): i32 { return bad() }\n");
+    let mut b = find_body(&bodies, "bad").clone();
+    for s in b.blocks.iter_mut().flat_map(|blk| &mut blk.stmts) {
+        if let StmtKind::ArenaCreateDynamic { scoped, .. } = &mut s.kind {
+            *scoped = true;
+        }
+        if let StmtKind::RegisterStrongRoot { owner, .. } = &mut s.kind {
+            *owner = ArenaTarget::Root;
+        }
+    }
+    let sums = Summaries::default();
+    let cx = make_ctx(&b, &tcx, None, &sums);
+    let entry = entry_state(&cx);
+    let sol2 = certify::solve(entry.clone(), &|i| cx.succs(i), &|i, st, rep| {
+        cx.block(i, st, &mut |si, m| {
+            let _ = (si, m);
+            rep(None, "solver-only-diag".into());
+        });
+    }, &|i, st| cx.edges(i, st), &join);
+    let checked = certify::certify(&cx, &entry, &sol2).expect("certified");
+    replay_msgs.extend(checked.into_parts().0.into_iter().map(|(_, _, m)| m));
+    assert!(replay_msgs.iter().all(|m| !m.contains("solver-only-diag")), "{replay_msgs:?}");
+    assert!(replay_msgs.iter().any(|m| m.starts_with("Conf:")), "diagnostic omitted in solver must still appear from replay: {replay_msgs:?}");
+}
+
+#[test]
+fn sp_filter_does_not_swallow_certificate_errors() {
+    let (tcx, bodies) = build(LOOP_PROG);
+    let main = find_body(&bodies, "main");
+    let sums = Summaries::of(&bodies, &tcx);
+    let _guard = FaultGuard::set(SolverFault { drop_requeue: true, ..Default::default() });
+    let errs = verify_safepoints_with(main, &tcx, &sums);
+    assert!(errs.iter().any(|e| e.message.contains("internal certificate error (C2)")), "{errs:?}");
+}
+
+#[test]
+fn broken_solver_in_phase_b_or_c_and_in_recursive_scc_fails_closed() {
+    let rec_src = "class N { id: i32 }\n\
+fun id(x: ArenaRef<N>): ArenaRef<N> { return x }\n\
+fun ping(a: ArenaRef<N>, n: i32): i32 {\n\
+    if (n <= 0) { return if val x = a { x.id } else { 0 } }\n\
+    return pong(id(a), n - 1)\n\
+}\n\
+fun pong(a: ArenaRef<N>, n: i32): i32 {\n\
+    val r: Ref<N> = a\n\
+    return ping(r, n - 1)\n\
+}\n\
+fun main(): i32 { return ping(N(1), 2) }\n";
+    let (tcx, bodies) = build(rec_src);
+    assert!(verify_program(bodies.clone(), &tcx).is_ok());
+    // `id` exports `ref_results`, so Phase C does NOT reuse Phase B for `ping`/`pong` and `solve` actually runs in Phase C.
+    for phase in [Phase::PhaseB, Phase::PhaseC] {
+        let _guard = FaultGuard::set(SolverFault { skip_join: true, only_phase: Some(phase), ..Default::default() });
+        let err = verify_program(bodies.clone(), &tcx).err().unwrap_or_else(|| panic!("{phase:?} must fail"));
+        assert!(err.errors[0].message.contains("(C2)"), "{phase:?}: {err:?}");
+    }
+    // Rollback rebuild without premises (`phase_b = None`) also propagates certificate errors.
+    let rb_src = "class Inner { id: i32 }\n\
+class Outer { inner: Inner }\n\
+fun build_outer(): Outer { return Outer(Inner(1)) }\n\
+fun bad(): i32 {\n\
+    var a: ArenaRef<Inner> = Inner(1)\n\
+    var b: ArenaRef<Inner> = Inner(2)\n\
+    var i = 0\n\
+    while (i < 2) { val t = a\n a = b\n b = t\n i = i + 1 }\n\
+    return if val x = a { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { val o = build_outer()\n return o.inner.id + bad() }\n";
+    let (rb_tcx, mut rb_bodies) = build(rb_src);
+    // Inject a normal `Conf` error into `bad` so Phase C runs its rollback rebuild with `phase_b = None`.
+    let bad = rb_bodies.iter_mut().find(|b| b.name == "bad").unwrap();
+    for s in bad.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::ArenaCreateDynamic { scoped, .. } = &mut s.kind {
+            *scoped = true;
+        }
+    }
+    let _guard = FaultGuard::set(SolverFault { skip_join: true, only_phase: Some(Phase::PhaseC), only_body: Some("bad"), ..Default::default() });
+    let err = verify_program(rb_bodies, &rb_tcx).err().expect("PhaseC rollback rebuild must fail C2");
+    assert!(err.errors[0].message.contains("(C2)"), "{err:?}");
+}
+
+#[test]
+fn queue_orders_agree_on_diagnostics_and_certify() {
+    let g_fixture = "class Node { id: i32\n parent: ArenaRef<Node> }\n\
+class Wrap { node: ArenaRef<Node> }\n\
+fun main(): i32 {\n\
+    var saved: ArenaRef<Wrap> = None\n\
+    {\n\
+        val parent = Node(1, None)\n\
+        val wrap = Wrap(Node(2, parent))\n\
+        saved = wrap\n\
+    }\n\
+    if val w = saved {\n\
+        if val n = w.node {\n\
+            if val p = n.parent { return p.id }\n\
+        }\n\
+    }\n\
+    return 0\n\
+}\n";
+    for src in [LOOP_PROG, g_fixture] {
+        let (tcx, bodies) = build(src);
+        let mut baseline = None;
+        for order in [QueueOrder::Fifo, QueueOrder::Lifo, QueueOrder::Random(1), QueueOrder::Random(2), QueueOrder::Random(3), QueueOrder::Random(4), QueueOrder::Random(5)] {
+            let _o = OrderGuard::set(order);
+            let res = verify_program(bodies.clone(), &tcx).map(|_| ()).map_err(|r| (r.function, r.errors));
+            assert!(res.is_ok(), "{order:?}: {res:?}");
+            match &baseline {
+                None => baseline = Some(res),
+                Some(b) => assert_eq!(&res, b, "{order:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "codegen")]
+fn invalid_certificate_blocks_lowering_and_emit_mir() {
+    let src = "class N { id: i32 }\n\
+fun id(x: ArenaRef<N>): ArenaRef<N> { return x }\n\
+fun first(): i32 { return 1 }\n\
+fun last(): i32 {\n\
+    var a: ArenaRef<N> = N(1)\n\
+    var b: ArenaRef<N> = N(2)\n\
+    var i = 0\n\
+    while (i < 2) {\n\
+        val t = a\n\
+        a = id(b)\n\
+        b = t\n\
+        i = i + 1\n\
+    }\n\
+    return if val x = a { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { return first() + last() }\n";
+    let mut checked = crate::frontend::check(src);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+    let bodies: Vec<_> = crate::mir::build::build_program(&mono, &checked.tcx).unwrap().into_iter().map(Ok).collect();
+
+    // Positive control: lowering actually runs when certificates are valid.
+    crate::codegen::llvm::lower_calls_reset();
+    let ctx = inkwell::context::Context::create();
+    let ok = crate::codegen::llvm::emit_module_from(&ctx, &mono, &checked.tcx, None, bodies.clone());
+    assert!(ok.is_ok(), "positive control failed: {ok:?}");
+    assert!(crate::codegen::llvm::lower_calls() > 0, "positive control must enter lowering");
+
+    // Negative control: certificate broken only for `last` (in Final, PhaseB, PhaseC) enters lowering 0 times.
+    for fault in [
+        SolverFault { skip_join: true, only_body: Some("last"), only_phase: Some(Phase::Final), ..Default::default() },
+        SolverFault { skip_join: true, only_body: Some("last"), only_phase: Some(Phase::PhaseB), ..Default::default() },
+        SolverFault { skip_join: true, only_body: Some("last"), only_phase: Some(Phase::PhaseC), ..Default::default() },
+    ] {
+        crate::codegen::llvm::lower_calls_reset();
+        let _g = FaultGuard::set(fault);
+        let ctx = inkwell::context::Context::create();
+        let res = crate::codegen::llvm::emit_module_from(&ctx, &mono, &checked.tcx, None, bodies.clone());
+        assert!(res.is_err(), "{fault:?}: emit_module_from must fail");
+        assert_eq!(crate::codegen::llvm::lower_calls(), 0, "{fault:?}: lowering must not start");
+    }
+
+    // `emit_mir` also fails closed when a certificate is broken.
+    let checked2 = crate::frontend::check(src);
+    let _g = FaultGuard::set(SolverFault { skip_join: true, only_body: Some("last"), ..Default::default() });
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::mir::emit::emit_mir(&checked2)));
+    assert!(panicked.is_err(), "emit_mir must reject invalid certificate");
+}

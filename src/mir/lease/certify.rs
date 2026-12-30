@@ -9,7 +9,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
 use super::super::body::{BlockId, Operand, TermKind};
-use super::{join, BlockOut, Ctx, Found, ObsSt, Own, Report, S};
+use super::{
+    body_field_effects, body_preserves_field_owners, buf_result, calls_in_body, cap_result, captures_handle_by_address,
+    compute_contained_fields, join, may_capture_arena_ref, program_index, read_only_captures, ref_result, sig_of,
+    BlockOut, ContainedEvidence, Ctx, FieldEffects, Found, ObsSt, Own, Report, Summaries, S,
+};
+use super::calls::BufEffects;
+use super::super::body::{Body, StmtKind};
+use crate::ty::TyCtx;
 
 struct Working<S> {
     at: HashMap<usize, S>,
@@ -76,9 +83,188 @@ pub(super) struct LocallyChecked {
 }
 
 impl LocallyChecked {
+    pub(super) fn outs(&self) -> &BTreeMap<usize, BlockOut> {
+        &self.outs
+    }
+
     pub(super) fn into_parts(self) -> (Found, Found, BTreeMap<usize, BlockOut>) {
         (self.found, self.sp_found, self.outs)
     }
+}
+
+fn c5_err(what: impl Into<String>) -> Uncertified {
+    Uncertified { rule: Rule::C5, at: BlockId(0), to: None, what: what.into() }
+}
+
+fn adapts_covers(expected: &BTreeSet<Option<usize>>, got: &BTreeSet<Option<usize>>) -> bool {
+    expected.contains(&None) || got.is_subset(expected)
+}
+
+fn field_effects_covers(expected: &FieldEffects, got: &FieldEffects) -> bool {
+    match (expected, got) {
+        (FieldEffects::Unknown, _) => true,
+        (FieldEffects::ClosureUnknown, FieldEffects::Known(_) | FieldEffects::ClosureUnknown) => true,
+        (FieldEffects::Known(a), FieldEffects::Known(b)) => b.is_subset(a),
+        _ => false,
+    }
+}
+
+fn buf_effects_covers(expected: &BufEffects, got: &BufEffects) -> bool {
+    got.requires.iter().all(|(k, &r)| expected.requires.get(k).is_some_and(|&er| er >= r))
+        && got.relocates.is_subset(&expected.relocates)
+        && got.fields <= expected.fields
+        && adapts_covers(&expected.adapts, &got.adapts)
+}
+
+/// Checks every per-body property in `sums` against the recomputed facts from a C1/C2-certified run under `sums`.
+/// Absent entries mean `Unknown` and claim nothing; a recomputed `Unknown` against a present entry fails C5.
+pub(super) fn check_body_c5(
+    body: &Body,
+    tcx: &TyCtx,
+    sums: &Summaries,
+    is_closure: bool,
+    outs: &BTreeMap<usize, BlockOut>,
+) -> Option<Uncertified> {
+    let name = body.name.as_str();
+    let (mut rets, mut refs, mut caps, mut fx, mut ret_sinks) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BufEffects::default(), Vec::new());
+    for (&bi, out) in outs {
+        fx.join(&out.fx);
+        if let Some(r) = &out.ret {
+            rets.insert(bi, r.buf);
+            refs.insert(bi, r.refs.clone());
+            caps.insert(bi, r.caps.clone());
+            ret_sinks.push(r.in_sink);
+        }
+    }
+    if let Some(&exp) = sums.buf.get(name) {
+        if buf_result(body, tcx, sums, &rets) != Some(exp) {
+            return Some(c5_err(format!("buf contract for `{name}` is not confirmed")));
+        }
+    }
+    if let Some(exp) = sums.ref_results.get(name) {
+        match ref_result(body, tcx, &refs) {
+            Some(got) if got.is_subset(exp) => {}
+            _ => return Some(c5_err(format!("ref_results contract for `{name}` is not confirmed"))),
+        }
+    }
+    if let Some(exp) = sums.cap_results.get(name) {
+        match cap_result(body, tcx, &caps) {
+            Some(got) if got.is_subset(exp) => {}
+            _ => return Some(c5_err(format!("cap_results contract for `{name}` is not confirmed"))),
+        }
+    }
+    if sums.ret_in_sink.contains(name) && !(body.abi.result_sink && !ret_sinks.is_empty() && ret_sinks.iter().all(|&ok| ok)) {
+        return Some(c5_err(format!("ret_in_sink contract for `{name}` is not confirmed")));
+    }
+    if let Some(exp) = sums.effects.get(name) {
+        if is_closure || rets.is_empty() || refs.is_empty() || !buf_effects_covers(exp, &fx) {
+            return Some(c5_err(format!("effects contract for `{name}` is not confirmed")));
+        }
+    }
+    if let Some(exp) = sums.adapts.get(name) {
+        if !adapts_covers(exp, &fx.adapts) {
+            return Some(c5_err(format!("adapts contract for `{name}` is not confirmed")));
+        }
+    }
+    if sums.field_preserving.contains(name) && !body_preserves_field_owners(body, sums) {
+        return Some(c5_err(format!("field_preserving contract for `{name}` is not confirmed")));
+    }
+    if let Some(exp) = sums.field_effects.get(name) {
+        let got = body_field_effects(body, tcx, sums, true);
+        if !field_effects_covers(exp, &got) {
+            return Some(c5_err(format!("field_effects contract for `{name}` is not confirmed")));
+        }
+    }
+    if sums.captures_refs_only.contains(name)
+        && (may_capture_arena_ref(body, tcx, &sums.read_only_captures) || calls_in_body(body).iter().any(|c| !sums.captures_refs_only.contains(*c)))
+    {
+        return Some(c5_err(format!("captures_refs_only contract for `{name}` is not confirmed")));
+    }
+    None
+}
+
+/// Checks program-level C5 obligations: contract keys, syntax summaries, `closures_keep`, and `contained_fields`
+/// grounded in Phase B audits whose premises are confirmed by final `sums`.
+pub(super) fn check_program_c5(
+    bodies: &[Body],
+    tcx: &TyCtx,
+    sums: &Summaries,
+    evidence: Option<&ContainedEvidence>,
+) -> Option<(String, Uncertified)> {
+    let body_refs: Vec<&Body> = bodies.iter().collect();
+    let (unique, closure_bodies, all_names_unique) = program_index(&body_refs);
+    let fail = |name: &str, what: String| Some((name.to_string(), c5_err(what)));
+    let check_keys = |keys: Vec<&String>, what: &str| {
+        keys.into_iter().find(|k| !unique.contains_key(k.as_str())).and_then(|k| fail(k, format!("{what} names uncertified body `{k}`")))
+    };
+    if let Some(err) = check_keys(sums.buf.keys().collect(), "buf")
+        .or_else(|| check_keys(sums.field_preserving.iter().collect(), "field_preserving"))
+        .or_else(|| check_keys(sums.field_effects.keys().collect(), "field_effects"))
+        .or_else(|| check_keys(sums.ret_in_sink.iter().collect(), "ret_in_sink"))
+        .or_else(|| check_keys(sums.ref_results.keys().collect(), "ref_results"))
+        .or_else(|| check_keys(sums.cap_results.keys().collect(), "cap_results"))
+        .or_else(|| check_keys(sums.effects.keys().collect(), "effects"))
+        .or_else(|| check_keys(sums.adapts.entries().keys().collect(), "adapts"))
+        .or_else(|| check_keys(sums.captures_refs_only.iter().collect(), "captures_refs_only"))
+        .or_else(|| check_keys(sums.sigs.keys().collect(), "sigs"))
+        .or_else(|| check_keys(sums.env_modes.keys().collect(), "env_modes"))
+        .or_else(|| check_keys(sums.read_only_captures.keys().collect(), "read_only_captures"))
+    {
+        return Some(err);
+    }
+    let first = bodies.first().map_or("", |b| b.name.as_str());
+    let sigs: BTreeMap<String, _> = unique.iter().filter_map(|(n, b)| Some((n.to_string(), sig_of(b)?))).collect();
+    if sums.sigs != sigs {
+        return fail(first, "sigs contract does not match program bodies".into());
+    }
+    let env_modes: BTreeMap<String, _> = closure_bodies.iter().filter_map(|&n| Some((n.to_string(), unique.get(n)?.env_modes.clone()))).collect();
+    if sums.env_modes != env_modes {
+        return fail(first, "env_modes contract does not match closure bodies".into());
+    }
+    let ro: BTreeMap<String, _> = closure_bodies.iter().filter_map(|&n| Some((n.to_string(), read_only_captures(unique.get(n)?, tcx)))).collect();
+    if sums.read_only_captures != ro {
+        return fail(first, "read_only_captures contract does not match closure bodies".into());
+    }
+    let views = super::super::verify::views(&body_refs, tcx, sums);
+    if sums.views != views {
+        return fail(first, "views contract does not match program bodies".into());
+    }
+    if sums.closures_keep {
+        if let Some(c) = closure_bodies.iter().find(|&&c| !sums.adapts.get(c).is_some_and(BTreeSet::is_empty)) {
+            return fail(c, format!("closures_keep is set but closure `{c}` does not prove empty adapts"));
+        }
+        if let Some((n, _)) = unique.iter().find(|(_, b)| b.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(_, r) if captures_handle_by_address(b, tcx, r)))) {
+            return fail(n, format!("closures_keep is set but `{n}` captures a handle by address"));
+        }
+    }
+    if !sums.contained_fields.is_empty() {
+        if !all_names_unique {
+            return fail(first, "contained_fields requires unique body names and complete closure bodies".into());
+        }
+        let Some(ev) = evidence else {
+            return fail(first, "contained_fields has no Phase B audit evidence".into());
+        };
+        if let Some((n, _)) = ev.premises.field_effects.iter().find(|(n, pb)| !sums.field_effects.get(n.as_str()).is_some_and(|k| field_effects_covers(pb, k))) {
+            return fail(n, format!("Phase B field_effects premise for `{n}` is not confirmed by final contracts"));
+        }
+        if let Some((n, _)) = ev.premises.adapts.iter().find(|(n, pb)| !sums.adapts.get(n.as_str()).is_some_and(|k| adapts_covers(pb, k))) {
+            return fail(n, format!("Phase B adapts premise for `{n}` is not confirmed by final contracts"));
+        }
+        if let Some(n) = ev.premises.field_preserving.iter().find(|n| !sums.field_preserving.contains(n.as_str())) {
+            return fail(n, format!("Phase B field_preserving premise for `{n}` is not confirmed by final contracts"));
+        }
+        if let Some(n) = ev.premises.ret_in_sink.iter().find(|n| !sums.ret_in_sink.contains(n.as_str())) {
+            return fail(n, format!("Phase B ret_in_sink premise for `{n}` is not confirmed by final contracts"));
+        }
+        if ev.audits.len() != unique.len() || !unique.keys().all(|n| ev.audits.contains_key(*n)) {
+            return fail(first, "Phase B audit set does not cover every program body".into());
+        }
+        let recomputed = compute_contained_fields(&ev.audits, &unique, &closure_bodies);
+        if !sums.contained_fields.is_subset(&recomputed) {
+            return fail(first, "contained_fields is not supported by Phase B audits".into());
+        }
+    }
+    None
 }
 
 /// `e <= x` in the argument order `join` promises to cover (the right operand is covered by the result).

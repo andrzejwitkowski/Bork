@@ -77,6 +77,10 @@ impl Contracts {
         self.0.remove(body);
     }
 
+    pub(super) fn entries(&self) -> &BTreeMap<String, BTreeSet<Option<usize>>> {
+        &self.0
+    }
+
     /// One operation that looks at `_entries` entries.
     fn touch(&self, _entries: usize) {
         count!(contract_ops, 1);

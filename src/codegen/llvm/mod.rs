@@ -139,6 +139,16 @@ pub fn write_object_with_debug(
         .map_err(|err| format!("failed to write {}: {err}", path.display()))
 }
 
+#[cfg(test)]
+pub(crate) fn lower_calls_reset() {
+    lower::LOWER_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn lower_calls() -> usize {
+    lower::LOWER_CALLS.with(|c| c.get())
+}
+
 pub(super) fn codegen_error(message: String, span: Option<Span>) -> Diagnostic {
     Diagnostic {
         phase: Phase::Codegen,
