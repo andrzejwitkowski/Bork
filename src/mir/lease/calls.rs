@@ -5,7 +5,6 @@
 //! A missing entry in a verified summary means "no such requirement or effect"; a missing summary means "nothing is known".
 //! Callers never treat the two alike.
 
-use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::storage::{provably_disjoint, Source, Store};
@@ -144,30 +143,6 @@ pub(super) fn prove_owner(alts: &BTreeSet<Store>, owner: Option<Own>, target: Op
     }
 }
 
-/// The effects a body analysis collects (`Ctx::fx`).
-#[derive(Default)]
-pub(super) struct Fx {
-    /// The effects of each block, overwritten on every visit: after the fixpoint they are those of the settled states, which
-    /// is all `run` aggregates (the states before it are approximations and add effects that do not exist).
-    pub(super) by_block: RefCell<BTreeMap<usize, BufEffects>>,
-    /// The effects of the block being analysed (`Ctx::block` stores them under its index when it is done, however it exits).
-    pub(super) cur: RefCell<BufEffects>,
-    /// Whether this body's owner requirements are exported to its callers: a requirement whose only proof is a parameter's
-    /// arena is then recorded as a candidate instead of reported. Never true without a summary that carries it.
-    pub(super) defer: bool,
-}
-
-impl Fx {
-    /// The contract of the whole body: its blocks' effects, joined.
-    pub(super) fn total(&self) -> BufEffects {
-        let mut all = BufEffects::default();
-        for e in self.by_block.borrow().values() {
-            all.join(e);
-        }
-        all
-    }
-}
-
 /// What a call does to the facts of its caller, read from the state before the call (`Ctx::plan_call`).
 pub(super) struct CallPlan {
     /// Buffers the callee may relocate, as the sources they name before the call.
@@ -208,9 +183,9 @@ impl<'a> Ctx<'a> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn require_owner(&self, alts: &BTreeSet<Store>, owner: Option<Own>, target: Option<Own>, req: OwnerReq, what: &str, rep: &mut Report, si: Option<usize>) {
         let key = self.exportable(alts, target, req);
-        if let (true, Some(key)) = (self.fx.defer, key) {
-            let mut cur = self.fx.cur.borrow_mut();
-            let e = cur.requires.entry(key).or_insert(req);
+        if let (true, Some(key)) = (self.defer, key) {
+            let mut cur = self.cur.borrow_mut();
+            let e = cur.fx.requires.entry(key).or_insert(req);
             *e = (*e).max(req);
             return;
         }
@@ -278,7 +253,7 @@ impl<'a> Ctx<'a> {
         let candidates = if plan.sources.is_empty() && matches!(plan.fields, FieldGrowth::NoGrowth) { Vec::new() } else { self.buf_candidates(st) };
         for src in &plan.sources {
             let entries = st.bufs.relocate(src, &candidates, &[]);
-            self.fx.cur.borrow_mut().relocates.extend(entries);
+            self.cur.borrow_mut().fx.relocates.extend(entries);
         }
         match plan.fields {
             FieldGrowth::NoGrowth => {}

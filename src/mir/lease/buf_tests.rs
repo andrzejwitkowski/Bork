@@ -1317,7 +1317,7 @@ fn block_states(cx: &Ctx<'_>) -> HashMap<usize, S> {
         S::default(),
         &|bi, st, rep| {
             rec.borrow_mut().insert(bi, st.clone());
-            cx.block(bi, st, rep)
+            cx.block(bi, st, rep);
         },
         &|bi, st| cx.edges(bi, st),
         &join,
