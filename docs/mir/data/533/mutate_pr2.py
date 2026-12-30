@@ -99,8 +99,10 @@ def main():
     picked = [int(a) for a in sys.argv[1:]] or list(range(1, len(MUTATIONS) + 1))
     at = WORK / "0"
     at.mkdir(parents=True, exist_ok=True)
-    subprocess.run(f"git archive HEAD | tar -x -C {at}", shell=True, check=True, cwd=ROOT)
-    if not (at / "target/ci").exists():
+    archive = subprocess.run(["git", "archive", "HEAD"], check=True, cwd=ROOT, capture_output=True).stdout
+    # `-m`: with the time of the commit, cargo would take what an earlier run built from a mutant for up to date.
+    subprocess.run(["tar", "-x", "-m", "-C", str(at)], input=archive, check=True)
+    if (ROOT / "target/ci").exists() and not (at / "target/ci").exists():
         (at / "target").mkdir(exist_ok=True)
         subprocess.run(["cp", "-a", "--reflink=auto", str(ROOT / "target/ci"), str(at / "target/")], check=True)
 

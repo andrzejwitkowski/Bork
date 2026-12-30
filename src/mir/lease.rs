@@ -7229,6 +7229,24 @@ fun main(): i32 { return run(H(None)) }\n";
     }
 
     #[test]
+    fn is_captured_param_excludes_by_address_and_in_place_only() {
+        with_content_fixture(|cx, _, _, _| {
+            use crate::hir::CaptureMode::{ByAddress, ByValue, InPlace};
+            let mut body = cx.body.clone();
+            let ty = body.locals[0].ty;
+            let decl = |kind| LocalDecl { ty, kind, name: None, region: RegionId(0) };
+            body.locals = vec![decl(LocalKind::Return), decl(LocalKind::Arg), decl(LocalKind::Var), decl(LocalKind::Arg), decl(LocalKind::Arg), decl(LocalKind::Arg)];
+            body.env_modes = vec![ByAddress, InPlace, ByValue];
+            let cx = Ctx { body: &body, tcx: cx.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::new(), unscoped: BTreeSet::new(), by_address: BTreeSet::new(), site_base: site_bases(&body), site_class: BTreeMap::new(), sums: cx.sums, defer: false, collect_audit: false, cur: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+            assert!(cx.is_captured_param(Local(1)), "ByAddress");
+            assert!(!cx.is_captured_param(Local(2)), "interleaved Var");
+            assert!(cx.is_captured_param(Local(3)), "InPlace");
+            assert!(!cx.is_captured_param(Local(4)), "ByValue");
+            assert!(!cx.is_captured_param(Local(5)), "ordinary parameter");
+        });
+    }
+
+    #[test]
     fn a_value_read_from_a_field_lives_in_its_own_arena_not_the_holders() {
         with_field_fixture(|cx, holder, x, load, _| {
             // The holder is in the pinned arena A; the value was stored from arena B, which has its own strong root.
