@@ -573,12 +573,11 @@ fun main(): i32 {\n\
     assert!(out2.raises.iter().any(|(l, v)| *l == w2 && v.tg.is_empty()), "Targets(empty) must raise None: {:?}", out2.raises);
     assert!(st2.carrier.get(&w2).is_some_and(|c| c.contains(&End::Arena(Own::AnyScoped))), "Targets(empty) must add unknown_end");
 
-    // `can_reuse` must re-run a body that creates a writer closure in Phase C even when `fx.adapts` is empty.
+    // `can_reuse` must re-run a body that creates a writer closure in Phase C even when `fx.adapts` is empty and no closure is called.
     let cr_src = "class N { id: i32 }\n\
 fun relay(a: Ref<N>): Ref<N> {\n\
     var w: Ref<N> = None\n\
     val f = { -> w = a }\n\
-    f()\n\
     return w\n\
 }\n\
 fun main(): i32 {\n\
@@ -595,7 +594,7 @@ fun main(): i32 {\n\
 fn ret_origin_fresh_is_never_trusted_as_fresh_free() {
     let src = "class N { id: i32 }\n\
 fun mk(): ArenaRef<N> { return N(7) }\n\
-fun ret_mk(): Ref<N> { return mk() }\n\
+fun ret_mk(): ArenaRef<N> { return mk() }\n\
 fun main(): i32 {\n\
     var w: ArenaRef<N> = None\n\
     val f = { -> w = mk() }\n\
