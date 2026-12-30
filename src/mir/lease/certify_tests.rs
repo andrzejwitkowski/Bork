@@ -29,6 +29,17 @@ fun main(): i32 {\n\
 }\n";
 
 #[test]
+fn empty_body_is_rejected_without_panicking() {
+    let (tcx, bodies) = build("fun f(): i32 { return 1 }\nfun main(): i32 { return f() }\n");
+    let mut empty = find_body(&bodies, "f").clone();
+    empty.blocks.clear();
+    let err = verify_program(vec![empty], &tcx).err().expect("empty body must be rejected");
+    assert_eq!(err.function, "f");
+    assert_eq!(err.errors[0].block, None);
+    assert_eq!(err.errors[0].message, "body has no blocks");
+}
+
+#[test]
 fn an_entry_state_below_the_parameters_is_refused() {
     let (tcx, bodies) = build("class N { id: i32 }\nfun f(x: N): i32 { return x.id }\nfun main(): i32 { return f(N(1)) }\n");
     let _guard = fault_guard(SolverFault { weaken_entry: true, ..Default::default() });

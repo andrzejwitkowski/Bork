@@ -284,6 +284,13 @@ fn check_body(
 
 /// Verifies every body of a program against its computed summaries before lowering.
 pub fn verify_program(bodies: Vec<Body>, tcx: &TyCtx) -> Result<VerifiedProgram, Rejected> {
+    if let Some(body) = bodies.iter().find(|b| b.blocks.is_empty()) {
+        return Err(Rejected {
+            function: body.name.clone(),
+            errors: vec![VerifyError { block: None, stmt: None, message: "body has no blocks".into() }],
+            dump: super::print::print_body(body, tcx),
+        });
+    }
     let (sums, evidence) = super::Summaries::of_checked(&bodies, tcx).map_err(|(function, u)| reject_cert(&bodies, tcx, function, u))?;
     verify_with_contracts(bodies, tcx, &sums, evidence.as_ref())
 }

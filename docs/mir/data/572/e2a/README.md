@@ -66,7 +66,10 @@ Raw samples (ms):
 | `chain4000` | 45.25 → 44.77 s (−1.1 %, A/A 2.0 %) | 45.24 → 44.75 s (−1.1 %, A/A 2.0 %) | 239460 → 241048 KB (+0.7 %, A/A 0.5 %) |
 | `self1000` | 3.75 → 2.87 s (**−23.5 %**, A/A 0.0 %) | 3.74 → 2.87 s (**−23.3 %**, A/A 0.3 %) | 1431104 → 1440164 KB (+0.6 %, A/A 0.0 %) |
 
-### `corpus0` `bork build` gate status: **`BLOCKED` (requires maintainer decision)**
+### `corpus0` `bork build` gate status: **`BLOCKED` (accepted exception on 2026-12-30)**
+
+The maintainer accepted merging E2a despite the unresolved `corpus0` `bork build` gate — **as a conscious exception, not as a pass**.
+`BLOCKED` and all raw measurements remain unchanged; `corpus0` and E1's `escape` debt must be measured again before RFC 0009 closes.
 
 All earlier `over` rows are preserved above unchanged. Follow-up measurements with the same binaries (and one final balanced run on post-`/simplify` code) did not confirm a regression, but the final balanced run hit A/A > 2.5 %:
 - `INPUTS=corpus0 ROUNDS=5` via `measure.sh` (`vs-e1-corpus0-repeat-*.tsv`, `09e5df92`): `wall_s` 8.99 → 9.02 s (`1.003x`, A/A 1.8 %, `ok`), `cpu_s` 8.65 → 8.51 s (`0.984x`, A/A 1.2 %, `ok`), `rss_kb` 74496 → 74348 KB (`0.998x`, A/A 0.1 %, `ok`), `verify` (no C5) 143.96 → 104.23 ms (`0.724x`, A/A 0.6 %, `ok`).
