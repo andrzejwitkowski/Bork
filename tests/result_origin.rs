@@ -174,6 +174,8 @@ fn neutral_planner_builds_never_claim_freshness() {
 
 const P7_CLOSURE: &str = "class N { id: i32 }\nclass Box { n: N }\nfun mk(p: N): Box {\n var out = Box(N(1))\n val f = { -> out = Box(p) }\n f()\n return out\n}\nfun main(): i32 {\n val b = if (true) {\n val n = N(7)\n mk(move n)\n } else { Box(N(0)) }\n return b.n.id\n}\n";
 const P7_DIRECT: &str = "class N { id: i32 }\nclass Box { n: N }\nfun mk(p: N): Box { return Box(p) }\nfun main(): i32 {\n val b = if (true) {\n val n = N(7)\n mk(move n)\n } else { Box(N(0)) }\n return b.n.id\n}\n";
+/// Accepted closure-mediated counterpart (`out.n = p` keeps `out` in its original arena while `p` flows through the closure).
+const P7_CLOSURE_FIELD: &str = "class N { id: i32 }\nclass Box { n: N }\nfun mk(p: N): Box {\n val out = Box(N(1))\n val f = { -> out.n = move p }\n f()\n return out\n}\nfun main(): i32 {\n val b = if (true) {\n val n = N(7)\n mk(move n)\n } else { Box(N(0)) }\n return b.n.id\n}\n";
 /// Refused by the verifier as it is (the arena of `N(0)`), so only the finding about the edited arena shows the edit is seen.
 const P7_ENVIRONMENT: &str = "class N { id: i32 }\nclass Cb { f: () -> i32 }\nfun mk(p: N): Cb {\n return Cb(move (p) { -> p.id })\n}\nfun main(): i32 {\n val b = if (true) {\n val n = N(7)\n mk(move n)\n } else { mk(N(0)) }\n return b.f()\n}\n";
 
@@ -218,9 +220,21 @@ fn a_parameter_a_closure_puts_into_the_result_is_not_fresh() {
 #[test]
 fn no_verdict_depends_on_a_claim_of_fresh() {
     // (name, program, the `N` whose arena is edited, accepted as it is)
-    for (name, source, k, clean) in [("closure", P7_CLOSURE, 1, true), ("direct", P7_DIRECT, 0, true), ("environment", P7_ENVIRONMENT, 0, false)] {
+    // `closure` (`P7_CLOSURE`) is a temporary #566 refusal (24 total): `mk$closure0` allocates `Box` in a dynamic arena rooted in `home(_1)`,
+    // which `CaptureWrite::InHome` cannot express. Keep it here to prove `Fresh` vs `Unknown` equality and edited-arena detection.
+    for (name, source, k, clean) in [("closure", P7_CLOSURE, 1, false), ("closure_field", P7_CLOSURE_FIELD, 1, true), ("direct", P7_DIRECT, 0, true), ("environment", P7_ENVIRONMENT, 0, false)] {
         let (plain, before) = verdict(source, RetOrigin::Unknown, None);
         assert_eq!(plain.is_empty(), clean, "{name}: {plain:?}");
+        if name == "closure" {
+            assert_eq!(
+                plain,
+                vec![
+                    "mk: bb0: SP: _7 has no proven protection path at the call (its provenance is unknown)",
+                    "mk: bb1[3]: SP: _0 has no proven protection path at the safepoint (its provenance is unknown)",
+                ],
+                "{name}: unexpected #566 refusal shape"
+            );
+        }
         assert_eq!(verdict(source, RetOrigin::Fresh, None).0, plain, "{name}");
         let (unknown, after) = verdict(source, RetOrigin::Unknown, Some(k));
         let (fresh, _) = verdict(source, RetOrigin::Fresh, Some(k));

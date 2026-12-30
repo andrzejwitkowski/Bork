@@ -87,6 +87,14 @@ MUTATIONS = [
      "if !self.is_param(l) || matches!(self.addressed.vars.get(&l).map(|v| v.held), None | Some(Held::Object)) {",
      "if !self.is_param(l) || !self.addressed.vars.contains_key(&l) {",
      ITEST("r3_addressed", "borrow_then_field_keeps_in_home")),
+    ("addr_closure skips recording nested Held::Object write", ADDR,
+     "                    if let Some(pos) = self.arg_pos(l) {\n                        self.cur.borrow_mut().writes.insert(pos, CaptureWrite::Unknown);\n                    }",
+     "                    // mutated",
+     LIB("mir::lease::addressed_tests::nested_object_closure_preserves_writes_c5_and_rollback")),
+    ("is_current_object_home lets is_param bypass Old and lost homed", LEASE,
+     "&& !matches!(self.ident(&ArenaTarget::Home(h), region, st), Ident::Old(_))\n            && (!self.is_param(h) || st.homed.get(&h) == Some(&h))",
+     "&& (self.is_param(h) || !matches!(self.ident(&ArenaTarget::Home(h), region, st), Ident::Old(_)))",
+     LIB("mir::lease::addressed_tests::is_current_object_home_checks_old_and_param_home")),
 ]
 
 

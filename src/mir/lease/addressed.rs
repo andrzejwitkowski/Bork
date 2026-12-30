@@ -1090,6 +1090,10 @@ impl Ctx<'_> {
                     if let Some(pts) = st.pts.get(&l).cloned() {
                         mark_unsure_sites(st, &pts);
                     }
+                    // Phase B sees no nested `closure_writes`, so record `Unknown` when a nested closure may write `l`.
+                    if let Some(pos) = self.arg_pos(l) {
+                        self.cur.borrow_mut().writes.insert(pos, CaptureWrite::Unknown);
+                    }
                 }
                 continue;
             }

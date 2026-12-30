@@ -1437,3 +1437,142 @@ fn home_proof_consumption_keeps_home_drops_identity_and_pins() {
     cx.close(&mut lex_st, RegionId(0), false, &mut |_, _| {}, 0);
     assert!(!lex_st.homed.contains_key(&alias), "ending h's region must clear homed pointing to h");
 }
+
+#[test]
+fn nested_object_closure_preserves_writes_c5_and_rollback() {
+    // Outer closure captures `h` by address and creates an inner closure that replaces `h`.
+    let src = "class N { id: i32 }\n\
+class Q { id: i32\n link: ArenaRef<N> }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(3)\n\
+    var h = Q(1, None)\n\
+    val outer = { ->\n\
+        val inner = { -> h = Q(5, n) }\n\
+        inner()\n\
+    }\n\
+    outer()\n\
+    val s = h.id\n\
+    return s\n\
+}\n";
+    let (tcx, bodies) = program_bodies(src);
+    let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("valid");
+    let outer = sums
+        .closure_writes
+        .keys()
+        .find(|k| body_named(&bodies, k).blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))))
+        .expect("outer closure")
+        .clone();
+    let inner = sums.closure_writes.keys().find(|k| **k != outer).expect("inner closure").clone();
+    // 1. Nested write stays in outer `closure_writes` as `Unknown` (never silently omitted as `Never`).
+    assert_eq!(sums.closure_writes[&outer].get(&0), Some(&CaptureWrite::Unknown), "{:?}", sums.closure_writes[&outer]);
+
+    // 2. Absent inner contract still yields `Unknown` in outer (never `Never`).
+    let outer_body = body_named(&bodies, &outer);
+    let mut absent_inner = sums.clone();
+    absent_inner.closure_writes.remove(&inner);
+    let (_, _, _, _, _, w_abs) = run_with(outer_body, &tcx, None, &absent_inner, false).expect("certifies");
+    assert_eq!(w_abs.get(&0), Some(&CaptureWrite::Unknown), "absent inner contract must stay Unknown: {w_abs:?}");
+
+    // 3. Proven `Never` inner write (`Some(None)`) keeps outer `Never` (absent key).
+    let mut never_inner = sums.clone();
+    never_inner.closure_writes.insert(inner.clone(), Writes::new());
+    let (_, _, _, _, _, w_never) = run_with(outer_body, &tcx, None, &never_inner, false).expect("certifies");
+    assert_eq!(w_never.get(&0), None, "proven Never inner write must stay Never: {w_never:?}");
+
+    // 4. C5 rejects forged `Never` and `InHome` contracts for the outer closure.
+    for (label, forged) in [("Never", Writes::new()), ("InHome", BTreeMap::from([(0, CaptureWrite::InHome)]))] {
+        let mut bad = sums.clone();
+        bad.closure_writes.insert(outer.clone(), forged);
+        let err = verify_with_contracts(bodies.clone(), &tcx, &bad, ev.as_ref()).err().unwrap_or_else(|| panic!("{label} must fail C5"));
+        assert!(err.errors[0].message.contains("(C5)") && err.errors[0].message.contains("closure_writes"), "{label}: {err:?}");
+    }
+
+    // 5. Phase C rollback rejects a narrowed outer contract (never leaving dependent positive proof).
+    let unique: BTreeMap<&str, &Body> = bodies.iter().map(|b| (b.name.as_str(), b)).collect();
+    let closure_bodies: BTreeSet<&str> = sums.closure_writes.keys().map(String::as_str).collect();
+    let sccs = vec![vec![inner.clone()], vec![outer.clone()], vec!["main".to_string()]];
+    let mut effect_only = sums.clone();
+    effect_only.closure_writes.clear();
+    let (empty_fields, empty_sink) = (BTreeSet::new(), BTreeSet::new());
+    let mut narrowed = sums.closure_writes.clone();
+    narrowed.insert(outer.clone(), BTreeMap::from([(0, CaptureWrite::InHome)]));
+    let (_, ok_recomp) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &effect_only, &empty_fields, &empty_sink, &narrowed, None).expect("certifies");
+    assert!(!ok_recomp, "narrowed outer contract must trigger Phase C rollback");
+}
+
+#[test]
+fn is_current_object_home_checks_old_and_param_home() {
+    // Two sequential `InHome` writes in one closure: after the first write `st.f[h]` is gone (`Ident::Unknown`),
+    // while `st.homed[h] == h` keeps `Home(h)` valid for the second write.
+    let seq_src = "class N { id: i32 }\n\
+class Q { id: i32\n link: ArenaRef<N> }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(3)\n\
+    var h = Q(1, None)\n\
+    val g = { ->\n\
+        h = Q(2, n)\n\
+        h = Q(5, n)\n\
+    }\n\
+    g()\n\
+    return h.id\n\
+}\n";
+    let (tcx, bodies) = program_bodies(seq_src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let cl_name = sums.closure_writes.keys().find(|k| k.ends_with("$closure0")).expect("closure");
+    assert_eq!(sums.closure_writes[cl_name].get(&0), Some(&CaptureWrite::InHome), "sequential InHome writes must preserve InHome");
+
+    let cl = body_named(&bodies, cl_name);
+    let h = Local(cl.locals.iter().position(|d| d.kind == LocalKind::Arg).expect("captured h param") as u32);
+    let local_q = Local(cl.locals.iter().position(|d| d.kind == LocalKind::Temp && tcx.holds_object(d.ty) && !tcx.is_homed(d.ty)).expect("temp Q local") as u32);
+    let cx = make_ctx(cl, &tcx, None, &sums);
+    let d = Local(cl.locals.len() as u32 + 5);
+
+    // 1. `ByAddress` param with `Ident::Cur` and `homed[h] == h` -> true.
+    let mut cur = S::default();
+    cur.f.insert(h, Own::Param(h));
+    cur.homed.insert(h, h);
+    assert!(cx.is_current_object_home(&cur, h, RegionId(0)));
+
+    // 2. `ByAddress` param with `Ident::Unknown` (no `st.f`) and `homed[h] == h` -> true.
+    let mut unk_kept = S::default();
+    unk_kept.homed.insert(h, h);
+    assert_eq!(cx.ident(&ArenaTarget::Home(h), RegionId(0), &unk_kept), Ident::Unknown);
+    assert!(cx.is_current_object_home(&unk_kept, h, RegionId(0)));
+
+    // 3. `Ident::Old` on a non-param local -> false.
+    let mut local_old = S::default();
+    local_old.f.insert(local_q, Own::Dyn(d));
+    local_old.pv.insert(local_q, Pv::of_pairs(Some(BTreeMap::from([(d, Root::Old(None))]))));
+    assert_eq!(cx.ident(&ArenaTarget::Home(local_q), RegionId(0), &local_old), Ident::Old(d));
+    assert!(!cx.is_current_object_home(&local_old, local_q, RegionId(0)));
+
+    // 4. `Ident::Old` on a `ByAddress` param -> false even if `homed[h] == h` was still set.
+    let mut param_old = S::default();
+    param_old.f.insert(h, Own::Dyn(d));
+    param_old.pv.insert(h, Pv::of_pairs(Some(BTreeMap::from([(d, Root::Old(None))]))));
+    param_old.homed.insert(h, h);
+    assert_eq!(cx.ident(&ArenaTarget::Home(h), RegionId(0), &param_old), Ident::Old(d));
+    assert!(!cx.is_current_object_home(&param_old, h, RegionId(0)));
+
+    // 5. Reassigned `ByAddress` param that lost `homed[h]` -> false even with `Ident::Unknown` or `Ident::Cur`.
+    let mut lost_unk = S::default();
+    assert!(!cx.is_current_object_home(&lost_unk, h, RegionId(0)));
+    lost_unk.f.insert(h, Own::Param(h));
+    assert!(!cx.is_current_object_home(&lost_unk, h, RegionId(0)));
+
+    // 6. CFG join of proof and no-proof drops `homed[h]`, so `is_current_object_home` returns false.
+    let joined = join(&cur, &S::default());
+    assert!(!cx.is_current_object_home(&joined, h, RegionId(0)));
+
+    // 7. After losing home via an unknown write (`Alloc` in `Current`), a later `Home(h)` write stays `Unknown` (never resurrects `InHome`).
+    let mut lose_bodies = bodies.clone();
+    let lose_cl = lose_bodies.iter_mut().find(|b| b.name == *cl_name).unwrap();
+    if let Some(arena) = lose_cl.blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()).find_map(|s| match &mut s.kind {
+        StmtKind::Alloc { arena: a @ ArenaTarget::Home(_), .. } => Some(a),
+        _ => None,
+    }) {
+        *arena = ArenaTarget::Current;
+    }
+    let l_sums = Summaries::of(&lose_bodies, &tcx);
+    assert_eq!(l_sums.closure_writes[cl_name].get(&0), Some(&CaptureWrite::Unknown));
+}

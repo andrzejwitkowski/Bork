@@ -2918,7 +2918,8 @@ impl Ctx<'_> {
 
     fn is_current_object_home(&self, st: &S, h: Local, region: RegionId) -> bool {
         self.body.local(h).is_some_and(|d| self.tcx.holds_object(d.ty) && !self.tcx.is_homed(d.ty))
-            && (self.is_param(h) || !matches!(self.ident(&ArenaTarget::Home(h), region, st), Ident::Old(_)))
+            && !matches!(self.ident(&ArenaTarget::Home(h), region, st), Ident::Old(_))
+            && (!self.is_param(h) || st.homed.get(&h) == Some(&h))
     }
 
     /// The single allocation site `l` names: the newest instance recorded by `oid` (set at `Alloc`, agreed at joins, cleared
