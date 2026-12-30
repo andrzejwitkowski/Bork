@@ -45,8 +45,7 @@ fn is_float(cx: &Codegen<'_>, ty: TyId) -> bool {
 
 /// Element type of an array (or `&array`) of non-unit scalars, text or `Ref`s.
 fn plain_array(cx: &Codegen<'_>, ty: TyId) -> Option<TyId> {
-    let elem = cx.tcx.array_elem(ty)?;
-    ((prim(cx, elem).is_some() && !is_unit(cx, elem)) || cx.tcx.is_text(elem) || cx.tcx.is_managed_ref(elem)).then_some(elem)
+    cx.tcx.plain_array_elem(ty)
 }
 
 /// Element type of an indexable buffer: a plain array, or `u8` for text.
@@ -186,16 +185,11 @@ fn place_ty(cx: &Codegen<'_>, body: &Body, p: &Place) -> Option<TyId> {
     Some(ty)
 }
 
-/// A `Ref`, text, array or callable value: its arena cannot be read from the value (a closure without captures is a constant).
-fn is_homed(cx: &Codegen<'_>, ty: TyId) -> bool {
-    cx.tcx.is_managed_ref(ty) || cx.tcx.is_text(ty) || cx.tcx.is_callable(ty) || plain_array(cx, ty).is_some()
-}
-
 /// Region each `Ref`, text or array local was declared in; its home arena is that region's (as `declare_local`).
 /// These values carry no arena of their own, unlike objects, enums and `Vec` headers.
 fn ref_homes(cx: &Codegen<'_>, body: &Body) -> HashMap<Local, RegionId> {
     let mut homes: HashMap<Local, RegionId> = HashMap::new();
-    let homed = |ty: TyId| is_homed(cx, ty);
+    let homed = |ty: TyId| cx.tcx.is_homed(ty);
     for (i, l) in body.locals.iter().enumerate() {
         if l.kind == LocalKind::Arg && homed(l.ty) {
             homes.insert(Local(i as u32), RegionId(0));
@@ -917,7 +911,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
         fields.extend(
             args.iter()
                 .enumerate()
-                .filter(|(i, l)| modes.get(*i) == Some(&crate::hir::CaptureMode::ByAddress) && is_homed(cx, l.ty))
+                .filter(|(i, l)| modes.get(*i) == Some(&crate::hir::CaptureMode::ByAddress) && cx.tcx.is_homed(l.ty))
                 .map(|_| address),
         );
         cx.context.struct_type(&fields, false)
@@ -989,7 +983,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
             let mut home_idx = 0usize;
             let mut env_arena: Option<PointerValue<'ctx>> = None;
             for (cap_i, (local_i, decl)) in self.body.locals.iter().enumerate().filter(|(_, l)| l.kind == LocalKind::Arg).take(n).enumerate() {
-                if !is_homed(cx, decl.ty) {
+                if !cx.tcx.is_homed(decl.ty) {
                     continue;
                 }
                 match self.function.env_modes.get(cap_i).copied() {
@@ -1314,7 +1308,7 @@ impl<'a, 'ctx> Lower<'a, 'ctx> {
                         let (address, _) = self.place_ptr(c.place().expect("checked capture place"))?;
                         fields.push(address.get_type().into());
                         values.push(address.into());
-                        if is_homed(cx, ty) {
+                        if cx.tcx.is_homed(ty) {
                             homes.push(self.arena_target_ptr(&ArenaTarget::Home(c.place().expect("checked capture place").local), stmt.region)?);
                         }
                     } else {
@@ -1896,6 +1890,7 @@ mod tests {
 
     use super::super::{build_bodies, emit_module_from};
     use crate::frontend::check;
+    use crate::mir::event::{Event, When};
 
     /// The program as `bork build` sees it.
     fn monomorphized(checked: &crate::frontend::CheckResult) -> (crate::mono::Mono, crate::ty::TyCtx) {
@@ -1987,6 +1982,138 @@ fun main(): i32 { return make(1) }
     fn calls_of<'a>(ir: &'a str, function: &str) -> Vec<&'a str> {
         let text = ir.split("\ndefine ").find(|f| f.lines().next().is_some_and(|l| l.contains(function))).unwrap_or_else(|| panic!("no function {function}"));
         calls(&text[..text.find("\n}").unwrap_or(text.len())])
+    }
+
+    /// Captures by address of every kind of value, from two regions, and a nested one.
+    const HOMES: &str = r#"
+class N { id: i32 }
+fun main(): i32 {
+    var i = 0
+    var o = N(1)
+    var v = Vec::<i32>()
+    var text = "a"
+    var array = [1, 2]
+    var adaptive: Ref<N> = None
+    var arena: ArenaRef<N> = None
+    var callable: FnMut() -> i32 = { -> 1 }
+    if (true) {
+        val n: ArenaRef<N> = N(7)
+        var inner = "b"
+        val f: FnMut() -> i32 = { ->
+            i = 1
+            inner = "c"
+            o = N(2)
+            text = "d"
+            v.push(1)
+            array[0] = 3
+            adaptive = n
+            arena = n
+            callable = { -> 2 }
+            1
+        }
+        val z = f()
+        val g: FnMut() -> i32 = { ->
+            val h: FnMut() -> i32 = { ->
+                i = 2
+                inner = "f"
+                text = "e"
+                array[0] = 4
+                1
+            }
+            h()
+        }
+        val w = g()
+    }
+    return callable() - 2
+}
+"#;
+
+    /// #533: the event of a capture by address names the variable whose home the environment gets, and the lowering puts the arena of exactly that
+    /// variable there: for a value without an arena of its own, for no other, and through a nested closure the one its maker was given.
+    #[test]
+    fn a_capture_by_address_brings_the_home_its_event_names() {
+        let checked = check(HOMES);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (mono, tcx) = monomorphized(&checked);
+        let bodies: Vec<_> = build_bodies(&mono, &tcx).unwrap().into_iter().flatten().collect();
+        let ir = super::super::emit_module(&Context::create(), &mono, &tcx).expect("emit").print_to_string().to_string();
+        let homed = ["adaptive", "arena", "array", "callable", "inner", "n", "text"];
+        let mut seen = std::collections::BTreeSet::new();
+        // `inner` and `n` live in the block, the others in `main`.
+        let mut slots = std::collections::BTreeSet::new();
+        // For each closure built in `main`: each homed capture's `(slot_field, home_field, arena_alloca)` in its env.
+        let mut maker_envs: std::collections::HashMap<String, std::collections::HashMap<String, (usize, usize, String)>> = std::collections::HashMap::new();
+        // For each nested closure: `(maker, name, slot_gep, home_gep)` read from the maker's env.
+        let mut nested = Vec::new();
+        for body in &bodies {
+            for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+                let mut exposed = Vec::new();
+                s.kind.events(&mut |e| {
+                    if let Event::Expose { capture, function, index, home } = e {
+                        exposed.push((function, index as usize, capture.place().unwrap().local, home));
+                    }
+                });
+                let Some(&(function, ..)) = exposed.first() else { continue };
+                // What the environment of `function` is made of: the value stored into each field, and where that was loaded from.
+                let (before, made) = ir.split_at(ir.find(&format!("store ptr @\"bork.{function}\", ptr %env.field")).expect("the environment"));
+                let before = &before[before.rfind("\ndefine ").unwrap()..];
+                let fields: Vec<&str> = made.lines().take_while(|l| l.contains("%env.field")).filter_map(|l| l.trim().strip_prefix("store ptr ")).map(|l| l.split(',').next().unwrap()).collect();
+                let loaded = |v: &str| before.lines().rev().find_map(|l| l.trim().strip_prefix(&format!("{v} = load ptr, ptr "))).map(|l| l.split(',').next().unwrap());
+                let gep = |p: &str| {
+                    let rest = before.lines().rev().find_map(|l| l.trim().strip_prefix(&format!("{p} = getelementptr ")))?;
+                    let (_, after_ptr) = rest.split_once(", ptr ")?;
+                    let (base, _) = after_ptr.split_once(',')?;
+                    let idx = rest.rsplit_once(", i32 ")?.1.parse::<usize>().ok()?;
+                    Some((base, idx))
+                };
+                let cap_count = exposed.len();
+                assert_eq!(exposed.iter().map(|x| x.1).collect::<Vec<_>>(), (0..cap_count).collect::<Vec<_>>(), "`{function}` captures all by address");
+                let mut homes = fields[super::CLOSURE_ENV_HEAD + cap_count..].iter();
+                let mut home_i = 0usize;
+                for (_, i, l, home) in exposed {
+                    let decl = body.local(l).unwrap();
+                    let name = decl.name.as_deref().unwrap();
+                    seen.insert(name.to_string());
+                    let Some((of, When::Homed(p))) = home else { panic!("`{name}`: {home:?}") };
+                    assert!(of == l && p.is_bare() && p.local == l, "`{name}`: the home of its own slot");
+                    assert_eq!(tcx.is_homed(decl.ty), homed.contains(&name), "`{name}`");
+                    if !homed.contains(&name) {
+                        continue;
+                    }
+                    let from = loaded(homes.next().expect("a home")).expect("an arena that is loaded");
+                    if body.env_modes.is_empty() {
+                        slots.insert((["inner", "n"].contains(&name), from));
+                        maker_envs.entry(function.to_string()).or_default().insert(name.to_string(), (super::CLOSURE_ENV_HEAD + i, super::CLOSURE_ENV_HEAD + cap_count + home_i, from.to_string()));
+                    } else {
+                        // The maker is a closure itself: record which env fields its forwarded slot and home came from.
+                        let slot_ptr = loaded(fields[super::CLOSURE_ENV_HEAD + i]).expect("a slot that is loaded");
+                        assert!(from.starts_with("%capture.home"), "`{name}` from {from}");
+                        assert!(fields[super::CLOSURE_ENV_HEAD + i].starts_with("%capture.slot"), "`{name}`");
+                        nested.push((body.name.clone(), name.to_string(), gep(slot_ptr), gep(from)));
+                    }
+                    home_i += 1;
+                }
+                assert_eq!(homes.next(), None, "`{function}` gets no other home");
+            }
+        }
+        let slots: Vec<_> = slots.into_iter().collect();
+        assert!(matches!(slots[..], [(false, main), (true, block)] if main != block), "the arena of its own region for each variable: {slots:?}");
+        let mut nested_regions = std::collections::BTreeSet::new();
+        let mut nested_names = std::collections::BTreeSet::new();
+        for (maker, name, slot_gep, home_gep) in nested {
+            let (slot_base, slot_idx) = slot_gep.expect("slot gep");
+            let (home_base, home_idx) = home_gep.expect("home gep");
+            assert_eq!(slot_base, home_base, "`{name}`: slot and home from the same env");
+            let (exp_slot, exp_home, from) = &maker_envs[&maker][&name];
+            assert_eq!((slot_idx, home_idx), (*exp_slot, *exp_home), "`{name}`: wrong home field for slot field");
+            nested_names.insert(name.clone());
+            nested_regions.insert((name == "inner", from.as_str()));
+        }
+        assert_eq!(nested_names.iter().map(String::as_str).collect::<Vec<_>>(), ["array", "inner", "text"]);
+        let nested_regions: Vec<_> = nested_regions.into_iter().collect();
+        assert!(matches!(nested_regions[..], [(false, main), (true, block)] if main != block), "nested captures from distinct regions: {nested_regions:?}");
+        let captured: Vec<&str> = seen.iter().map(String::as_str).collect();
+        assert_eq!(captured, ["adaptive", "arena", "array", "callable", "i", "inner", "n", "o", "text", "v"]);
     }
 
     /// The calls of every basic block of `ir` whose label starts with `label`.

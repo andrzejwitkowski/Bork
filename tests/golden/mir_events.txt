@@ -227,7 +227,7 @@
   use Arena(Current)
   use Def(_(2))
 == Assign(_(2), Closure { function: "g", captures: [Copy(_(1), proj: [Field(0)] }), Move(_(3))], modes: [ByAddress, InPlace], owned_refs: [false, true], arena: Current })
-  Expose { capture: Copy(_(1), proj: [Field(0)] }), function: "g", index: 0 }
+  Expose { capture: Copy(_(1), proj: [Field(0)] }), function: "g", index: 0, home: Some((l(1), Homed(_(1), proj: [Field(0)] }))) }
   Consume { from: Op(Move(_(3))), depth: Target }
   Arena(Name(Current))
   Write { to: Env(1), from: None, kind: Zero }

@@ -9,6 +9,7 @@ pub struct World {
     pub ref_element: bool,
     pub clones_refs: bool,
     pub keeps_objects: bool,
+    pub homed: bool,
     pub strong: bool,
 }
 
@@ -20,6 +21,8 @@ pub enum Access {
     Arena(String),
     /// The address of a place, put into field `.1` of an environment.
     Address(String, u32),
+    /// The arena of a variable, put into the environment for the address in field `.1`.
+    Home(String, u32),
     /// A question about a type or the kind of a handle, and its subject.
     Asked(&'static str, String),
     /// A slot and the value that is stored into it; `None`: a new or computed one.
@@ -170,6 +173,10 @@ pub fn stmt(k: &StmtKind, w: &World) -> Vec<Access> {
                             Some(p) if modes.get(i) == Some(&crate::hir::CaptureMode::ByAddress) => {
                                 log.reach(p);
                                 log.push(Access::Address(name(p), i as u32));
+                                log.ask("homed", name(p));
+                                if w.homed {
+                                    log.push(Access::Home(format!("_{}", p.local.0), i as u32));
+                                }
                             }
                             _ => log.load(c),
                         }

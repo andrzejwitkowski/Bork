@@ -261,6 +261,7 @@ fn condition(w: &World, c: When<'_>) -> (Option<Access>, bool) {
         When::RefElement(buf) => (asked("ref element", source(buf)), w.ref_element),
         When::ClonesRefs(p) => (asked("clones refs", path(p)), w.clones_refs),
         When::KeepsObjects(p) => (asked("keeps objects", path(p)), w.keeps_objects),
+        When::Homed(p) => (asked("homed", path(p)), w.homed),
         When::Strong(v) => (asked("strong", operand(v)), w.strong),
         When::NotStrong(v) => (asked("strong", operand(v)), !w.strong),
     }
@@ -328,10 +329,17 @@ fn expected(events: &[Event<'_>], w: &World) -> Vec<Access> {
                 }
                 log.push(if matches!(kind, WriteKind::Zero) { Access::Zero(slot_path(to)) } else { Access::Store(slot_path(to), from.map(source)) });
             }
-            Event::Expose { capture, index, .. } => {
+            Event::Expose { capture, index, home, .. } => {
                 if let Some(p) = capture.place() {
                     bases(p, &mut log);
                     log.push(Access::Address(path(p), index));
+                }
+                if let Some((l, when)) = home {
+                    let (asked, holds) = condition(w, when);
+                    log.extend(asked);
+                    if holds {
+                        log.push(Access::Home(format!("_{}", l.0), index));
+                    }
                 }
             }
             Event::Arena(a) => match a {
@@ -425,7 +433,7 @@ fn out_of_order(log: &[Access], bindings: bool) -> Option<String> {
                 }
                 continue;
             }
-            Access::Base(_) | Access::Arena(_) | Access::Asked(..) | Access::Address(..) => continue,
+            Access::Base(_) | Access::Arena(_) | Access::Asked(..) | Access::Address(..) | Access::Home(..) => continue,
             // Each value is read before it is written, once for each write of it.
             Access::Store(slot, Some(from)) if from != "const" => match unread.get_mut(from.as_str()) {
                 Some(n) if *n > 0 => *n -= 1,
@@ -490,7 +498,7 @@ fn allow(k: &StmtKind, w: &World, events: &mut Vec<Access>, lowered: &mut Vec<Ac
 }
 
 fn worlds() -> Vec<World> {
-    (0..16).map(|n| World { ref_element: n & 1 != 0, clones_refs: n & 2 != 0, keeps_objects: n & 4 != 0, strong: n & 8 != 0 }).collect()
+    (0..32).map(|n| World { ref_element: n & 1 != 0, clones_refs: n & 2 != 0, keeps_objects: n & 4 != 0, strong: n & 8 != 0, homed: n & 16 != 0 }).collect()
 }
 
 /// The worlds a statement can be in: a `SlotStore` without an arena stores no reference.
@@ -669,6 +677,25 @@ fn a_missing_or_late_event_is_noticed() {
             swapped.swap(i - 1, i);
             assert!(noticed(&swapped), "{k:?}: nothing notices that {b:?} comes before {a:?}");
         }
+    }
+}
+
+/// A capture by address without its home, with the home of another variable, or with one that is there whatever the type, is noticed.
+#[test]
+fn a_wrong_home_of_a_capture_is_noticed() {
+    let capture = |n: u32| Operand::Copy(Place::local(l(n)));
+    let k = StmtKind::Assign(place(1, vec![]), Rvalue::Closure { function: "g".into(), captures: vec![capture(2), capture(3)], modes: vec![CaptureMode::ByAddress; 2], owned_refs: vec![false; 2], arena: ArenaTarget::Current });
+    let events = events_of(&k);
+    let noticed = |e: &[Event<'_>]| worlds().iter().any(|w| disagreement(&k, e, w).is_some());
+    assert!(!noticed(&events));
+    let homes: Vec<Option<(Local, When<'_>)>> = events.iter().filter_map(|e| if let Event::Expose { home, .. } = e { Some(*home) } else { None }).collect();
+    assert_eq!(homes.iter().map(|h| h.map(|(l, _)| l)).collect::<Vec<_>>(), [Some(l(2)), Some(l(3))]);
+    let first = homes[0].expect("a home");
+    for wrong in [None, homes[1], Some((l(3), first.1)), Some((l(2), When::Always))] {
+        let mut edited = events.clone();
+        let Event::Expose { home, .. } = &mut edited[0] else { panic!("{:?}", edited[0]) };
+        *home = wrong;
+        assert!(noticed(&edited), "{wrong:?}");
     }
 }
 
