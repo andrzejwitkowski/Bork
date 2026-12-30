@@ -1188,13 +1188,13 @@ fn program_index<'a>(bodies: &[&'a Body]) -> (BTreeMap<&'a str, &'a Body>, BTree
     }
     let unique: BTreeMap<&str, &Body> = bodies.iter().filter(|b| counts[b.name.as_str()] == 1).map(|b| (b.name.as_str(), *b)).collect();
     // A body a closure value names is called by `CallClosure`, which no call edge checks: it exports no contract.
-    let closure_bodies: BTreeSet<&str> = bodies.iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect();
+    let closure_bodies = closure_body_names(bodies.iter().copied());
     let all_names_unique = bodies.len() == unique.len() && closure_bodies.iter().all(|c| unique.contains_key(c));
     (unique, closure_bodies, all_names_unique)
 }
 
-pub(super) fn closure_body_names(bodies: &[Body]) -> BTreeSet<&str> {
-    bodies.iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect()
+pub(super) fn closure_body_names<'a>(bodies: impl IntoIterator<Item = &'a Body>) -> BTreeSet<&'a str> {
+    bodies.into_iter().flat_map(|b| b.blocks.iter().flat_map(|bl| bl.stmts.iter())).filter_map(|s| if let StmtKind::Assign(_, Rvalue::Closure { function, .. }) = &s.kind { Some(function.as_str()) } else { None }).collect()
 }
 
 fn sig_of(b: &Body) -> Option<(Vec<TyId>, TyId)> {

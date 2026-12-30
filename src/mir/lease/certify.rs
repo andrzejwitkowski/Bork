@@ -194,21 +194,21 @@ pub(super) fn check_program_c5(
     let body_refs: Vec<&Body> = bodies.iter().collect();
     let (unique, closure_bodies, all_names_unique) = program_index(&body_refs);
     let fail = |name: &str, what: String| Some((name.to_string(), c5_err(what)));
-    let check_keys = |keys: Vec<&String>, what: &str| {
-        keys.into_iter().find(|k| !unique.contains_key(k.as_str())).and_then(|k| fail(k, format!("{what} names uncertified body `{k}`")))
-    };
-    if let Some(err) = check_keys(sums.buf.keys().collect(), "buf")
-        .or_else(|| check_keys(sums.field_preserving.iter().collect(), "field_preserving"))
-        .or_else(|| check_keys(sums.field_effects.keys().collect(), "field_effects"))
-        .or_else(|| check_keys(sums.ret_in_sink.iter().collect(), "ret_in_sink"))
-        .or_else(|| check_keys(sums.ref_results.keys().collect(), "ref_results"))
-        .or_else(|| check_keys(sums.cap_results.keys().collect(), "cap_results"))
-        .or_else(|| check_keys(sums.effects.keys().collect(), "effects"))
-        .or_else(|| check_keys(sums.adapts.entries().keys().collect(), "adapts"))
-        .or_else(|| check_keys(sums.captures_refs_only.iter().collect(), "captures_refs_only"))
-        .or_else(|| check_keys(sums.sigs.keys().collect(), "sigs"))
-        .or_else(|| check_keys(sums.env_modes.keys().collect(), "env_modes"))
-        .or_else(|| check_keys(sums.read_only_captures.keys().collect(), "read_only_captures"))
+    fn check_keys<'a>(unique: &BTreeMap<&str, &Body>, keys: impl IntoIterator<Item = &'a str>, what: &str) -> Option<(String, Uncertified)> {
+        keys.into_iter().find(|k| !unique.contains_key(k)).map(|k| (k.to_string(), c5_err(format!("{what} names uncertified body `{k}`"))))
+    }
+    if let Some(err) = check_keys(&unique, sums.buf.keys().map(String::as_str), "buf")
+        .or_else(|| check_keys(&unique, sums.field_preserving.iter().map(String::as_str), "field_preserving"))
+        .or_else(|| check_keys(&unique, sums.field_effects.keys().map(String::as_str), "field_effects"))
+        .or_else(|| check_keys(&unique, sums.ret_in_sink.iter().map(String::as_str), "ret_in_sink"))
+        .or_else(|| check_keys(&unique, sums.ref_results.keys().map(String::as_str), "ref_results"))
+        .or_else(|| check_keys(&unique, sums.cap_results.keys().map(String::as_str), "cap_results"))
+        .or_else(|| check_keys(&unique, sums.effects.keys().map(String::as_str), "effects"))
+        .or_else(|| check_keys(&unique, sums.adapts.entries().keys().map(String::as_str), "adapts"))
+        .or_else(|| check_keys(&unique, sums.captures_refs_only.iter().map(String::as_str), "captures_refs_only"))
+        .or_else(|| check_keys(&unique, sums.sigs.keys().map(String::as_str), "sigs"))
+        .or_else(|| check_keys(&unique, sums.env_modes.keys().map(String::as_str), "env_modes"))
+        .or_else(|| check_keys(&unique, sums.read_only_captures.keys().map(String::as_str), "read_only_captures"))
     {
         return Some(err);
     }
@@ -330,15 +330,7 @@ pub(super) fn solve<S: Clone + PartialEq>(
     while let Some(bi) = pop_queue(&mut w.queue, #[cfg(test)] order, #[cfg(test)] &mut rng) {
         count!(lease_iters, 1);
         let mut st = w.at[&bi].clone();
-        #[cfg(test)]
-        let mut solver_rep = |si: Option<usize>, m: String| {
-            if fault.emit_solver_only_diag {
-                let _ = (si, m);
-            }
-        };
-        #[cfg(not(test))]
-        let mut solver_rep = |_, _| {};
-        step(bi, &mut st, &mut solver_rep);
+        step(bi, &mut st, &mut |_, _| {});
         let nexts = succs(bi);
         let outs = edges(bi, &st);
         for (next, edge) in nexts.into_iter().zip(outs) {
@@ -492,7 +484,6 @@ pub(super) struct SolverFault {
     pub(super) skip_feasible_switch_edge: bool,
     pub(super) drop_edge_entry: bool,
     pub(super) reverse_leq: bool,
-    pub(super) emit_solver_only_diag: bool,
     pub(super) only_phase: Option<Phase>,
     pub(super) only_body: Option<&'static str>,
     pub(super) only_in_solve: bool,
@@ -509,7 +500,6 @@ thread_local! {
         skip_feasible_switch_edge: false,
         drop_edge_entry: false,
         reverse_leq: false,
-        emit_solver_only_diag: false,
         only_phase: None,
         only_body: None,
         only_in_solve: false,

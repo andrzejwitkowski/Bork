@@ -245,7 +245,7 @@ pub(super) fn verify_with_contracts(
     sums: &super::Summaries,
     evidence: Option<&super::lease::ContainedEvidence>,
 ) -> Result<VerifiedProgram, Rejected> {
-    let closure_bodies = super::lease::closure_body_names(&bodies);
+    let closure_bodies = super::lease::closure_body_names(bodies.iter());
     let mut stale: Option<Rejected> = None;
     for body in &bodies {
         let (mut errors, mistyped) = super::verify::check_structure(body, tcx, sums);

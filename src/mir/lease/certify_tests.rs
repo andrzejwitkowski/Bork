@@ -555,3 +555,50 @@ fun main(): i32 { return first() + last() }\n";
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::mir::emit::emit_mir(&checked2)));
     assert!(panicked.is_err(), "emit_mir must reject invalid certificate");
 }
+
+#[test]
+#[ignore = "full corpus across 7 queue orders; run explicitly during validation"]
+fn corpus_certifies_in_seven_queue_orders() {
+    fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
+            if e.is_dir() {
+                walk(&e, out);
+            } else if e.extension().is_some_and(|x| x == "bork") {
+                out.push(e);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for d in ["programs/build", "programs/check"] {
+        walk(&root.join(d), &mut files);
+    }
+    files.sort();
+    let orders = [QueueOrder::Fifo, QueueOrder::Lifo, QueueOrder::Random(1), QueueOrder::Random(2), QueueOrder::Random(3), QueueOrder::Random(4), QueueOrder::Random(5)];
+    let (mut checked_programs, mut checked_bodies) = (0usize, 0usize);
+    for path in &files {
+        let mut c = crate::frontend::check_allowing_unsafe(&std::fs::read_to_string(path).unwrap());
+        if !c.is_ok() {
+            continue;
+        }
+        let (Some(h), Some(r)) = (c.hir.take(), c.report.take()) else { continue };
+        let Ok(m) = crate::mono::monomorphize(&h, &mut c.tcx, &r) else { continue };
+        let Ok(bodies) = crate::mir::build::build_program(&m, &c.tcx) else { continue };
+        checked_programs += 1;
+        checked_bodies += bodies.len();
+        let mut base = None;
+        for order in orders {
+            let _o = OrderGuard::set(order);
+            let res = verify_program(bodies.clone(), &c.tcx).map(|_| ()).map_err(|r| (r.function, r.errors));
+            if let Err((_, errs)) = &res {
+                assert!(!errs.iter().any(|e| e.message.starts_with("internal certificate error")), "{path:?} {order:?}: {res:?}");
+            }
+            match &base {
+                None => base = Some(res),
+                Some(b) => assert_eq!(&res, b, "{path:?} {order:?}"),
+            }
+        }
+    }
+    eprintln!("corpus: {checked_programs} programs, {checked_bodies} bodies, 7 orders, 0 cert errors, 0 diffs");
+    assert!(checked_programs > 400, "too few corpus programs: {checked_programs}");
+}
