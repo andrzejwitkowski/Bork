@@ -1274,3 +1274,22 @@ fn a_payload_that_leaves_a_block_is_kept_only_as_an_arena_ref() {
         assert_eq!(kept, vec![kind == "arena"; 4], "{kind}");
     }
 }
+
+/// #534 (#533, PR 2): a `Rehome` whose owner is `home(t)` for a local homed variable `t` carries `t`'s lexical region
+/// alongside the unknown carrier, so it is refused when `t`'s region ends before the result is used.
+#[test]
+fn rehome_to_home_of_a_local_keeps_that_locals_region() {
+    let main = "    val gate: Ref<Node> = Node(1, None)\n    val outer: ArenaRef<Node> = None\n    val r: ArenaRef<Node> = if val z = gate {\n        val t: ArenaRef<Node> = None\n        val _u = idOf(t)\n        z.me\n    } else { None }\n    return idOf(r)\n}\n";
+    let set_home = |name: &'static str| {
+        move |b: &mut Body| {
+            let local = named(b, name);
+            let (bi, si) = at(b, |s| is_rehome(s) && s.region != RegionId(0));
+            let StmtKind::Ref(RefOp::Rehome { owner, keep, .. }) = &mut b.blocks[bi].stmts[si].kind else { unreachable!() };
+            *owner = ArenaTarget::Home(local);
+            *keep = false;
+        }
+    };
+    accepted(main, |_| {});
+    accepted(main, set_home("outer"));
+    refused(main, set_home("t"), "outlives the arena Lex(RegionId(");
+}

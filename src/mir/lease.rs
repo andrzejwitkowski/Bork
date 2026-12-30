@@ -562,6 +562,15 @@ fn join_rooted(a: &S, b: &S) -> BTreeMap<Local, Own> {
     out
 }
 
+/// An order held on one path stays when the other path never created that arena: only that path can have its current instance.
+fn join_older(a: &S, b: &S) -> BTreeMap<Own, BTreeSet<Own>> {
+    let mut out: BTreeMap<Own, BTreeSet<Own>> = a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect();
+    for (side, other) in [(a, b), (b, a)] {
+        out.extend(side.older.iter().filter(|(k, _)| !other.older.contains_key(*k) && !other.maybe.contains(*k)).map(|(k, x)| (*k, x.clone())));
+    }
+    out
+}
+
 impl S {
     /// The current instance of `o` ends or is replaced: no order proven for it holds, on either side of the relation.
     fn end_instance(&mut self, o: Own) {
@@ -697,7 +706,7 @@ fn join(a: &S, b: &S) -> S {
         rooted: join_rooted(a, b),
         pv: join_pv(&a.pv, &b.pv),
         created: a.created.intersection(&b.created).copied().collect(),
-        older: a.older.iter().filter_map(|(k, x)| b.older.get(k).map(|y| (*k, x.intersection(y).copied().collect()))).collect(),
+        older: join_older(a, b),
         maybe: a.maybe.union(&b.maybe).copied().collect(),
         oid: agree(&a.oid, &b.oid),
         fv: agree(&a.fv, &b.fv),
@@ -3346,19 +3355,29 @@ impl Ctx<'_> {
         out
     }
 
-    /// #482 (A): collects exact `Ref` targets stored inside tracked object `l` and its nested objects; returns `None`
-    /// if any reachable site or `Ref` field is untracked, missing, or poisoned.
-    fn holder_ref_targets(&self, st: &S, l: Local) -> Option<Tg> {
-        let pts = tracked_pts(st, l)?;
+    /// #482 (A): collects exact `Ref` targets stored inside tracked object `l` and its nested objects; returns `Err`
+    /// with the `Lex`/`DynamicScoped` obligations retained from `frefs` if any reachable site or `Ref` field is untracked,
+    /// missing, or poisoned (never recovering positive target knowledge for other arenas).
+    fn holder_ref_targets(&self, st: &S, l: Local) -> Result<Tg, Tg> {
+        let Some(raw_pts) = st.pts.get(&l).filter(|m| !m.is_empty()) else {
+            return Err(Tg::new());
+        };
+        let mut incomplete = raw_pts.contains(&UNTRACKED);
         let mut seen = BTreeSet::new();
-        let mut work: Vec<u32> = pts.iter().copied().collect();
+        let mut work: Vec<u32> = raw_pts.iter().copied().filter(|s| *s != UNTRACKED).collect();
         let mut out = Tg::new();
         while let Some(s) = work.pop() {
             if !seen.insert(s) {
                 continue;
             }
-            let class = self.site_class.get(&s)?;
-            let fields = self.body.classes.get(&class.instance)?;
+            let Some(class) = self.site_class.get(&s) else {
+                incomplete = true;
+                continue;
+            };
+            let Some(fields) = self.body.classes.get(&class.instance) else {
+                incomplete = true;
+                continue;
+            };
             for (idx, &fty) in fields.iter().enumerate() {
                 let k = idx as u32;
                 let fid = FieldId { class: class.key.clone(), index: k };
@@ -3369,22 +3388,28 @@ impl Ctx<'_> {
                         || st.frefs_poison_sites.contains(&s)
                         || (st.escaped_sites.contains(&s) && (st.frefs_poison_all || st.frefs_poison_closure || st.frefs_poison_fields.contains(&fid)))
                     {
-                        return None;
+                        incomplete = true;
                     }
-                    out.extend(st.frefs.get(&(s, k))?.iter().copied());
+                    match st.frefs.get(&(s, k)) {
+                        Some(t) => out.extend(t.iter().copied()),
+                        None => incomplete = true,
+                    }
                 } else if self.tcx.holds_object(fty) && !self.tcx.is_callable(fty) {
                     if self.fobjs_poisoned(st, s, k) {
-                        return None;
+                        incomplete = true;
                     }
-                    let next = st.fobjs.get(&(s, k))?;
+                    let Some(next) = st.fobjs.get(&(s, k)) else {
+                        incomplete = true;
+                        continue;
+                    };
                     if next.contains(&UNTRACKED) {
-                        return None;
+                        incomplete = true;
                     }
-                    work.extend(next.iter().copied().filter(|ns| !seen.contains(ns)));
+                    work.extend(next.iter().copied().filter(|ns| *ns != UNTRACKED && !seen.contains(ns)));
                 }
             }
         }
-        Some(out)
+        if incomplete { Err(self.ref_obligations(&out)) } else { Ok(out) }
     }
 
     fn site_caps_poisoned(&self, st: &S, site: u32, k: u32, out: &mut Tg, opaque: &mut bool) {
@@ -3777,6 +3802,11 @@ impl Ctx<'_> {
         tg
     }
 
+    /// `Lex` and `DynamicScoped` obligations kept even after a field is poisoned (never a positive target proof).
+    fn ref_obligations(&self, tg: &Tg) -> Tg {
+        tg.iter().copied().filter(|&o| matches!(o, Own::Lex(_)) || matches!(o, Own::Dyn(n) if self.scoped.contains_key(&n))).collect()
+    }
+
     fn tracked_targets(&self, st: &S, p: &Place) -> Tg {
         if p.is_bare() && self.is_ref_local(p.local) {
             return st.refs.get(&p.local).cloned().unwrap_or_else(unknown);
@@ -3784,26 +3814,30 @@ impl Ctx<'_> {
         // #482 (B): a `Ref` read from a class field whose allocation sites all have proven stored targets.
         if let Some((base, k)) = Self::class_field(p).filter(|_| self.place_ty(p).is_some_and(|t| self.tcx.is_managed_ref(t))) {
             let fid = class_field_id(self.body, self.tcx, self.sums, p);
-            if st.frefs_untracked_all || fid.as_ref().is_some_and(|f| st.frefs_untracked_fields.contains(f)) {
-                return unknown();
-            }
-            let Some(pts) = tracked_pts(st, base) else {
+            let Some(raw_pts) = st.pts.get(&base).filter(|m| !m.is_empty()) else {
                 return unknown();
             };
+            let mut poisoned = raw_pts.contains(&UNTRACKED)
+                || st.frefs_untracked_all
+                || fid.as_ref().is_some_and(|f| st.frefs_untracked_fields.contains(f));
             let mut out = Tg::new();
-            for s in pts {
-                if st.frefs_poison.contains(&(*s, k)) || st.frefs_poison_sites.contains(s) {
-                    return unknown();
-                }
-                if st.escaped_sites.contains(s)
-                    && (st.frefs_poison_all || st.frefs_poison_closure || fid.as_ref().is_some_and(|f| st.frefs_poison_fields.contains(f)))
+            for s in raw_pts.iter().filter(|s| **s != UNTRACKED) {
+                if st.frefs_poison.contains(&(*s, k))
+                    || st.frefs_poison_sites.contains(s)
+                    || (st.escaped_sites.contains(s)
+                        && (st.frefs_poison_all || st.frefs_poison_closure || fid.as_ref().is_some_and(|f| st.frefs_poison_fields.contains(f))))
                 {
-                    return unknown();
+                    poisoned = true;
                 }
-                let Some(t) = st.frefs.get(&(*s, k)) else {
-                    return unknown();
-                };
-                out.extend(t.iter().copied());
+                match st.frefs.get(&(*s, k)) {
+                    Some(t) => out.extend(t.iter().copied()),
+                    None => poisoned = true,
+                }
+            }
+            if poisoned {
+                let mut lost = unknown();
+                lost.extend(self.ref_obligations(&out));
+                return lost;
             }
             return out;
         }
@@ -3969,7 +4003,7 @@ impl Ctx<'_> {
         if owner == Some(target) {
             rep(si, format!("Conf: {what}: L0, {target:?} holds a counted lease on itself"));
         } else if let Some(o @ Own::Dyn(_)) = owner {
-            let older = st.older.get(&target).is_some_and(|x| x.contains(&o));
+            let older = st.created.contains(&target) && st.older.get(&target).is_some_and(|x| x.contains(&o));
             if !older {
                 rep(si, format!("Conf: {what}: I1, counted lease {o:?} -> {target:?} is not proven to go from an older arena to a newer one"));
             }
@@ -3992,7 +4026,7 @@ impl Ctx<'_> {
                 if owner == Some(t) {
                     continue;
                 }
-                if owner.is_some_and(|o| st.older.get(&o).is_some_and(|x| x.contains(&t))) {
+                if owner.is_some_and(|o| st.created.contains(&o) && st.older.get(&o).is_some_and(|x| x.contains(&t))) {
                     continue;
                 }
             }
@@ -4078,7 +4112,14 @@ impl Ctx<'_> {
         }
         st.pending.retain(|(l, _)| !self.body.local(*l).is_some_and(|d| self.nested(d.region, r)));
         // The arenas that die here no longer order against anything: a later instance of the same site is a new arena.
-        let gone: Vec<Own> = st.created.iter().copied().filter(|o| self.dies_with(*o, r)).collect();
+        let gone: BTreeSet<Own> = st
+            .created
+            .iter()
+            .chain(st.older.keys())
+            .chain(st.older.values().flat_map(|s| s.iter()))
+            .copied()
+            .filter(|o| self.dies_with(*o, r))
+            .collect();
         for o in gone {
             st.end_instance(o);
         }
@@ -4371,9 +4412,13 @@ impl Ctx<'_> {
                         call_obj_local_opq |= ho;
                         if p.is_bare() && ty.is_some_and(|t| !self.tcx.is_callable(t) && self.may_hold_ref(t)) {
                             match self.holder_ref_targets(st, p.local) {
-                                Some(exact) => call_obj_caps.extend(exact),
-                                None if !st.caps_param_opaque.contains(&p.local) => call_obj_local_opq = true,
-                                None => {}
+                                Ok(exact) => call_obj_caps.extend(exact),
+                                Err(obs) => {
+                                    call_obj_caps.extend(obs);
+                                    if !st.caps_param_opaque.contains(&p.local) {
+                                        call_obj_local_opq = true;
+                                    }
+                                }
                             }
                         }
                     }
@@ -5192,18 +5237,33 @@ impl Ctx<'_> {
             return;
         }
         let Ident::Cur(holder) = self.ident(&ArenaTarget::ObjectArena(dst.local), region, st) else { return };
-        let Some(Own::Dyn(n)) = self.proven_place_owner(st, src) else { return };
         let free = matches!(holder, Own::Dyn(h) if self.unscoped.contains(&h));
-        if holder == Own::Dyn(n) || (free && !st.older.get(&Own::Dyn(n)).is_some_and(|x| x.contains(&holder))) {
-            return;
-        }
-        let kept = match self.scoped_parent(Own::Dyn(n)) {
-            Some(q) => self.in_scope(holder, q),
-            // A root leads to a free holder or does not. Which of two other arenas lives longer is not asked here.
-            None => !free || Self::rooted_under(st, n, holder),
+        let arenas: BTreeSet<Local> = match src.is_bare().then(|| st.pv.get(&src.local).and_then(Pv::ways)).flatten() {
+            Some(alts) => alts
+                .iter()
+                .filter_map(|a| {
+                    let m = a.pairs.as_ref().filter(|m| !a.poison && m.len() == 1)?;
+                    let (&n, root) = m.iter().next()?;
+                    (!matches!(root, Root::Old(_))).then_some(n)
+                })
+                .collect(),
+            None => match self.proven_place_owner(st, src) {
+                Some(Own::Dyn(n)) => BTreeSet::from([n]),
+                _ => return,
+            },
         };
-        if !kept {
-            rep(Some(si), format!("Conf: the object of arena _{} stored into `{dst:?}` can end before the object that holds it", n.0));
+        for n in arenas {
+            if holder == Own::Dyn(n) || (free && !st.older.get(&Own::Dyn(n)).is_some_and(|x| x.contains(&holder))) {
+                continue;
+            }
+            let kept = match self.scoped_parent(Own::Dyn(n)) {
+                Some(q) => self.in_scope(holder, q),
+                // A root leads to a free holder or does not. Which of two other arenas lives longer is not asked here.
+                None => !free || Self::rooted_under(st, n, holder),
+            };
+            if !kept {
+                rep(Some(si), format!("Conf: the object of arena _{} stored into `{dst:?}` can end before the object that holds it", n.0));
+            }
         }
     }
 
@@ -5561,9 +5621,15 @@ impl Ctx<'_> {
                         // unless it came purely from a parameter or call result (whose argument targets are already in `hc`).
                         if self.body.local(p.local).is_some_and(|d| !self.tcx.is_callable(d.ty) && self.may_hold_ref(d.ty)) {
                             match self.holder_ref_targets(st, p.local) {
-                                Some(exact) => caps.extend(exact),
-                                None if st.caps_param_opaque.contains(&p.local) => param_opaque = true,
-                                None => opaque = true,
+                                Ok(exact) => caps.extend(exact),
+                                Err(obs) => {
+                                    caps.extend(obs);
+                                    if st.caps_param_opaque.contains(&p.local) {
+                                        param_opaque = true;
+                                    } else {
+                                        opaque = true;
+                                    }
+                                }
                             }
                         }
                     }
@@ -6161,6 +6227,12 @@ impl Ctx<'_> {
         }
     }
 
+    /// Whether `l` arrives by address or in place in a closure environment (its home comes from the caller, not `d.region`).
+    fn is_captured_param(&self, l: Local) -> bool {
+        let n = self.body.env_modes.len();
+        n > 0 && self.body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).take(n).enumerate().any(|(i, (li, _))| li == l.0 as usize && self.body.env_modes[i] != crate::hir::CaptureMode::ByValue)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn ref_op(&self, st: &mut S, op: &RefOp, region: RegionId, rep: &mut Report, si: usize, gens: &mut Vec<Gen>, pend: &mut Vec<(Local, Own)>, wrote: &mut Vec<(Local, u32)>) {
         let owners = |a: &ArenaTarget| self.resolve(a, region, st).map_or_else(unknown_end, ends::arena);
@@ -6229,7 +6301,15 @@ impl Ctx<'_> {
                 self.conf(st, o, cur, &t, &Self::old_targets(st, value), "Rehome", !*adaptive && !*keep, rep, Some(si));
                 if dst.is_bare() {
                     let oid = value.place().filter(|p| p.is_bare()).and_then(|p| st.oid.get(&p.local).copied());
-                    gens.push(Gen { local: dst.local, tg: Some(t.clone()), carrier: Some(owners(owner)), oid, ..Gen::default() });
+                    let mut carrier = owners(owner);
+                    if let ArenaTarget::Home(h) = owner {
+                        if !self.is_captured_param(*h) {
+                            if let Some(d) = self.body.local(*h).filter(|d| self.tcx.is_homed(d.ty)) {
+                                carrier.insert(End::Arena(self.eff(d.region)));
+                            }
+                        }
+                    }
+                    gens.push(Gen { local: dst.local, tg: Some(t.clone()), carrier: Some(carrier), oid, ..Gen::default() });
                 }
                 // A value that is adaptive already satisfies I5'; only the conversion of an `ArenaRef` establishes it.
                 if *adaptive && !value.place().and_then(|p| self.place_ty(p)).is_some_and(|ty| self.tcx.is_adap_ref(ty)) {
@@ -6813,6 +6893,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
             let mut st = s();
             st.created.insert(Own::Dyn(Local(2)));
             for o in [3, 4] {
+                st.created.insert(Own::Dyn(Local(o)));
                 st.older.insert(Own::Dyn(Local(o)), BTreeSet::from([Own::Dyn(Local(2))]));
             }
             st.fv.insert(read, Own::Dyn(owner));
@@ -6961,21 +7042,190 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         });
     }
 
-    /// Limits, not proofs: #533 has to judge these. Until then nothing is claimed about them, in either direction.
+    /// #604 (#533, PR 2): the value made on one path only is refused from its one-sided `pv` and `older`.
+    /// The two earlier-instance cases stay unjudged and are handed to #574 (decision D5, 2026-12-30).
     #[test]
     fn an_earlier_instance_or_a_value_of_one_path_is_not_judged_yet() {
         with_content_fixture(|cx, holder, x, store| {
             let by = || Root::By(BTreeSet::from([Own::Sink]));
             let beside = [(A, Own::Sink), (B, Own::Sink)];
-            assert!(!refused(cx, &mut content_state(holder, x, Root::Old(None), by(), &beside), store), "an earlier holder");
-            assert!(!refused(cx, &mut content_state(holder, x, by(), Root::Old(None), &beside), store), "earlier content");
-            let made = content_state(holder, x, by(), by(), &beside);
+            assert!(!refused(cx, &mut content_state(holder, x, Root::Old(None), by(), &beside), store), "an earlier holder (#574)");
+            assert!(!refused(cx, &mut content_state(holder, x, by(), Root::Old(None), &beside), store), "earlier content (#574)");
+            let mut made = content_state(holder, x, by(), by(), &beside);
+            made.maybe.extend([Own::Dyn(Local(A)), Own::Dyn(Local(M)), Own::Dyn(Local(B))]);
             let mut not_made = content_state(holder, x, by(), by(), &[(A, Own::Sink)]);
             not_made.end_instance(Own::Dyn(Local(B)));
+            not_made.maybe.extend([Own::Dyn(Local(A)), Own::Dyn(Local(M))]);
             not_made.f.remove(&x);
             not_made.pv.remove(&x);
-            assert!(!refused(cx, &mut join(&made, &not_made), store), "made on one path only");
+            assert!(refused(cx, &mut join(&made, &not_made), store), "made on one path only");
         });
+    }
+
+    /// #533 PR 2: a field read, a call result, or a closure capture keeps explicit `Lex`/`scoped` obligations after poison,
+    /// without recovering positive target knowledge for free arenas.
+    #[test]
+    fn a_poisoned_field_keeps_its_lexical_and_scoped_obligations() {
+        let src = "class N { id: i32 }\n\
+class H { r: ArenaRef<N> }\n\
+fun relay(h: H): H { return h }\n\
+fun take(f: () -> bool): i32 { return 0 }\n\
+fun run(other: H): i32 {\n\
+    val h = H(None)\n\
+    if (true) {\n\
+        val n: ArenaRef<N> = N(1)\n\
+        h.r = n\n\
+        h.r = other.r\n\
+        val x: ArenaRef<N> = h.r\n\
+        val y: Ref<N> = x\n\
+        val h2 = relay(h)\n\
+        val f = { -> if val q = h2.r { true } else { false } }\n\
+        return take(f)\n\
+    }\n\
+    return 0\n\
+}\n\
+fun main(): i32 { return run(H(None)) }\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let run_findings = |scoped_n: bool| {
+            let mut bodies = bodies.clone();
+            if scoped_n {
+                let b = bodies.iter_mut().find(|b| b.name == "run").unwrap();
+                let n_arena = b.blocks.iter().flat_map(|k| &k.stmts).find_map(|s| match &s.kind {
+                    StmtKind::Alloc { kind: AllocKind::Object { class }, arena: ArenaTarget::Fresh(n), .. } if class == "N" => Some(*n),
+                    _ => None,
+                }).unwrap();
+                for s in b.blocks.iter_mut().flat_map(|k| &mut k.stmts) {
+                    if let StmtKind::ArenaCreateDynamic { dst: Local(n), parent, scoped } = &mut s.kind {
+                        if *n == n_arena {
+                            (*parent, *scoped) = (ArenaTarget::Current, true);
+                        }
+                    }
+                }
+            }
+            let sums = Summaries::of(&bodies, &checked.tcx);
+            let b = bodies.iter().find(|b| b.name == "run").unwrap();
+            crate::mir::safepoint::verify_executable_with(b, &checked.tcx, &sums)
+        };
+        let clean = run_findings(false);
+        assert!(clean.is_empty(), "free arena stays accepted: {clean:?}");
+        let bad = run_findings(true);
+        assert!(bad.iter().any(|m| m.message.contains("I5': Rehome: an adaptive Ref is made into scoped arena Dyn(")), "tracked_targets: {bad:?}");
+        // Direct check on `tracked_targets` and both `holder_ref_targets` callers (`Call` result and closure capture).
+        let b = bodies.iter().find(|b| b.name == "run").unwrap();
+        let h_local = Local(b.locals.iter().position(|d| d.name.as_deref() == Some("h")).unwrap() as u32);
+        let sums = Summaries::of(&bodies, &checked.tcx);
+        let h_site_info = site_bases(b);
+        let (h_site, h_class) = b.blocks.iter().enumerate().flat_map(|(bi, k)| {
+            let base = h_site_info[bi];
+            k.stmts.iter().enumerate().map(move |(si, s)| (base + si as u32, s))
+        }).find_map(|(id, s)| match &s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { class }, .. } if class == "H" => Some((id, SiteClass { instance: class.clone(), key: ClassKey(class.clone()) })),
+            _ => None,
+        }).unwrap();
+        let (scoped_a, free_a) = (Local(40), Local(41));
+        let cx = Ctx { body: b, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped: BTreeMap::from([(scoped_a, Some(RegionId(0)))]), unscoped: BTreeSet::from([free_a]), by_address: BTreeSet::new(), site_base: h_site_info, site_class: BTreeMap::from([(h_site, h_class)]), sums: &sums, defer: false, collect_audit: false, cur: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        let mut st = s();
+        st.pts.insert(h_local, BTreeSet::from([h_site]));
+        st.frefs.insert((h_site, 0), BTreeSet::from([Own::Dyn(scoped_a), Own::Dyn(free_a), Own::Lex(RegionId(1))]));
+        st.frefs_poison.insert((h_site, 0));
+        let field = Place { local: h_local, proj: vec![Proj::Field(0)] };
+        assert_eq!(cx.tracked_targets(&st, &field), BTreeSet::from([Own::AnyScoped, Own::Dyn(scoped_a), Own::Lex(RegionId(1))]));
+        let relay_bi = b.blocks.iter().position(|k| matches!(&k.term, Some(t) if matches!(&t.kind, TermKind::Call { callee, .. } if callee == "relay"))).unwrap();
+        let h2_local = match &b.blocks[relay_bi].term.as_ref().unwrap().kind {
+            TermKind::Call { dest, .. } => dest.local,
+            _ => unreachable!(),
+        };
+        let mut st_call = st.clone();
+        cx.block_body(relay_bi, &mut st_call, &mut |_, _| {});
+        let h2_caps = st_call.caps.get(&h2_local).cloned().unwrap_or_default();
+        assert!(h2_caps.contains(&Own::Dyn(scoped_a)) && h2_caps.contains(&Own::Lex(RegionId(1))), "relay call result caps: {h2_caps:?}");
+        assert!(!h2_caps.contains(&Own::Dyn(free_a)), "free arena must not be recovered: {h2_caps:?}");
+        // Closure capture of `h`: `holder_ref_targets` preserves obligations in `caps`.
+        let closure_stmt = b.blocks.iter().flat_map(|k| &k.stmts).find(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))).unwrap().clone();
+        let StmtKind::Assign(dst_f, Rvalue::Closure { function, arena, .. }) = closure_stmt.kind else { unreachable!() };
+        let cap_stmt = Statement { kind: StmtKind::Assign(dst_f.clone(), Rvalue::Closure { function, captures: vec![Operand::Copy(Place::local(h_local))], modes: vec![crate::hir::CaptureMode::InPlace], owned_refs: vec![false], arena }), ..closure_stmt };
+        let mut st_cls = st.clone();
+        cx.stmt(&mut st_cls, &cap_stmt, 0, 0, &mut |_, _| {});
+        let f_caps = st_cls.caps.get(&dst_f.local).cloned().unwrap_or_default();
+        assert!(f_caps.contains(&Own::Dyn(scoped_a)) && f_caps.contains(&Own::Lex(RegionId(1))), "closure capture caps: {f_caps:?}");
+        assert!(!f_caps.contains(&Own::Dyn(free_a)), "free arena must not be recovered: {f_caps:?}");
+        // Free-only poisoned field yields only unknown/no scoped obligations.
+        let mut st_free = s();
+        st_free.pts.insert(h_local, BTreeSet::from([h_site]));
+        st_free.frefs.insert((h_site, 0), BTreeSet::from([Own::Dyn(free_a)]));
+        st_free.frefs_poison.insert((h_site, 0));
+        assert_eq!(cx.tracked_targets(&st_free, &field), unknown());
+    }
+
+    /// #533 PR 2 (addendum §2): an `older` entry known on one path survives a join only when the other path never created that key,
+    /// ends when its region closes (key or value), ends on re-creation of either side, must agree on a loop's second turn, and
+    /// never excuses `conf` or `counted_order` without `created`.
+    #[test]
+    fn an_order_known_on_one_path_ends_with_its_region_and_its_instance() {
+        let src = "fun main(): i32 { return 0 }\n";
+        let mut checked = crate::frontend::check(src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
+        let body = bodies.iter().find(|b| b.name == "main").unwrap();
+        let (a_loc, b_loc, c_loc) = (Local(20), Local(21), Local(22));
+        let (a, b, c) = (Own::Dyn(a_loc), Own::Dyn(b_loc), Own::Dyn(c_loc));
+        let scoped = BTreeMap::from([(a_loc, Some(RegionId(0))), (b_loc, Some(RegionId(1)))]);
+        let cx = Ctx { body, tcx: &checked.tcx, pushed: BTreeSet::new(), scoped, unscoped: BTreeSet::from([c_loc]), by_address: BTreeSet::new(), site_base: site_bases(body), site_class: BTreeMap::new(), sums: &Summaries::default(), defer: false, collect_audit: false, cur: Default::default(), sp: None, classes: Default::default(), paths: Default::default(), aliases: Default::default() };
+        // Path 1 creates A (r0), B (r1), C (free); Path 2 creates only A (r0).
+        let mut p1 = s();
+        p1.maybe.extend([a, b, c]);
+        p1.created.extend([a, b, c]);
+        p1.older.insert(a, BTreeSet::new());
+        p1.older.insert(b, BTreeSet::from([a]));
+        p1.older.insert(c, BTreeSet::from([a, b]));
+        let mut p2 = s();
+        p2.maybe.insert(a);
+        p2.created.insert(a);
+        p2.older.insert(a, BTreeSet::new());
+        // Join: one-sided B and C stay in `older`, NOT in `created`.
+        let joined = join(&p1, &p2);
+        assert_eq!(joined.created, BTreeSet::from([a]));
+        assert_eq!(joined.older.get(&b), Some(&BTreeSet::from([a])));
+        assert_eq!(joined.older.get(&c), Some(&BTreeSet::from([a, b])));
+        // `conf` and `counted_order` refuse one-sided `older` without `created`.
+        let mut conf_found = Vec::new();
+        cx.conf(&joined, Some(c), true, &BTreeSet::from([a]), &Tg::new(), "Store", true, &mut |_, m| conf_found.push(m), Some(0));
+        assert!(conf_found.iter().any(|m| m.contains("Conf: Store")), "conf must ignore one-sided older: {conf_found:?}");
+        let mut cnt_found = Vec::new();
+        cx.counted_order(&joined, Some(a), b, "RegisterStrongRoot", &mut |_, m| cnt_found.push(m), Some(0));
+        assert!(cnt_found.iter().any(|m| m.contains("Conf: RegisterStrongRoot")), "counted_order must ignore one-sided older: {cnt_found:?}");
+        // Closing r1 drops B as a key AND as a value inside C's set, even though neither B nor C is in `created`.
+        let mut closed = joined.clone();
+        cx.close(&mut closed, RegionId(1), false, &mut |_, _| {}, 0);
+        assert!(!closed.older.contains_key(&b), "key B ended with r1: {:?}", closed.older);
+        assert_eq!(closed.older.get(&c), Some(&BTreeSet::from([a])), "value B inside C ended with r1: {:?}", closed.older);
+        // Re-creating either side clears its order entries (`ArenaCreateDynamic` for key C and value A; `RegionEnter` for lexical).
+        let dummy = Statement { span: Default::default(), node: None, kind: StmtKind::RegionEnter(RegionId(0)), debug: None, region: RegionId(0) };
+        let mut recreated_key = joined.clone();
+        run_stmt(&cx, &mut recreated_key, &Statement { kind: StmtKind::ArenaCreateDynamic { dst: b_loc, parent: ArenaTarget::Current, scoped: true }, ..dummy.clone() });
+        assert_eq!(recreated_key.older.get(&b), Some(&BTreeSet::from([a])));
+        assert_eq!(recreated_key.older.get(&c), Some(&BTreeSet::from([a])), "re-created B removed from C's values");
+        let mut recreated_val = joined.clone();
+        run_stmt(&cx, &mut recreated_val, &Statement { kind: StmtKind::ArenaCreateDynamic { dst: a_loc, parent: ArenaTarget::Current, scoped: true }, ..dummy.clone() });
+        assert!(!recreated_val.older.get(&b).unwrap().contains(&a), "re-created A removed from B's values");
+        assert!(!recreated_val.older.get(&c).unwrap().contains(&a), "re-created A removed from C's values");
+        let mut lex = s();
+        let (r0, r1) = (Own::Lex(RegionId(0)), Own::Lex(RegionId(1)));
+        lex.maybe.extend([r0, r1]);
+        lex.older.insert(r1, BTreeSet::from([r0]));
+        run_stmt(&cx, &mut lex, &Statement { kind: StmtKind::RegionEnter(RegionId(0)), ..dummy });
+        assert_eq!(lex.older.get(&r1), Some(&BTreeSet::new()), "RegionEnter clears re-created value");
+        // Second turn of a loop: B is now in `maybe` on both paths, so missing `older[B]` on the other side drops it.
+        let mut turn2 = p2.clone();
+        turn2.maybe.insert(b);
+        let loop_join = join(&p1, &turn2);
+        assert!(!loop_join.older.contains_key(&b), "both paths know B in maybe: {:?}", loop_join.older);
     }
 
     #[test]
@@ -7183,6 +7433,7 @@ fun main(): i32 {\n    val x: ArenaRef<Node> = Node(7)\n    val y = relay(x)\n  
         st.created.insert(Own::Dyn(Local(2)));
         st.refs.insert(value, BTreeSet::from([Own::Dyn(Local(2))]));
         if older {
+            st.created.insert(Own::Dyn(Local(4)));
             st.older.insert(Own::Dyn(Local(4)), BTreeSet::from([Own::Dyn(Local(2))]));
         }
         if let Some((o, old)) = fv {

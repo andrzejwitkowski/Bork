@@ -185,16 +185,23 @@ fn a_call_result_in_the_wrong_arena_is_not_seen_yet() {
     assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
 }
 
-/// A limit, not a proof. #533 (values and arena instances across a join) has to turn this into a refusal.
+/// #604 (#533, PR 2): each branch of a conditional value is judged on its own, so a wrong arena on any path is refused.
 #[test]
 fn content_chosen_by_a_branch_in_the_wrong_arena_is_not_seen_yet() {
     let source = kept_past_its_block(CLASSES, "fun mk(k: i32): Box { return Box(if (k > 3) { N(k) } else { N(0) }) }", "Box", "x.n.id");
-    let (mut bodies, tcx) = built(&source);
-    let mk = body(&mut bodies, "mk");
-    for content in arenas_of(mk, "N") {
-        *root_of(mk, content) = ArenaTarget::ResultSink;
+    let (clean, tcx) = built(&source);
+    assert_eq!(findings(&clean, &tcx), Vec::<String>::new(), "unedited");
+    for pick in [None, Some(0), Some(1)] {
+        let (mut bodies, tcx) = built(&source);
+        let mk = body(&mut bodies, "mk");
+        let arenas = arenas_of(mk, "N");
+        assert_eq!(arenas.len(), 2, "{arenas:?}");
+        for content in pick.map_or_else(|| arenas.clone(), |i| vec![arenas[i]]) {
+            *root_of(mk, content) = ArenaTarget::ResultSink;
+        }
+        let found = findings(&bodies, &tcx);
+        assert!(found.iter().any(|m| m.starts_with("mk: ") && m.contains(REFUSED)), "pick={pick:?}: {found:?}");
     }
-    assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
 }
 
 /// A limit, not a proof. #574 (the relation of an object to its contents) has to turn this into a refusal: a holder in a region

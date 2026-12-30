@@ -18,3 +18,7 @@ Every other row is as the plan says.
 ## PR 1: the home of a capture by address
 
 `Expose` names the variable whose home the lowering puts into the environment, under the condition `When::Homed`; `TyCtx::is_homed` answers it, for the lowering and for whoever asks later. No analysis reads it yet, so no verdict and no MIR changes. `mutate.py` breaks the rule in eight ways.
+
+## PR 2: obligations lost outside by-address captures
+
+Fixes #534 (`Rehome` to `home(t)`), keeps explicit `Lex`/scoped obligations after `frefs` poison in `tracked_targets` and `holder_ref_targets`, and judges each non-poisoned current `pv` path in `content_kept` (#604) using one-sided `older` invalidated in `close` and gated by `created` in `conf` and `counted_order`. The two earlier-instance cases of #604 remain unjudged in #574. `mutate_pr2.py` runs nine sequential mutations under `scripts/guarded.sh`.
