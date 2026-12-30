@@ -30,6 +30,8 @@ ADAP_END = LIB("mir::lease::addressed_tests::adaptive_escape_reported_in_verify_
 SLOT_HOME = LIB("mir::lease::addressed_tests::slot_home_is_distinct_from_param_and_body_region_across_all_consumers")
 JOIN_OBL = ITEST("r3_addressed", "join_carries_an_obligation_into_a_block_without_writes")
 DIR_B = ITEST("r3_addressed", "direction_b_creator_writes_scoped_ref_after_closure_creation_is_refused")
+REF_TO_CB = ITEST("r3_addressed", "ref_to_callable_edge_passes_c4")
+MIXED_EDGE = LIB("mir::lease::addressed_tests::check_edge_handles_mixed_ref_and_callable_domains")
 
 PHASE_C_WR = LIB("mir::lease::addressed_tests::phase_c_uncovered_writes_sets_all_verified_false_and_can_reuse_cannot_skip_it")
 CALLABLE = LIB("mir::lease::addressed_tests::replacing_callable_invalidates_stale_closure_facts_even_with_same_caps")
@@ -178,6 +180,14 @@ MUTATIONS = [
      "Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == ends::arena(Own::Sink)) => Some(RefTarget::FreshFree),",
      "Own::Dyn(n) if self.unscoped.contains(&n) && st.carrier.get(&self.body.ret).is_some_and(|c| *c == ends::arena(Own::Sink)) => Some(RefTarget::FreshFree),\n            Own::AnyScoped if self.body.blocks.iter().filter_map(|b| b.term.as_ref()).any(|t| matches!(t.kind, TermKind::Call { ret_origin: RetOrigin::Fresh, .. })) => Some(RefTarget::FreshFree),",
      FRESH),
+    ("Ref -> Callable check_edge looks up st.refs instead of st.caps", ADDR,
+     "(Held::Ref, Held::Callable) => {\n                let Some(a_tg) = st.refs.get(&a) else { return Ok(false) };\n                if self.caps_cover(st, a_tg, a_tg.contains(&Own::AnyScoped), v) { Ok(true) } else { Err(()) }\n            }",
+     "(Held::Ref, Held::Callable) => {\n                let Some(a_tg) = st.refs.get(&a) else { return Ok(false) };\n                if st.refs.contains_key(&v) { Ok(true) } else { Err(()) }\n            }",
+     REF_TO_CB),
+    ("Ref -> Callable check_edge skipped", ADDR,
+     "if self.caps_cover(st, a_tg, a_tg.contains(&Own::AnyScoped), v) { Ok(true) } else { Err(()) }",
+     "let _ = (a_tg, v); Ok(true)",
+     MIXED_EDGE),
 ]
 
 

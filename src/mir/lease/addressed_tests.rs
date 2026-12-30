@@ -1112,3 +1112,117 @@ fun main(): i32 { return writer() }\n";
     let (_, ok_match) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &effect_only, &empty_fields, &empty_sink, &base.closure_writes, Some(&pb)).expect("certifies");
     assert!(ok_match, "matching closure_writes contract must stay verified");
 }
+
+#[test]
+fn check_edge_handles_mixed_ref_and_callable_domains() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(7)\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    var cb2: () -> i32 = { -> 2 }\n\
+    val g = { ->\n\
+        val x: ArenaRef<N> = n\n\
+        cb = move (x) { -> if val y = x { y.id } else { 0 } }\n\
+    }\n\
+    val g2 = { -> cb2 = { -> 2 } }\n\
+    g()\n\
+    g2()\n\
+    return cb() + cb2()\n\
+}\n";
+    let (tcx, bodies) = program_bodies(src);
+    let main = body_named(&bodies, "main");
+    let n = local_named(main, "n");
+    let cb = local_named(main, "cb");
+    let cb2 = local_named(main, "cb2");
+    let scoped: Vec<Local> = (200..209).map(Local).collect();
+    let scoped_map: BTreeMap<Local, Option<RegionId>> = scoped.iter().map(|&l| (l, Some(RegionId(0)))).collect();
+    let empty_sums = Summaries::default();
+    let mut cx = make_ctx(main, &tcx, None, &empty_sums);
+    cx.addressed = Addressed::of(main, &tcx, &empty_sums, &scoped_map);
+
+    // 1. Ref -> Callable positive (no `st.refs[cb]` required; `caps` covers `refs[n]`).
+    let d = scoped[0];
+    let mut ok = S::default();
+    ok.refs.insert(n, BTreeSet::from([Own::Dyn(d)]));
+    ok.caps.insert(cb, BTreeSet::from([Own::Dyn(d)]));
+    assert_eq!(cx.addressed.check_edge(&ok, n, cb), Ok(true));
+
+    // 2. Ref -> Callable with empty `refs[n]` and absent `caps[cb]`.
+    let mut empty = S::default();
+    empty.refs.insert(n, Tg::new());
+    assert_eq!(cx.addressed.check_edge(&empty, n, cb), Ok(true));
+
+    // 3. Ref -> Callable negative: missing required target in `st.caps[cb]`.
+    let mut missing = S::default();
+    missing.refs.insert(n, BTreeSet::from([Own::Dyn(d)]));
+    assert_eq!(cx.addressed.check_edge(&missing, n, cb), Err(()));
+
+    // 4. Ref -> Callable with `AnyScoped`: requires `caps_opaque` (or `caps_param_opaque`) and full 8 scoped witnesses to cover S9.
+    let mut any_ok = S::default();
+    any_ok.refs.insert(n, BTreeSet::from([Own::AnyScoped, Own::Dyn(scoped[8])]));
+    any_ok.caps.insert(cb, scoped[..8].iter().map(|&l| Own::Dyn(l)).chain([Own::AnyScoped]).collect());
+    any_ok.caps_opaque.insert(cb);
+    assert_eq!(cx.addressed.check_edge(&any_ok, n, cb), Ok(true));
+
+    let mut any_no_opq = any_ok.clone();
+    any_no_opq.caps_opaque.clear();
+    assert_eq!(cx.addressed.check_edge(&any_no_opq, n, cb), Err(()));
+
+    let mut any_partial = any_ok.clone();
+    any_partial.caps.insert(cb, BTreeSet::from([Own::Dyn(scoped[0]), Own::AnyScoped]));
+    assert_eq!(cx.addressed.check_edge(&any_partial, n, cb), Err(()));
+
+    // 5. Callable -> Callable: `Lex` is not covered by `caps_opaque` alone; matching `caps` + `caps_opaque` passes.
+    let mut cc_bad = S::default();
+    cc_bad.caps.insert(cb, BTreeSet::from([Own::Lex(RegionId(0))]));
+    cc_bad.caps_opaque.insert(cb2);
+    assert_eq!(cx.addressed.check_edge(&cc_bad, cb, cb2), Err(()));
+
+    let mut cc_opq_bad = S::default();
+    cc_opq_bad.caps_opaque.insert(cb);
+    assert_eq!(cx.addressed.check_edge(&cc_opq_bad, cb, cb2), Err(()));
+
+    let mut cc_ok = cc_bad.clone();
+    cc_ok.caps.insert(cb2, BTreeSet::from([Own::Lex(RegionId(0))]));
+    cc_ok.caps_opaque.insert(cb);
+    assert_eq!(cx.addressed.check_edge(&cc_ok, cb, cb2), Ok(true));
+
+    // 6. Callable -> Ref is unreachable in well-typed Bork MIR and fails closed in `check_edge`.
+    let mut cr = S::default();
+    cr.caps.insert(cb, BTreeSet::from([Own::Dyn(d)]));
+    cr.refs.insert(n, BTreeSet::from([Own::Dyn(d)]));
+    assert_eq!(cx.addressed.check_edge(&cr, cb, n), Err(()));
+
+    // 7. Full `certify::certify` check for Ref -> Callable: missing `st.caps[cb]` fails with C4.
+    let rc_src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(7)\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    val g = { ->\n\
+        val x: ArenaRef<N> = n\n\
+        cb = move (x) { -> if val y = x { y.id } else { 0 } }\n\
+    }\n\
+    g()\n\
+    return cb()\n\
+}\n";
+    let (tcx_rc, bodies_rc) = program_bodies(rc_src);
+    let sums_rc = Summaries::of(&bodies_rc, &tcx_rc);
+    let main_rc = body_named(&bodies_rc, "main");
+    let (src_rc, dst_rc) = *edges_of(main_rc, &tcx_rc, &sums_rc).first().expect("Ref -> Callable edge must be tracked");
+    let mut synth_rc = main_rc.clone();
+    let cl_stmt = main_rc.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { function, .. }) if sums_rc.closure_writes.get(function.as_str()).is_some_and(|w| !w.is_empty()))).cloned().expect("g closure stmt");
+    synth_rc.blocks = vec![Block { stmts: vec![cl_stmt], term: Some(Terminator { kind: TermKind::Return, ..main_rc.blocks[0].term.as_ref().unwrap().clone() }) }];
+    assert!(!edges_of(&synth_rc, &tcx_rc, &sums_rc).is_empty(), "synth_rc must carry Ref -> Callable edge");
+    let cx_rc = make_ctx(&synth_rc, &tcx_rc, None, &sums_rc);
+    let mut bad_rc = S::default();
+    bad_rc.addr_open = true;
+    bad_rc.refs.insert(src_rc, BTreeSet::from([Own::Lex(RegionId(0))]));
+    let mut sol_rc = certify::solve(bad_rc.clone(), &|i| cx_rc.succs(i), &|_, _, _| {}, &|i, s| cx_rc.edges(i, s), &|p, q| cx_rc.addressed.join(p, q));
+    sol_rc.insert_for_test(0, bad_rc.clone());
+    assert_eq!(certify::certify(&cx_rc, &bad_rc, &sol_rc, false).err().map(|e| e.rule), Some(Rule::C4));
+    let mut good_rc = bad_rc;
+    good_rc.caps.insert(dst_rc, BTreeSet::from([Own::Lex(RegionId(0))]));
+    let mut sol_ok = sol_rc;
+    sol_ok.insert_for_test(0, good_rc.clone());
+    assert!(certify::certify(&cx_rc, &good_rc, &sol_ok, false).is_ok());
+}

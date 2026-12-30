@@ -142,3 +142,19 @@ fn closure_writes_captured_ref_fixture_is_accepted() {
     let src = include_str!("fixtures/closure_writes/closure_writes_captured_ref.bork");
     assert!(findings_with(src, |_| {}).is_empty());
 }
+
+#[test]
+fn ref_to_callable_edge_passes_c4() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(7)\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    val g = { ->\n\
+        val x: ArenaRef<N> = n\n\
+        cb = move (x) { -> if val y = x { y.id } else { 0 } }\n\
+    }\n\
+    g()\n\
+    return cb()\n\
+}\n";
+    assert!(findings_with(src, |_| {}).is_empty());
+}

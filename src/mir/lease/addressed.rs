@@ -420,28 +420,43 @@ impl Addressed {
         self.tg_leq(&a.tg, &b.tg) && old_ok && pairs_leq(&a.pairs, &b.pairs)
     }
 
+    fn caps_cover(&self, st: &S, a_tg: &Tg, a_opq: bool, v: Local) -> bool {
+        let v_opq = st.caps_opaque.contains(&v) || st.caps_param_opaque.contains(&v);
+        if a_opq && !v_opq {
+            return false;
+        }
+        let v_tg = st.caps.get(&v);
+        let has_u = v_opq || v_tg.is_some_and(|t| t.contains(&Own::AnyScoped));
+        let sc_full = has_u && v_tg.is_some_and(|t| t.iter().filter(|x| self.is_scoped(**x)).count() >= MAX_ADDR);
+        a_tg.iter().all(|&o| v_tg.is_some_and(|t| t.contains(&o)) || (self.is_cov(o) && has_u) || (self.is_scoped(o) && sc_full))
+    }
+
     /// Zero-allocation C4 check that `st[a] <= st[v]`. Returns `Ok(true)` if `a` has a fact, `Ok(false)` if not, `Err(())` if C4 fails.
     pub(super) fn check_edge(&self, st: &S, a: Local, v: Local) -> Result<bool, ()> {
         let Some(va) = self.vars.get(&a) else { return Ok(false) };
-        match va.held {
-            Held::Elements => Ok(false),
-            Held::Callable => {
-                if !self.vars.get(&v).is_some_and(|x| x.held == Held::Callable) {
-                    return Err(());
-                }
+        if va.held == Held::Elements {
+            return Ok(false);
+        }
+        let Some(vv) = self.vars.get(&v) else { return Err(()) };
+        match (va.held, vv.held) {
+            (Held::Elements, _) => unreachable!(),
+            (_, Held::Elements) => Err(()),
+            // `Callable -> Ref` is unreachable in well-typed Bork MIR (`Own::RefArg` is only created for `is_managed_ref` params); fail closed.
+            (Held::Callable, Held::Ref) => Err(()),
+            (Held::Callable, Held::Callable) => {
                 let a_opq = st.caps_opaque.contains(&a) || st.caps_param_opaque.contains(&a);
-                let v_opq = st.caps_opaque.contains(&v) || st.caps_param_opaque.contains(&v);
-                if a_opq && !v_opq {
-                    return Err(());
-                }
-                let Some(a_tg) = st.caps.get(&a) else { return Ok(a_opq) };
-                let v_tg = st.caps.get(&v);
-                let has_u = v_opq || v_tg.is_some_and(|t| t.contains(&Own::AnyScoped));
-                let sc_full = has_u && v_tg.is_some_and(|t| t.iter().filter(|x| self.is_scoped(**x)).count() >= MAX_ADDR);
-                let ok = a_tg.iter().all(|&o| v_tg.is_some_and(|t| t.contains(&o)) || (self.is_cov(o) && has_u) || (self.is_scoped(o) && sc_full));
-                if ok { Ok(true) } else { Err(()) }
+                let Some(a_tg) = st.caps.get(&a) else {
+                    let v_opq = st.caps_opaque.contains(&v) || st.caps_param_opaque.contains(&v);
+                    return if a_opq && !v_opq { Err(()) } else { Ok(a_opq) };
+                };
+                if self.caps_cover(st, a_tg, a_opq || a_tg.contains(&Own::AnyScoped), v) { Ok(true) } else { Err(()) }
             }
-            Held::Ref => {
+            // `Ref -> Callable` projects `st.refs[a]` targets into `st.caps[v]` (matching `grow`); `ref_old`/`pv` do not exist on callables.
+            (Held::Ref, Held::Callable) => {
+                let Some(a_tg) = st.refs.get(&a) else { return Ok(false) };
+                if self.caps_cover(st, a_tg, a_tg.contains(&Own::AnyScoped), v) { Ok(true) } else { Err(()) }
+            }
+            (Held::Ref, Held::Ref) => {
                 let Some(a_tg) = st.refs.get(&a) else { return Ok(false) };
                 let Some(v_tg) = st.refs.get(&v) else { return Err(()) };
                 if !self.tg_leq(a_tg, v_tg) {
