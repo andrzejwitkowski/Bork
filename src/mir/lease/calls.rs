@@ -7,8 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::addressed::MAX_ADDR;
 use super::storage::{provably_disjoint, Source, Store};
-use super::{BufKey, Ctx, LocalKind, Local, Operand, Own, Place, RegionId, Report, TermKind, S};
+use super::{BufKey, Ctx, LocalKind, Local, Operand, Own, Place, RefTarget, RegionId, Report, TermKind, S};
 
 /// What a callee's returned `Buf` is, for its callers (#467). Indices are positions in `Call.args`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,6 +42,52 @@ pub(super) enum FieldGrowth {
     Rebound,
     /// A relocation whose source is unknown or that is not settled: the caller must assume every field storage is consumed.
     Unknown,
+}
+
+/// #533 (U3): what a closure body may write into a variable it has the address of, on any path and even if overwritten later.
+/// An absent key in [`Writes`] is proven `Never`; an absent whole [`Writes`] in `Summaries` means `Unknown` for every capture.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum CaptureWrite {
+    /// Only references (or callables) targeting these; an empty set means only `None` was stored.
+    Targets(BTreeSet<RefTarget>),
+    /// An object always placed in the home of this captured variable (representation/algebra for PR 3; HomeProof rules are PR 4).
+    #[cfg_attr(not(test), allow(dead_code))]
+    InHome,
+    /// A write of an unknown value (or more than [`MAX_ADDR`] targets).
+    Unknown,
+}
+
+/// Keyed by capture position in the lifted closure body.
+pub(super) type Writes = BTreeMap<usize, CaptureWrite>;
+
+impl CaptureWrite {
+    pub(super) fn join(&mut self, other: CaptureWrite) {
+        *self = match (std::mem::replace(self, CaptureWrite::Unknown), other) {
+            (CaptureWrite::Targets(mut a), CaptureWrite::Targets(b)) => {
+                a.extend(b);
+                if a.len() <= MAX_ADDR { CaptureWrite::Targets(a) } else { CaptureWrite::Unknown }
+            }
+            (CaptureWrite::InHome, CaptureWrite::InHome) => CaptureWrite::InHome,
+            _ => CaptureWrite::Unknown,
+        };
+    }
+
+    pub(super) fn covers(&self, other: &CaptureWrite) -> bool {
+        let mut merged = self.clone();
+        merged.join(other.clone());
+        merged == *self
+    }
+}
+
+pub(super) fn merge_writes(into: &mut Writes, from: &Writes) {
+    for (&i, w) in from {
+        into.entry(i).and_modify(|e| e.join(w.clone())).or_insert_with(|| w.clone());
+    }
+}
+
+/// Whether contract `said` covers everything `found` computed (absent key = `Never`).
+pub(super) fn covers(said: &Writes, found: &Writes) -> bool {
+    found.iter().all(|(i, w)| said.get(i).is_some_and(|s| s.covers(w)))
 }
 
 /// The effects a verified body leaves to its callers, in terms of positions in `Call.args`.

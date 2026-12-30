@@ -16,7 +16,7 @@ env:
   CARGO_TERM_COLOR: always
   # Disjoint, complete partition of tests/*.rs (verified by `classify`).
   TESTS_FRONTEND: "arrays fnmut_owner generic_ownership node_ids parser pgo_profile restriction_sites result_origin"
-  TESTS_MIR_GOLDEN: "adaptive_analyses adaptive_publication arena_report_golden executable_gate hir_adaptive_refs_golden hir_types_golden hover_golden memory_plan_golden mir_borrows mir_build mir_escape mir_golden mir_layout_golden mir_plan mono_instances_golden peel_agreement"
+  TESTS_MIR_GOLDEN: "adaptive_analyses adaptive_publication arena_report_golden executable_gate hir_adaptive_refs_golden hir_types_golden hover_golden memory_plan_golden mir_borrows mir_build mir_escape mir_golden mir_layout_golden mir_plan mono_instances_golden peel_agreement r3_addressed"
   TESTS_CODEGEN_RELEASE: "adaptive_mutations adaptive_shapes adaptive_storage_calls adaptive_timing build call_targets clone_ownership debug_build executable_gate_emission gate_lowering_agreement generated_safepoint late_types layout safe_ref_managed_field safepoint_gate store_registration trigger_safepoint"
   TESTS_CODEGEN_DEBUG: "adaptive_refs block_values closure_captures closure_writes fnonce_fields m3_fnonce_call_effects object_contents"
   # Disjoint, complete partition of tests/programs.rs (verified inside `codegen-corpus`).

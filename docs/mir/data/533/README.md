@@ -22,3 +22,7 @@ Every other row is as the plan says.
 ## PR 2: obligations lost outside by-address captures
 
 Fixes #534 (`Rehome` to `home(t)`), keeps explicit `Lex`/scoped obligations after `frefs` poison in `tracked_targets` and `holder_ref_targets`, and judges each non-poisoned current `pv` path in `content_kept` (#604) using one-sided `older` invalidated in `close` and gated by `created` in `conf` and `counted_order`. The two earlier-instance cases of #604 remain unjudged in #574. `mutate_pr2.py` runs nine sequential mutations under `scripts/guarded.sh`.
+
+## PR 3: R3, `Writes`, C3/C4/C5 certification, and `Own::SlotHome`
+
+Adds pure `Addressed::{grow, close, join, fact_of, fact_leq, check_edge}` for variables whose address a closure has (both flow directions, nested closures, opaque handle containers, full `(tg, ref_old, pv pairs)` edge transfer, unconditional `unknown_end()` in `grow`), `CaptureWrite`/`Writes` algebra (U3) with Phase B/C isolation, full rollback and `can_reuse` gating, C3/C4 checking over raw `raises` and independently derived `edges_of`, C5 coverage of `closure_writes`, and transitional `Own::SlotHome(Local)` (U2). Plain object replacement (`unsure`, `HomeProof`) remains PR 4. `mutate_pr3.py` runs 32 sequential mutations under `scripts/guarded.sh`.

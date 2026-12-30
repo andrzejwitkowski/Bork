@@ -263,3 +263,115 @@ fun main() {\n    val w = Wrap(P({ -> 1 }))\n    inner(&w)\n    val a = Q({ -> 1
     assert_eq!((groups("P<"), groups("Wrap<")), (BTreeSet::from([(2, false)]), BTreeSet::from([(2, false)])), "{views:?}");
     assert_eq!((groups("Q<"), groups("R<")), (BTreeSet::new(), BTreeSet::from([(3, false), (2, true)])), "{views:?}");
 }
+
+/// #533 (E2b) PR 3: scaling counters for addressed captures (`addr_edges`, `addr_grow`, `addr_joins`, `addr_checks`, `addr_lex_max`).
+fn addr_program(shape: &str, n: usize) -> String {
+    match shape {
+        "no_captures" => {
+            let mut body = "class N { id: i32 }\nfun main(): i32 {\n    var s = 0\n".to_string();
+            for _ in 0..n {
+                body.push_str("    s = s + 1\n");
+            }
+            body.push_str("    return s\n}\n");
+            body
+        }
+        "independent" => {
+            let mut body = "class N { id: i32 }\nfun main(): i32 {\n    val k: ArenaRef<N> = N(1)\n".to_string();
+            for i in 0..n {
+                body.push_str(&format!("    var v{i}: ArenaRef<N> = None\n    val f{i} = {{ -> v{i} = k }}\n    f{i}()\n"));
+            }
+            body.push_str("    return if val x = v0 { x.id } else { 0 }\n}\n");
+            body
+        }
+        "chain" => {
+            let mut body = "class N { id: i32 }\nfun main(): i32 {\n    val k: ArenaRef<N> = N(1)\n".to_string();
+            for i in 0..n {
+                body.push_str(&format!("    var v{i}: ArenaRef<N> = None\n"));
+            }
+            body.push_str(&format!("    v{} = k\n", n - 1));
+            for i in (0..n - 1).rev() {
+                body.push_str(&format!("    val f{i} = {{ -> v{i} = v{} }}\n    f{i}()\n", i + 1));
+            }
+            body.push_str("    return if val x = v0 { x.id } else { 0 }\n}\n");
+            body
+        }
+        "cycle" => {
+            let mut body = "class N { id: i32 }\nfun main(): i32 {\n    val k: ArenaRef<N> = N(1)\n".to_string();
+            for i in 0..n {
+                body.push_str(&format!("    var v{i}: ArenaRef<N> = None\n"));
+            }
+            body.push_str("    v0 = k\n");
+            for i in 0..n {
+                let next = (i + 1) % n;
+                body.push_str(&format!("    val f{i} = {{ -> v{i} = v{next} }}\n    f{i}()\n"));
+            }
+            body.push_str("    return if val x = v0 { x.id } else { 0 }\n}\n");
+            body
+        }
+        "reads" => {
+            let mut body = "class N { id: i32 }\nfun main(): i32 {\n    var v: ArenaRef<N> = N(1)\n    var s = 0\n    val f = { -> v = None }\n".to_string();
+            for _ in 0..n {
+                body.push_str("    s = s + (if val x = v { x.id } else { 0 })\n");
+            }
+            body.push_str("    f()\n    return s\n}\n");
+            body
+        }
+        "calls" => {
+            let mut body = "class N { id: i32 }\nfun id(x: ArenaRef<N>): i32 { return if val y = x { y.id } else { 0 } }\nfun main(): i32 {\n    var v: ArenaRef<N> = N(1)\n    var s = 0\n    val f = { -> v = None }\n".to_string();
+            for _ in 0..n {
+                body.push_str("    s = s + id(v)\n");
+            }
+            body.push_str("    f()\n    return s\n}\n");
+            body
+        }
+        _ => unreachable!("{shape}"),
+    }
+}
+
+fn check_addr_scale(n: usize) {
+    for shape in ["no_captures", "independent", "chain", "cycle", "reads", "calls"] {
+        // `mir::plan` (outside PR 3 scope) is cubic on a 1000-closure source cycle, and `#537` is quadratic on 1000 `if val` reads.
+        if (shape == "cycle" || shape == "reads") && n > 100 {
+            continue;
+        }
+        let t0 = std::time::Instant::now();
+        let (tcx, bodies) = build(&addr_program(shape, n));
+        let t1 = t0.elapsed();
+        WORK.set(Work::default());
+        let sums = Summaries::of(&bodies, &tcx);
+        let t2 = t0.elapsed();
+        let ws = WORK.get();
+        let main = bodies.iter().find(|b| b.name == "main").unwrap();
+        WORK.set(Work::default());
+        let errs = crate::mir::safepoint::verify_executable_with(main, &tcx, &sums);
+        let t3 = t0.elapsed();
+        assert!(errs.is_empty(), "{shape} {n}: {errs:?}");
+        let w = WORK.get();
+        eprintln!(
+            "ADDR\t{shape}\t{n}\tbuild={t1:?}\tsums={:?}\tverify={:?}\tverify_edges={}\tverify_grow={}\tverify_joins={}\tverify_checks={}\tverify_lex_max={}\ttotal_grow={}\ttotal_checks={}",
+            t2 - t1, t3 - t2,
+            w.addr_edges, w.addr_grow, w.addr_joins, w.addr_checks, w.addr_lex_max,
+            ws.addr_grow + w.addr_grow, ws.addr_checks + w.addr_checks
+        );
+        if shape == "no_captures" {
+            assert_eq!((w.addr_edges, w.addr_grow, w.addr_joins, w.addr_checks, w.addr_lex_max), (0, 0, 0, 0, 0));
+            assert_eq!((ws.addr_edges, ws.addr_grow, ws.addr_joins, ws.addr_checks, ws.addr_lex_max), (0, 0, 0, 0, 0));
+        }
+        if shape == "independent" {
+            assert!(w.addr_grow <= 2 * n, "independent {n}: verify addr_grow={}", w.addr_grow);
+        }
+    }
+}
+
+#[test]
+fn addressed_work_scales_and_is_zero_without_captures() {
+    for n in [100, 1000] {
+        check_addr_scale(n);
+    }
+}
+
+#[test]
+#[ignore = "10 000 scale row; may hit #537 memory limit"]
+fn addressed_work_at_ten_thousand() {
+    check_addr_scale(10_000);
+}
