@@ -749,8 +749,8 @@ fn join(a: &S, b: &S) -> S {
         adap_open: a.adap_open || b.adap_open,
         placed: a.placed.intersection(&b.placed).copied().collect(),
         addr_open: a.addr_open || b.addr_open,
-        unsure: a.unsure.union(&b.unsure).copied().collect(),
-        homed: agree(&a.homed, &b.homed),
+        unsure: if a.unsure.is_empty() && b.unsure.is_empty() { BTreeSet::new() } else { a.unsure.union(&b.unsure).copied().collect() },
+        homed: if a.homed.is_empty() || b.homed.is_empty() { BTreeMap::new() } else { agree(&a.homed, &b.homed) },
     };
     st.close_unsure();
     st
@@ -4195,7 +4195,9 @@ impl Ctx<'_> {
         st.rooted.retain(|_, o| !self.dies_with(*o, r));
         // A class value's owner that ends with the region is no evidence after it (`fo` is cleared by `fo_transfer`).
         st.fv.retain(|_, o| !self.dies_with(*o, r));
-        st.homed.retain(|_, h| !st.f.get(h).is_some_and(|o| self.dies_with(*o, r)));
+        if !st.homed.is_empty() {
+            st.homed.retain(|_, h| !st.f.get(h).is_some_and(|o| self.dies_with(*o, r)));
+        }
         // A pointer whose arena was rooted by an owner that dies here is no longer protected on those paths.
         for pv in st.pv.values_mut() {
             pv.map_ways(|mut alt| {
@@ -5295,9 +5297,11 @@ impl Ctx<'_> {
         st.placed.remove(&l);
         st.oid.remove(&l);
         st.fv.remove(&l);
-        st.homed.remove(&l);
-        if !same_object {
-            st.homed.retain(|_, home| *home != l);
+        if !st.homed.is_empty() {
+            st.homed.remove(&l);
+            if !same_object {
+                st.homed.retain(|_, home| *home != l);
+            }
         }
         st.refs.remove(&l);
         st.carrier.remove(&l);
@@ -6067,7 +6071,9 @@ impl Ctx<'_> {
             st.rooted.retain(|_, o| *o != Own::Dyn(*dst));
             // The owner of a class value read out of a field of the earlier instance is no evidence for the new one.
             st.fv.retain(|_, o| *o != Own::Dyn(*dst));
-            st.homed.retain(|_, h| st.f.get(h) != Some(&Own::Dyn(*dst)));
+            if !st.homed.is_empty() {
+                st.homed.retain(|_, h| st.f.get(h) != Some(&Own::Dyn(*dst)));
+            }
             // A buffer's owner names the arena *instance* it was allocated in, and `Own::Dyn(n)` would now read as the new
             // one: the owner of every buffer local in the earlier instance is dropped (an owner is only ever proof).
             // The same holds for an `arenaOf` value cached as `f`, and for any local whose owner no pointer fact versions (`pv`):
