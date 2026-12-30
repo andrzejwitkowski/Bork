@@ -18,6 +18,7 @@ MUTATIONS = [
     ("an object has the home of its slot", QUERY, "self.is_managed_ref(id) || self.is_text(id) ||", "self.is_managed_ref(id) || self.holds_object(id) || self.is_text(id) ||", LOWERED),
     ("the homes are in the wrong order", LOWER, PUSH, PUSH.replace("homes.push(", "homes.insert(0, "), LOWERED),
     ("the environment gets the arena of the closure's region", LOWER, PUSH, "homes.push(self.arena_target_ptr(&ArenaTarget::Current, stmt.region)?);", LOWERED),
+    ("a nested closure swaps its captures' homes", LOWER, PUSH, "let h = self.arena_target_ptr(&ArenaTarget::Home(c.place().expect(\"checked capture place\").local), stmt.region)?; if self.function.env_modes.is_empty() { homes.push(h); } else { homes.insert(0, h); }", LOWERED),
 ]
 
 

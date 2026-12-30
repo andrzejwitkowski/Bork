@@ -17,4 +17,4 @@ Every other row is as the plan says.
 
 ## PR 1: the home of a capture by address
 
-`Expose` names the variable whose home the lowering puts into the environment, under the condition `When::Homed`; `TyCtx::is_homed` answers it, for the lowering and for whoever asks later. No analysis reads it yet, so no verdict and no MIR changes. `mutate.py` breaks the rule in seven ways.
+`Expose` names the variable whose home the lowering puts into the environment, under the condition `When::Homed`; `TyCtx::is_homed` answers it, for the lowering and for whoever asks later. No analysis reads it yet, so no verdict and no MIR changes. `mutate.py` breaks the rule in eight ways.

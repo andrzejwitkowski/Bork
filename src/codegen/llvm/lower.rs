@@ -2012,17 +2012,19 @@ fun main(): i32 {
             1
         }
         val z = f()
-    }
-    val g: FnMut() -> i32 = { ->
-        val h: FnMut() -> i32 = { ->
-            i = 2
-            text = "e"
-            array[0] = 4
-            1
+        val g: FnMut() -> i32 = { ->
+            val h: FnMut() -> i32 = { ->
+                i = 2
+                inner = "f"
+                text = "e"
+                array[0] = 4
+                1
+            }
+            h()
         }
-        h()
+        val w = g()
     }
-    return g() + callable() - 3
+    return callable() - 2
 }
 "#;
 
@@ -2039,6 +2041,10 @@ fun main(): i32 {
         let mut seen = std::collections::BTreeSet::new();
         // `inner` and `n` live in the block, the others in `main`.
         let mut slots = std::collections::BTreeSet::new();
+        // For each closure built in `main`: each homed capture's `(slot_field, home_field, arena_alloca)` in its env.
+        let mut maker_envs: std::collections::HashMap<String, std::collections::HashMap<String, (usize, usize, String)>> = std::collections::HashMap::new();
+        // For each nested closure: `(maker, name, slot_gep, home_gep)` read from the maker's env.
+        let mut nested = Vec::new();
         for body in &bodies {
             for s in body.blocks.iter().flat_map(|b| &b.stmts) {
                 let mut exposed = Vec::new();
@@ -2053,8 +2059,17 @@ fun main(): i32 {
                 let before = &before[before.rfind("\ndefine ").unwrap()..];
                 let fields: Vec<&str> = made.lines().take_while(|l| l.contains("%env.field")).filter_map(|l| l.trim().strip_prefix("store ptr ")).map(|l| l.split(',').next().unwrap()).collect();
                 let loaded = |v: &str| before.lines().rev().find_map(|l| l.trim().strip_prefix(&format!("{v} = load ptr, ptr "))).map(|l| l.split(',').next().unwrap());
-                assert_eq!(exposed.iter().map(|x| x.1).collect::<Vec<_>>(), (0..exposed.len()).collect::<Vec<_>>(), "`{function}` captures all by address");
-                let mut homes = fields[super::CLOSURE_ENV_HEAD + exposed.len()..].iter();
+                let gep = |p: &str| {
+                    let rest = before.lines().rev().find_map(|l| l.trim().strip_prefix(&format!("{p} = getelementptr ")))?;
+                    let (_, after_ptr) = rest.split_once(", ptr ")?;
+                    let (base, _) = after_ptr.split_once(',')?;
+                    let idx = rest.rsplit_once(", i32 ")?.1.parse::<usize>().ok()?;
+                    Some((base, idx))
+                };
+                let cap_count = exposed.len();
+                assert_eq!(exposed.iter().map(|x| x.1).collect::<Vec<_>>(), (0..cap_count).collect::<Vec<_>>(), "`{function}` captures all by address");
+                let mut homes = fields[super::CLOSURE_ENV_HEAD + cap_count..].iter();
+                let mut home_i = 0usize;
                 for (_, i, l, home) in exposed {
                     let decl = body.local(l).unwrap();
                     let name = decl.name.as_deref().unwrap();
@@ -2068,17 +2083,35 @@ fun main(): i32 {
                     let from = loaded(homes.next().expect("a home")).expect("an arena that is loaded");
                     if body.env_modes.is_empty() {
                         slots.insert((["inner", "n"].contains(&name), from));
+                        maker_envs.entry(function.to_string()).or_default().insert(name.to_string(), (super::CLOSURE_ENV_HEAD + i, super::CLOSURE_ENV_HEAD + cap_count + home_i, from.to_string()));
                     } else {
-                        // The maker is a closure itself: the arena that came with the address it hands on.
+                        // The maker is a closure itself: record which env fields its forwarded slot and home came from.
+                        let slot_ptr = loaded(fields[super::CLOSURE_ENV_HEAD + i]).expect("a slot that is loaded");
                         assert!(from.starts_with("%capture.home"), "`{name}` from {from}");
                         assert!(fields[super::CLOSURE_ENV_HEAD + i].starts_with("%capture.slot"), "`{name}`");
+                        nested.push((body.name.clone(), name.to_string(), gep(slot_ptr), gep(from)));
                     }
+                    home_i += 1;
                 }
                 assert_eq!(homes.next(), None, "`{function}` gets no other home");
             }
         }
         let slots: Vec<_> = slots.into_iter().collect();
         assert!(matches!(slots[..], [(false, main), (true, block)] if main != block), "the arena of its own region for each variable: {slots:?}");
+        let mut nested_regions = std::collections::BTreeSet::new();
+        let mut nested_names = std::collections::BTreeSet::new();
+        for (maker, name, slot_gep, home_gep) in nested {
+            let (slot_base, slot_idx) = slot_gep.expect("slot gep");
+            let (home_base, home_idx) = home_gep.expect("home gep");
+            assert_eq!(slot_base, home_base, "`{name}`: slot and home from the same env");
+            let (exp_slot, exp_home, from) = &maker_envs[&maker][&name];
+            assert_eq!((slot_idx, home_idx), (*exp_slot, *exp_home), "`{name}`: wrong home field for slot field");
+            nested_names.insert(name.clone());
+            nested_regions.insert((name == "inner", from.as_str()));
+        }
+        assert_eq!(nested_names.iter().map(String::as_str).collect::<Vec<_>>(), ["array", "inner", "text"]);
+        let nested_regions: Vec<_> = nested_regions.into_iter().collect();
+        assert!(matches!(nested_regions[..], [(false, main), (true, block)] if main != block), "nested captures from distinct regions: {nested_regions:?}");
         let captured: Vec<&str> = seen.iter().map(String::as_str).collect();
         assert_eq!(captured, ["adaptive", "arena", "array", "callable", "i", "inner", "n", "o", "text", "v"]);
     }
