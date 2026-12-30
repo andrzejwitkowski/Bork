@@ -146,8 +146,9 @@ fn a_claim_that_comes_late_still_arrives() {
         entry.pv.extend([(x, (0..8).map(|n| alt(&[], &[n])).collect()), (y, Pv::one(alt(&[], &[8]))), (z, Pv::one(late.clone()))]);
         let seen = std::cell::RefCell::new(Vec::new());
         // 0 -> 1 -> 2 (`x` may be `y`, then `y` may be `z`) -> 1, and 1 -> 3.
-        fixpoint(
+        let sol = certify::solve(
             entry,
+            &|bi| [vec![1], vec![2, 3], vec![1], vec![]][bi].iter().map(|n| BlockId(*n)).collect(),
             &|bi, st: &mut S, _| {
                 if bi == 2 {
                     for (d, s) in [(x, y), (y, z)] {
@@ -159,9 +160,12 @@ fn a_claim_that_comes_late_still_arrives() {
                     seen.borrow_mut().push(st.pv[&x].clone());
                 }
             },
-            &|bi, st| [vec![1], vec![2, 3], vec![1], vec![]][bi].iter().map(|n| (BlockId(*n), st.clone())).collect(),
+            &|bi, st| vec![Some(Cow::Borrowed(st)); [1, 2, 1, 0][bi]],
             &join,
         );
+        if let Some(st) = sol.get(3) {
+            seen.borrow_mut().push(st.pv[&x].clone());
+        }
         let seen = seen.into_inner();
         assert!(seen.contains(&Pv::Many { claims: false }), "{late:?}: {seen:?}");
         assert_eq!(seen.last(), Some(&Pv::Many { claims: true }), "{late:?}");
@@ -887,8 +891,9 @@ fn a_deep_read_is_monotone_and_ends_in_a_loop() {
     let mut entry = S::default();
     entry.pv.extend([(q, (0..8).map(|n| alt(&[], &[n])).collect()), (a, Pv::one(alt(&[], &[8]))), (w, Pv::one(alt(&[(B, by_root())], &[]))), (x, Pv::one(unproven()))]);
     let (visits, last) = (std::cell::Cell::new(0), std::cell::RefCell::new(Vec::new()));
-    fixpoint(
+    let sol = certify::solve(
         entry,
+        &|bi| [vec![1], vec![2, 3], vec![1], vec![]][bi].iter().map(|n| BlockId(*n)).collect(),
         &|bi, st: &mut S, _| {
             visits.set(visits.get() + 1);
             assert!(visits.get() < 200, "no end");
@@ -903,9 +908,12 @@ fn a_deep_read_is_monotone_and_ends_in_a_loop() {
                 last.borrow_mut().push(st.pv[&x].clone());
             }
         },
-        &|bi, st| [vec![1], vec![2, 3], vec![1], vec![]][bi].iter().map(|n| (BlockId(*n), st.clone())).collect(),
+        &|bi, st| vec![Some(Cow::Borrowed(st)); [1, 2, 1, 0][bi]],
         &join,
     );
+    if let Some(st) = sol.get(3) {
+        last.borrow_mut().push(st.pv[&x].clone());
+    }
     let last = last.into_inner();
     assert!(last.contains(&Pv::Many { claims: false }) && last.last() == Some(&Pv::Many { claims: true }), "{last:?}");
 }

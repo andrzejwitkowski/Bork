@@ -203,10 +203,134 @@ pub fn verify_safepoints(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
     verify_safepoints_with(body, tcx, &super::Summaries::default())
 }
 
+/// A whole program whose bodies all passed structural checks, Conf, T1, placement, SP, and certification.
+/// Private field: constructed only by [`verify_program`].
+pub struct VerifiedProgram(Vec<Body>);
+
+impl VerifiedProgram {
+    pub fn bodies(&self) -> &[Body] {
+        &self.0
+    }
+
+    pub fn into_bodies(self) -> Vec<Body> {
+        self.0
+    }
+}
+
+/// First failure returned by [`verify_program`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rejected {
+    pub function: String,
+    pub errors: Vec<VerifyError>,
+    pub dump: String,
+}
+
+impl Rejected {
+    pub(super) fn panic(self) -> ! {
+        panic_invalid_mir(&self.function, &self.errors, &self.dump)
+    }
+}
+
+fn panic_invalid_mir(function: &str, errors: &[VerifyError], dump: &str) -> ! {
+    let list: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
+    panic!("internal compiler error: invalid MIR for `{function}`:\n  {}\n{dump}", list.join("\n  "));
+}
+
+fn cert_error(message: impl Into<String>, at: BlockId) -> VerifyError {
+    VerifyError { block: Some(at), stmt: None, message: message.into() }
+}
+
+fn to_verify_errors(found: super::lease::Found) -> Vec<VerifyError> {
+    found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }).collect()
+}
+
+fn reject_cert(bodies: &[Body], tcx: &TyCtx, function: String, u: super::lease::Uncertified) -> Rejected {
+    let dump = bodies.iter().find(|b| b.name == function).map_or_else(String::new, |b| super::print::print_body(b, tcx));
+    Rejected { function, errors: vec![cert_error(u.to_string(), u.at)], dump }
+}
+
+fn check_body(
+    body: &Body,
+    tcx: &TyCtx,
+    sums: &super::Summaries,
+    is_closure: Option<bool>,
+) -> (Vec<VerifyError>, Option<super::lease::Uncertified>) {
+    let (mut errors, mistyped) = super::verify::check_structure(body, tcx, sums);
+    if !errors.is_empty() {
+        errors.splice(0..0, mistyped);
+        return (errors, None);
+    }
+    let live = live_points(body, tcx);
+    let (found, c5) = match is_closure {
+        Some(cl) => match super::lease::check_body_and_c5(body, tcx, &live, sums, cl) {
+            Ok(ok) => ok,
+            Err(u) => return (vec![cert_error(u.to_string(), u.at)], None),
+        },
+        None => match super::lease::check_split(body, tcx, &live, sums) {
+            Ok(f) => (f, None),
+            Err(u) => return (vec![cert_error(u.to_string(), u.at)], None),
+        },
+    };
+    let (sp_found, lease_found): (super::lease::Found, super::lease::Found) = found.into_iter().partition(|(_, _, m)| m.starts_with("SP:"));
+    let mut out = mistyped;
+    out.extend(to_verify_errors(lease_found));
+    if !out.is_empty() {
+        return (out, None);
+    }
+    let mut sp_errs = placement(body);
+    sp_errs.extend(to_verify_errors(sp_found));
+    (sp_errs, c5)
+}
+
+/// Verifies every body of a program against its computed summaries before lowering.
+pub fn verify_program(bodies: Vec<Body>, tcx: &TyCtx) -> Result<VerifiedProgram, Rejected> {
+    if let Some(body) = bodies.iter().find(|b| b.blocks.is_empty()) {
+        return Err(Rejected {
+            function: body.name.clone(),
+            errors: vec![VerifyError { block: None, stmt: None, message: "body has no blocks".into() }],
+            dump: super::print::print_body(body, tcx),
+        });
+    }
+    let (sums, evidence) = super::Summaries::of_checked(&bodies, tcx).map_err(|(function, u)| reject_cert(&bodies, tcx, function, u))?;
+    verify_with_contracts(bodies, tcx, &sums, evidence.as_ref())
+}
+
+// `verify_program` is the only non-test caller; tests pass mutated `sums` to check C5.
+pub(super) fn verify_with_contracts(
+    bodies: Vec<Body>,
+    tcx: &TyCtx,
+    sums: &super::Summaries,
+    evidence: Option<&super::lease::ContainedEvidence>,
+) -> Result<VerifiedProgram, Rejected> {
+    let closure_bodies = super::lease::closure_body_names(bodies.iter());
+    let mut stale: Option<Rejected> = None;
+    for body in &bodies {
+        let (errors, c5) = check_body(body, tcx, sums, Some(closure_bodies.contains(body.name.as_str())));
+        if !errors.is_empty() {
+            return Err(Rejected { function: body.name.clone(), errors, dump: super::print::print_body(body, tcx) });
+        }
+        if stale.is_none() {
+            if let Some(u) = c5 {
+                stale = Some(Rejected { function: body.name.clone(), errors: vec![cert_error(u.to_string(), u.at)], dump: super::print::print_body(body, tcx) });
+            }
+        }
+    }
+    if let Some(r) = stale {
+        return Err(r);
+    }
+    if let Some((function, u)) = super::lease::check_program_c5(&bodies, tcx, sums, evidence) {
+        return Err(reject_cert(&bodies, tcx, function, u));
+    }
+    Ok(VerifiedProgram(bodies))
+}
+
 pub fn verify_safepoints_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
     let mut errors = placement(body);
     let live = live_points(body, tcx);
-    errors.extend(super::lease::check_sp(body, tcx, &live, sums).into_iter().filter(|(_, _, m)| m.starts_with("SP:")).map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+    match super::lease::check_split(body, tcx, &live, sums) {
+        Ok(found) => errors.extend(to_verify_errors(found.into_iter().filter(|(_, _, m)| m.starts_with("SP:")).collect())),
+        Err(u) => errors.push(cert_error(u.to_string(), u.at)),
+    }
     errors
 }
 
@@ -215,21 +339,15 @@ pub fn verify_executable(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
     verify_executable_with(body, tcx, &super::Summaries::default())
 }
 
-/// [`verify_executable`] with the program's buffer-result summaries (#434); the codegen gate and `--emit-mir` use this.
+/// [`verify_executable`] with the program's summaries (#434); checks C1, C2 and C6 (no C5, callers may supply another body's contracts).
 pub fn verify_executable_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let errors = super::verify::verify_with(body, tcx, sums);
-    if errors.is_empty() {
-        verify_safepoints_with(body, tcx, sums)
-    } else {
-        errors
-    }
+    check_body(body, tcx, sums, None).0
 }
 
 pub fn verify_executable_or_panic(body: &Body, tcx: &TyCtx, sums: &super::Summaries) {
     let errors = verify_executable_with(body, tcx, sums);
     if !errors.is_empty() {
-        let list: Vec<String> = errors.iter().map(|e| e.to_string()).collect();
-        panic!("internal compiler error: invalid MIR for `{}`:\n  {}\n{}", body.name, list.join("\n  "), super::print::print_body(body, tcx));
+        panic_invalid_mir(&body.name, &errors, &super::print::print_body(body, tcx));
     }
 }
 
@@ -356,7 +474,7 @@ mod tests {
 
     fn state(e: &Env, b: &Body) -> Vec<String> {
         let live = live_points(b, &e.tcx);
-        super::super::lease::check_sp(b, &e.tcx, &live, &super::super::Summaries::default()).into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
+        super::super::lease::check_split(b, &e.tcx, &live, &super::super::Summaries::default()).expect("certified").into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
     }
 
     fn has(msgs: &[String], needle: &str) {

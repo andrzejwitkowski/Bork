@@ -395,6 +395,7 @@ impl Body {
 }
 
 /// One thing a statement or terminator touches, for the verifier and printers.
+#[derive(Debug)]
 pub enum Use<'a> {
     /// Writes to a place.
     Def(&'a Place),

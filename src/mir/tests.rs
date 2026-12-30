@@ -399,7 +399,7 @@ fn lmsgs(b: &Body) -> Vec<String> {
 /// The lease analysis alone: some fixtures read through places whose type the verifier cannot resolve (it rejects those
 /// for `Clone`), to check that the analysis treats an untracked source as unknown.
 fn lease_only(b: &Body) -> Vec<String> {
-    super::lease::check(b, &env().tcx, &super::Summaries::default()).into_iter().map(|(_, _, m)| m).collect()
+    super::lease::check(b, &env().tcx, &super::Summaries::default()).expect("certified").into_iter().map(|(_, _, m)| m).collect()
 }
 
 fn assert_clean(b: &Body) {
@@ -2215,9 +2215,9 @@ fn store_requires_cleanup_on_every_incoming_path() {
     // Only one path does: `registered` (may) says "registered", the must-fact says no.
     has(&store_after_join(vec![reg_slot(4)], vec![]), STORE_T1);
     has(&store_after_join(vec![], vec![reg_slot(4)]), STORE_T1);
-    // The paths register in different arenas: no single arena is proven to release it.
+    // The paths register in different arenas: `registered` keeps the right operand on conflict, so C2 refuses the join.
     let outer = (R1, StmtKind::RegisterDrop { arena: ArenaTarget::Region(R0), place: p(4), glue: DropGlue::RefSlot });
-    has(&store_after_join(vec![reg_slot(4)], vec![outer]), STORE_T1);
+    has(&store_after_join(vec![reg_slot(4)], vec![outer]), "internal certificate error (C2)");
 }
 
 #[test]

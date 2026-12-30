@@ -147,28 +147,27 @@ fn with_ctx<R>(f: impl FnOnce(&Ctx) -> R) -> R {
     f(&make_ctx(&bodies[0], &tcx, None, &sums))
 }
 
-/// The production `fixpoint` as it is; the 5000 visits only stop the test. Its last pass hands every settled state to the step once more.
+/// The production `solve` as it is; the 5000 visits only stop the test.
 #[test]
 fn the_production_fixpoint_ends_in_a_state_that_holds_every_edge() {
     with_ctx(|cx| {
-        let (g, visits, last) = (graph((false, false)), std::cell::Cell::new(0), std::cell::RefCell::new(States::new()));
-        let found = fixpoint(
+        let (g, visits) = (graph((false, false)), std::cell::Cell::new(0));
+        let sol = certify::solve(
             entry(6, 7),
+            &|bi| g[bi].1.iter().map(|n| BlockId(*n as u32)).collect(),
             &|bi, st: &mut S, _| {
                 visits.set(visits.get() + 1);
                 assert!(visits.get() <= 5000, "no fixpoint after 5000 visits");
-                last.borrow_mut().insert(bi, st.clone());
                 copies(cx, &g[bi].0, st);
             },
-            &|bi, st| g[bi].1.iter().map(|n| (BlockId(*n as u32), st.clone())).collect(),
+            &|bi, st| vec![Some(Cow::Borrowed(st)); g[bi].1.len()],
             &join,
         );
-        assert!(found.is_empty());
-        let last = last.into_inner();
+        let last: States = sol.iter().map(|(bi, st)| (bi, st.clone())).collect();
         replay(cx, &g, &entry(6, 7), &last);
         assert!(last.values().any(|st| st.pv.values().any(|v| matches!(v, Pv::Many { .. }))), "the graph no longer reaches `Many`");
         let (watched, at) = solve(cx, &g, entry(6, 7), Order::Fifo);
-        assert!((watched + g.len(), &at) == (visits.get(), &last), "`solve` is the loop of the compiler");
+        assert!((watched, &at) == (visits.get(), &last), "`solve` is the loop of the compiler");
     });
 }
 
@@ -219,26 +218,28 @@ fn the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge() {
         entry.f.insert(l, Own::Param(l));
         entry.placed.insert(l);
     }
-    let (visits, last) = (std::cell::Cell::new(0), std::cell::RefCell::new(States::new()));
-    let found = fixpoint(
+    let visits = std::cell::Cell::new(0);
+    let sol = certify::solve(
         entry,
+        &|bi| cx.succs(bi),
         &|bi, st: &mut S, rep| {
             visits.set(visits.get() + 1);
             assert!(visits.get() <= 5000, "no fixpoint after 5000 visits of {} blocks", body.blocks.len());
-            last.borrow_mut().insert(bi, st.clone());
             cx.block(bi, st, rep);
         },
         &|bi, st| cx.edges(bi, st),
         &join,
     );
-    assert_eq!(found, vec![], "the program is right");
-    let last = last.into_inner();
+    let last: States = sol.iter().map(|(bi, st)| (bi, st.clone())).collect();
     for (bi, st) in &last {
         let mut st = st.clone();
-        cx.block(*bi, &mut st, &mut |_, _| {});
-        for (n, edge) in cx.edges(*bi, &st) {
+        let mut found = Vec::new();
+        cx.block(*bi, &mut st, &mut |si, m| found.push((BlockId(*bi as u32), si, m)));
+        assert_eq!(found, vec![], "the program is right");
+        for (n, edge) in cx.succs(*bi).into_iter().zip(cx.edges(*bi, &st)) {
+            let Some(edge) = edge else { continue };
             let held = &last[&(n.0 as usize)];
-            assert!(join(held, &edge) == *held, "block {bi} brings in more than block {} holds", n.0);
+            assert!(join(held, edge.as_ref()) == *held, "block {bi} brings in more than block {} holds", n.0);
         }
     }
 }

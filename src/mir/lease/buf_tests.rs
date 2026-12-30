@@ -8,7 +8,7 @@ fn s() -> S {
     S::default()
 }
 
-fn program_bodies(src: &str) -> (crate::ty::TyCtx, Vec<Body>) {
+pub(super) fn program_bodies(src: &str) -> (crate::ty::TyCtx, Vec<Body>) {
     let mut checked = crate::frontend::check_allowing_unsafe(src);
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);
     let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
@@ -196,7 +196,7 @@ fn the_mixed_return_fixture_reaches_the_all_return_ownership_check_not_buf_leave
         let body = bodies.iter().find(|b| b.name == name).unwrap();
         let sums = Summaries::default();
         assert!(!make_ctx(body, &tcx, None, &sums).buf_leaves(body), "{name} must not be rejected by buf_leaves");
-        assert!(super::run(body, &tcx, None, &sums).0.is_empty(), "{name} must not be rejected by the verifier");
+        assert!(super::check(body, &tcx, &sums).expect("certified").is_empty(), "{name} must not be rejected by the verifier");
         assert!(buf_summary(body, &tcx, &sums).is_none(), "{name}");
     }
 }
@@ -1310,19 +1310,18 @@ var j = 0\n        while (j < 2) {{\n            val parent: ArenaRef<Parent> = 
 if val (x = escaped) {{\n            x.child.next = node\n        }}\n        i = i + 1\n    }}\n    return node.value\n}}\n")
 }
 
-/// The fixpoint in-state of every reached block (`fixpoint` steps each block last from its final in-state).
+/// The fixpoint in-state of every reached block.
 fn block_states(cx: &Ctx<'_>) -> HashMap<usize, S> {
-    let rec = std::cell::RefCell::new(HashMap::new());
-    fixpoint(
+    let sol = certify::solve(
         S::default(),
+        &|bi| cx.succs(bi),
         &|bi, st, rep| {
-            rec.borrow_mut().insert(bi, st.clone());
-            cx.block(bi, st, rep)
+            cx.block(bi, st, rep);
         },
         &|bi, st| cx.edges(bi, st),
         &join,
     );
-    rec.into_inner()
+    sol.iter().map(|(bi, st)| (bi, st.clone())).collect()
 }
 
 fn local_named(body: &Body, name: &str) -> Local {
@@ -2366,7 +2365,7 @@ const ACTIVE_FIXTURES: &[(&str, &str, bool)] = &[
     ("fresh_in_active_segbuf_open", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_active_segbuf_open.bork"), true),
 ];
 
-fn body_named<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
+pub(super) fn body_named<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
     let mut it = bodies.iter().filter(|b| b.name == name);
     let b = it.next().unwrap_or_else(|| panic!("no body {name}"));
     assert!(it.next().is_none(), "two bodies named {name}");

@@ -1,9 +1,7 @@
-//! The dictionary against the old walk, the old `looks_at_target`, a golden per variant, and the access oracle (`access`).
+//! The event golden per variant, edge checks, and the access oracle (`access`).
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::body::*;
 use super::access::{self, name as path, value as operand, Access, World};
-use super::old;
 use super::*;
 use crate::hir::CaptureMode;
 use crate::ty::{TyCtx, TyId};
@@ -141,102 +139,6 @@ fn product_terms(mut f: impl FnMut(&TermKind)) {
     each_instance(|s, o, o2, d, a| terms(s, o, o2, d, a).iter().for_each(&mut f));
 }
 
-/// Every body of the programs and fixtures, executable and neutral.
-fn corpus(mut f: impl FnMut(&Body)) {
-    fn files(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(d).unwrap().map(|e| e.unwrap().path()) {
-            if e.is_dir() {
-                files(&e, out)
-            } else if e.extension().is_some_and(|x| x == "bork") {
-                out.push(e)
-            }
-        }
-    }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut all = vec![];
-    for d in ["programs/build", "programs/check"] {
-        files(&root.join(d), &mut all)
-    }
-    all.sort();
-    let mut bodies = 0;
-    for p in &all {
-        let mut c = crate::frontend::check(&std::fs::read_to_string(p).unwrap());
-        if !c.is_ok() {
-            continue;
-        }
-        let (Some(h), Some(r)) = (c.hir.take(), c.report.take()) else { continue };
-        let Ok(m) = crate::mono::monomorphize(&h, &mut c.tcx, &r) else { continue };
-        for b in [crate::mir::build::build_program(&m, &c.tcx).ok(), crate::mir::build::build_program_neutral(&m, &c.tcx).ok()].into_iter().flatten().flatten() {
-            bodies += 1;
-            f(&b);
-        }
-    }
-    assert!(bodies > 1000, "the corpus is not being read: {bodies} bodies");
-}
-
-/// What a `Use` names, by address: the same operand, not an equal one.
-fn key(u: Use<'_>) -> (u8, usize) {
-    match u {
-        Use::Def(p) => (0, p as *const _ as usize),
-        Use::Read(p) => (1, p as *const _ as usize),
-        Use::Consume(p) => (2, p as *const _ as usize),
-        Use::Op(o) => (3, o as *const _ as usize),
-        Use::Arena(a) => (4, a as *const _ as usize),
-        Use::Local(l) => (5, l.0 as usize),
-        Use::Region(r) => (6, r.0 as usize),
-    }
-}
-
-fn same_uses_stmt(s: &StmtKind) {
-    let (mut old, mut new) = (vec![], vec![]);
-    s.old_walk(&mut |u| old.push(key(u)));
-    s.walk(&mut |u| new.push(key(u)));
-    assert_eq!(old, new, "{s:?}");
-}
-
-fn same_uses_term(t: &TermKind) {
-    let (mut old, mut new) = (vec![], vec![]);
-    t.old_walk(&mut |u| old.push(key(u)));
-    t.walk(&mut |u| new.push(key(u)));
-    assert_eq!(old, new, "{t:?}");
-}
-
-#[test]
-fn use_is_the_old_walk_on_every_variant_and_shape() {
-    product_stmts(same_uses_stmt);
-    product_terms(same_uses_term);
-}
-
-#[test]
-fn use_is_the_old_walk_on_the_corpus() {
-    corpus(|b| {
-        for k in &b.blocks {
-            k.stmts.iter().for_each(|s| same_uses_stmt(&s.kind));
-            k.term.iter().for_each(|t| same_uses_term(&t.kind));
-        }
-    });
-}
-
-/// Every statement has an event, and every access of an operand or place goes as far as `looks_at_target` said.
-fn depth_as_before(s: &StmtKind) {
-    let looks = old::looks_at_target(s);
-    let mut events = 0;
-    s.events(&mut |e| {
-        events += 1;
-        if let Event::Read { from: Src::Op(_) | Src::Place(_), depth } | Event::Consume { from: Src::Op(_) | Src::Place(_), depth } = e {
-            assert_eq!(depth == Depth::Target, looks, "{s:?}");
-        }
-    });
-    assert!(events > 0, "{s:?}");
-}
-
-#[test]
-fn depth_is_what_looks_at_target_said() {
-    let ty = some_ty();
-    each_instance(|s, o, o2, d, a| stmts(s, o, o2, d, a, ty).iter().for_each(depth_as_before));
-    corpus(|b| b.blocks.iter().flat_map(|k| &k.stmts).for_each(|s| depth_as_before(&s.kind)));
-}
-
 #[test]
 fn every_binding_and_result_is_on_one_edge() {
     product_terms(|t| {
@@ -279,6 +181,7 @@ fn golden_text() -> String {
     for k in stmts(&s, &o, &o2, &d, &ArenaTarget::Current, ty) {
         out += &format!("== {}\n", render(&k));
         k.events(&mut |e| out += &format!("  {}\n", render(&e)));
+        k.walk(&mut |u| out += &format!("  use {}\n", render(&u)));
     }
     for t in terms(&s, &o, &o2, &d, &ArenaTarget::Current) {
         out += &format!("== {}\n", render(&t));
@@ -286,6 +189,7 @@ fn golden_text() -> String {
         for i in 0..t.edge_count() {
             t.edge_events(i, &mut |e| out += &format!("  edge {i}: {}\n", render(&e)));
         }
+        t.walk(&mut |u| out += &format!("  use {}\n", render(&u)));
     }
     out
 }
@@ -840,80 +744,44 @@ pub(in crate::mir) fn typed_product(mut stmt: impl FnMut(&StmtKind), mut term: i
     });
 }
 
+/// Permanent cases replacing the E1 comparison tests against `old.rs`.
 #[test]
-fn field_effects_are_what_they_were() {
-    use crate::mir::lease::{stmt_field_effects, term_direct_field_effects, FieldEffects};
-    let mut named = 0;
+fn classifiers_cover_e1_mutations() {
+    use crate::mir::lease::{read_only_captures, stmt_field_effects, stmt_preserves_fields, FieldEffects};
+    use crate::mir::verify::stmt_takes;
+
+    // `Move` to `*x` is not a class-handle redefinition (`Assign` is).
     typed(|tcx, sums, body| {
-        typed_product(
-            |k| {
-                let now = stmt_field_effects(body, tcx, sums, k);
-                named += usize::from(matches!(&now, FieldEffects::Known(fields) if !fields.is_empty()));
-                assert_eq!(now, old::stmt_field_effects(body, tcx, sums, k), "{k:?}");
-            },
-            |t| assert_eq!(term_direct_field_effects(t, body, tcx, sums), old::term_direct_field_effects(t, body, tcx, sums), "{t:?}"),
-        );
+        if !tcx.is_managed_ref(body.locals[1].ty) && crate::mono::class_instance_name(tcx, tcx.deref_ty(body.locals[1].ty)).is_some() {
+            let deref = place(1, vec![Proj::Deref]);
+            let assign = StmtKind::Assign(deref.clone(), Rvalue::Use(Operand::Copy(place(2, vec![]))));
+            let mov = StmtKind::Move { dst: deref, src: place(2, vec![]) };
+            assert_eq!(stmt_field_effects(body, tcx, sums, &assign), FieldEffects::empty());
+            assert_eq!(stmt_field_effects(body, tcx, sums, &mov), FieldEffects::Unknown);
+        }
     });
-    assert!(named > 0, "no instance writes a field the classifier can name");
-}
 
-#[test]
-fn field_preservation_is_what_it_was() {
-    use crate::mir::lease::{stmt_preserves_fields, term_preserves_fields};
-    let (mut kept, mut lost) = (0, 0);
-    typed(|_, sums, _| {
-        assert!(sums.preserves_field_owners("keep"), "a callee that keeps fields");
-        typed_product(
-            |k| {
-                let now = stmt_preserves_fields(k);
-                *(if now { &mut kept } else { &mut lost }) += 1;
-                assert_eq!(now, old::stmt_preserves_fields(k), "{k:?}");
-            },
-            |t| assert_eq!(term_preserves_fields(t, sums), old::term_preserves_fields(t, sums), "{t:?}"),
-        );
-    });
-    assert!(kept > 0 && lost > 0);
-}
+    // `CopyInto`, `Promote`, projected writes and `Store` do not preserve fields; bare `Assign` does.
+    let (s, d) = (place(1, vec![]), place(2, vec![]));
+    let df = place(2, vec![Proj::Field(0)]);
+    assert!(stmt_preserves_fields(&StmtKind::Assign(d.clone(), Rvalue::Use(Operand::Copy(s.clone())))));
+    for mutating in [
+        StmtKind::CopyInto { dst: d.clone(), src: s.clone(), arena: ArenaTarget::Current },
+        StmtKind::Promote { dst: d.clone(), src: s.clone(), arena: ArenaTarget::Current },
+        StmtKind::Assign(df.clone(), Rvalue::Use(Operand::Copy(s.clone()))),
+        StmtKind::Ref(RefOp::Store { slot: df.clone(), owner: ArenaTarget::Current, value: Operand::Copy(s.clone()), fresh: false, adaptive: false }),
+    ] {
+        assert!(!stmt_preserves_fields(&mutating), "{mutating:?}");
+    }
 
-#[test]
-fn read_only_captures_are_what_they_were() {
-    use crate::mir::lease::read_only_captures;
-    let mut written = [0, 0];
+    // Consuming a capture marks it not read-only; `Rehome keep` reports one take; `Store` takes its value.
     typed(|tcx, _, body| {
         let mut b = body.clone();
-        let at = b.blocks.iter().flat_map(|k| &k.stmts).next().expect("a statement to take the span of").clone();
-        let end = b.blocks.iter().find_map(|k| k.term.clone()).expect("a terminator");
-        b.blocks.truncate(1);
-        b.blocks[0] = Block { stmts: vec![at], term: Some(end) };
-        let (idle, stay) = (StmtKind::CollectionSafepoint, TermKind::Return);
-        let mut check = |b: &Body| {
-            let now = read_only_captures(b, tcx);
-            written.iter_mut().zip(&now).for_each(|(n, ro)| *n += usize::from(!ro));
-            assert_eq!(now, old::read_only_captures(b, tcx), "{:?}", (&b.blocks[0].stmts[0].kind, &b.blocks[0].term));
-        };
-        product_stmts(|k| {
-            (b.blocks[0].stmts[0].kind, b.blocks[0].term.as_mut().unwrap().kind) = (k.clone(), stay.clone());
-            check(&b);
-        });
-        product_terms(|t| {
-            (b.blocks[0].stmts[0].kind, b.blocks[0].term.as_mut().unwrap().kind) = (idle.clone(), t.clone());
-            check(&b);
-        });
+        let tpl = b.blocks.iter().flat_map(|k| &k.stmts).next().unwrap().clone();
+        let ret = b.blocks.iter().find_map(|k| k.term.clone()).unwrap();
+        b.blocks = vec![Block { stmts: vec![Statement { kind: StmtKind::Move { dst: d.clone(), src: s.clone() }, ..tpl }], term: Some(Terminator { kind: TermKind::Return, ..ret }) }];
+        assert!(!read_only_captures(&b, tcx)[0], "Move of capture 0 must mark it written");
     });
-    assert!(written.iter().all(|n| *n > 0), "both captures are written by some instance: {written:?}");
-}
-
-#[test]
-fn what_takes_a_lease_over_is_what_it_was() {
-    use crate::mir::verify::{stmt_takes, term_takes};
-    let mut taken = 0;
-    typed_product(
-        |k| {
-            let now = stmt_takes(k);
-            taken += now.len();
-            assert_eq!(now, old::stmt_takes(k), "{k:?}");
-        },
-        |t| assert_eq!(term_takes(t), old::term_takes(t), "{t:?}"),
-    );
-    assert!(taken > 0);
+    assert_eq!(stmt_takes(&StmtKind::Ref(RefOp::Rehome { dst: d.clone(), owner: ArenaTarget::Current, value: Operand::Move(s.clone()), adaptive: false, keep: true })).len(), 1);
+    assert_eq!(stmt_takes(&StmtKind::Ref(RefOp::Store { slot: d, owner: ArenaTarget::Current, value: Operand::Move(s), fresh: false, adaptive: false })).len(), 1);
 }

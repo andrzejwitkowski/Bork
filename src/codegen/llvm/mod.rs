@@ -74,23 +74,11 @@ pub fn emit_module_from<'ctx>(
             Ok((function.name.as_str(), (value, function)))
         })
         .collect::<Result<Callees, Diagnostic>>()?;
-    // RFC 0008 A5 / #434: what each callee's returned buffer is, for the verifier of every caller.
-    let sums = crate::mir::Summaries::of(bodies.iter().filter_map(|b| b.as_ref().ok()), tcx);
-    for (function, body) in hir.functions.iter().zip(bodies) {
-        let body = body.map_err(mir_error)?;
-        // RFC 0008 8.4 / A5: executable lowering never sees a body the full verifier (structure, Conf, T1) and the
-        // safepoint verifier have not accepted; the collector (M6) relies on both.
-        if let Some(e) = crate::mir::safepoint::verify_executable_with(&body, tcx, &sums).first() {
-            return Err(codegen_error(format!("internal error: invalid MIR for `{}`: {e}", function.name), None));
-        }
-        if !lower::supported(&cx, &callees, function, &body) {
-            return Err(codegen_error(
-                format!("internal error: MIR lowering does not cover `{}` (rerun with BORK_MIR_BACKEND_TRACE=1)", function.name),
-                None,
-            ));
-        }
-        lower::lower_function(&cx, &callees, function, &body)?;
-    }
+    let bodies = bodies.into_iter().collect::<Result<Vec<_>, _>>().map_err(mir_error)?;
+    // RFC 0009 §4: every body passes structure, Conf, T1, placement, SP and certification before any function is lowered.
+    let program = crate::mir::safepoint::verify_program(bodies, tcx)
+        .map_err(|r| codegen_error(format!("internal error: invalid MIR for `{}`: {}", r.function, r.errors[0]), None))?;
+    lower::lower_program(&cx, &callees, &hir.functions, program)?;
     if let Some(debug) = &cx.debug {
         debug.builder.finalize();
         debug::checks::instrument(&cx)?;
@@ -151,7 +139,17 @@ pub fn write_object_with_debug(
         .map_err(|err| format!("failed to write {}: {err}", path.display()))
 }
 
-fn codegen_error(message: String, span: Option<Span>) -> Diagnostic {
+#[cfg(test)]
+pub(crate) fn lower_calls_reset() {
+    lower::LOWER_CALLS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn lower_calls() -> usize {
+    lower::LOWER_CALLS.with(|c| c.get())
+}
+
+pub(super) fn codegen_error(message: String, span: Option<Span>) -> Diagnostic {
     Diagnostic {
         phase: Phase::Codegen,
         severity: Severity::Error,

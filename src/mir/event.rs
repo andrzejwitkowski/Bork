@@ -721,6 +721,4 @@ fn as_edge_use<'a>(e: Event<'a>, f: &mut dyn FnMut(Use<'a>)) {
 #[cfg(test)]
 mod access;
 #[cfg(test)]
-mod old;
-#[cfg(test)]
 pub(super) mod tests;
