@@ -4231,7 +4231,11 @@ impl Ctx<'_> {
                 rep(None, "Conf: a closure environment from a local region is returned".to_string());
             }
             self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
-            self.needs_kept(st, Use::Read(&Place::local(self.body.ret)), true, rep, None);
+            t.kind.events(&mut |e| {
+                if let Event::Read { from: Src::Ret, depth } = e {
+                    self.needs_kept(st, Use::Read(&Place::local(self.body.ret)), depth == Depth::Target, rep, None);
+                }
+            });
             for (l, _) in &st.pending {
                 rep(None, format!("T1: returns with the clone in _{} still waiting for its release registration", l.0));
             }
