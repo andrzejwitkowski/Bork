@@ -55,6 +55,12 @@ pub(crate) struct Work {
     pub plan_rounds: usize,
     pub plan_facts: usize,
     pub plan_walked: usize,
+    /// R3 addressed-capture analysis (#533): edge steps, growths (incl. pv pairs), joins, C3/C4 checks, and max `Lex` targets.
+    pub addr_edges: usize,
+    pub addr_grow: usize,
+    pub addr_joins: usize,
+    pub addr_checks: usize,
+    pub addr_lex_max: usize,
 }
 
 #[cfg(test)]
@@ -70,6 +76,7 @@ thread_local! {
             verify_closures: 0, verify_closure_captures: 0,
             lease_iters: 0,
             plan_rounds: 0, plan_facts: 0, plan_walked: 0,
+            addr_edges: 0, addr_grow: 0, addr_joins: 0, addr_checks: 0, addr_lex_max: 0,
         })
     };
 }

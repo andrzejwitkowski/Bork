@@ -1,21 +1,19 @@
 //! Separation of the mutable fixpoint solver (`Working`), its immutable output (`Solution`),
-//! and the frozen checker (`certify`) implementing C1 and C2 (RFC 0009 §4).
-//!
-//! C3 (cell raises) and C4 (cell-to-cell edges) are the extension boundary for #533:
-//! E2a has no shared cells, so `certify` checks flow states and edges only.
+//! and the frozen checker (`certify`) implementing C1, C2, C3, and C4 (RFC 0009 §4, #533).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 
 use super::super::body::{BlockId, Operand, TermKind};
+use super::addressed;
+use super::calls::{self, BufEffects, merge_writes};
 use super::{
     body_field_effects, body_preserves_field_owners, buf_result, cap_result,
     captures_refs_only_ok, compute_contained_fields, fold_outs, has_by_address_capture, is_exportable,
-    is_ret_in_sink, join, program_index, read_only_captures, ref_result, sig_of, BlockOut,
+    is_ret_in_sink, program_index, read_only_captures, ref_result, sig_of, BlockOut,
     ContainedEvidence, Ctx, FieldEffects, Found, ObsSt, Own, Report, Summaries, S,
 };
-use super::calls::BufEffects;
 use super::super::body::Body;
 use crate::ty::TyCtx;
 
@@ -55,6 +53,8 @@ impl<S> Solution<S> {
 pub(in crate::mir) enum Rule {
     C1,
     C2,
+    C3,
+    C4,
     C5,
 }
 
@@ -122,7 +122,12 @@ pub(super) fn check_body_c5(
     outs: BTreeMap<usize, BlockOut>,
 ) -> Option<Uncertified> {
     let name = body.name.as_str();
-    let (rets, refs, caps, fx, all_in_sink, _) = fold_outs(outs, None);
+    let (rets, refs, caps, fx, all_in_sink, writes, _) = fold_outs(outs, None);
+    if let Some(exp) = sums.closure_writes.get(name) {
+        if !is_closure || !calls::covers(exp, &writes) {
+            return Some(c5_err(format!("closure_writes contract for `{name}` is not confirmed")));
+        }
+    }
     if let Some(&exp) = sums.buf.get(name) {
         if buf_result(body, tcx, sums, &rets) != Some(exp) {
             return Some(c5_err(format!("buf contract for `{name}` is not confirmed")));
@@ -191,6 +196,7 @@ pub(in crate::mir) fn check_program_c5(
         .or_else(|| check_keys(&unique, sums.effects.keys(), "effects"))
         .or_else(|| check_keys(&unique, sums.adapts.entries().keys(), "adapts"))
         .or_else(|| check_keys(&unique, &sums.captures_refs_only, "captures_refs_only"))
+        .or_else(|| check_keys(&unique, sums.closure_writes.keys(), "closure_writes"))
         .or_else(|| check_keys(&unique, sums.sigs.keys(), "sigs"))
         .or_else(|| check_keys(&unique, sums.env_modes.keys(), "env_modes"))
         .or_else(|| check_keys(&unique, sums.read_only_captures.keys(), "read_only_captures"))
@@ -218,7 +224,7 @@ pub(in crate::mir) fn check_program_c5(
         if let Some(c) = closure_bodies.iter().find(|&&c| !sums.adapts.get(c).is_some_and(BTreeSet::is_empty)) {
             return fail(c, format!("closures_keep is set but closure `{c}` does not prove empty adapts"));
         }
-        if let Some((n, _)) = unique.iter().find(|(_, b)| has_by_address_capture(b, tcx)) {
+        if let Some((n, _)) = unique.iter().find(|(_, b)| has_by_address_capture(b, tcx, sums)) {
             return fail(n, format!("closures_keep is set but `{n}` captures a handle by address"));
         }
     }
@@ -374,20 +380,26 @@ fn pop_queue(
     queue.pop_front()
 }
 
-/// Checks C1 and C2 from an immutable [`Solution`] and collects diagnostics and (when `collect_outs` is true) [`BlockOut`]
-/// once per reachable block. States outside the reachable CFG are ignored; the checker never modifies or repairs `sol`.
+/// Checks C1, C2, C3, and C4 from an immutable [`Solution`] and collects diagnostics (including addressed-capture
+/// escapes and body-end adaptive findings even when `collect_outs` is false). Never modifies or repairs `sol`.
 pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: bool) -> Result<LocallyChecked, Uncertified> {
     let err = |rule, b: usize, to: Option<BlockId>, what: String| Uncertified { rule, at: BlockId(b as u32), to, what };
+    let join_fn = |a: &S, b: &S| cx.addressed.join(a, b);
     let Some(x0) = sol.get(0) else {
         return Err(err(Rule::C1, 0, None, "missing entry state".into()));
     };
-    if !leq(entry, x0, &join) {
+    if !leq(entry, x0, &join_fn) {
         return Err(err(Rule::C1, 0, None, "entry state is not covered by solution".into()));
     }
+    // Derive C4 edges directly from `Event::Expose` and `sums.closure_writes`, never from `cx.addressed`.
+    let c4_edges = addressed::edges_of(cx.body, cx.tcx, cx.sums);
     let mut reach = BTreeSet::from([0usize]);
     let mut todo = vec![0usize];
     let mut found = Vec::new();
     let mut outs: BTreeMap<usize, BlockOut> = BTreeMap::new();
+    let mut escapes = BTreeMap::new();
+    let mut adaptive = BTreeMap::new();
+    let mut any_adap_open = false;
     while let Some(b) = todo.pop() {
         let Some(x) = sol.get(b) else {
             return Err(err(Rule::C2, b, None, "reachable block has no state".into()));
@@ -395,19 +407,51 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
         if let Err(why) = shape(x) {
             return Err(err(Rule::C2, b, None, why));
         }
+        let mut entry_writes = calls::Writes::new();
+        if x.addr_open {
+            for &(a, v) in &c4_edges {
+                count!(addr_checks, 1);
+                match cx.addressed.check_edge(x, a, v) {
+                    Ok(true) => cx.judge_edge(x, a, v, &mut escapes, &mut adaptive, &mut entry_writes),
+                    Ok(false) => {}
+                    Err(()) => return Err(err(Rule::C4, b, None, format!("edge _{} -> _{} is not closed at block entry", a.0, v.0))),
+                }
+            }
+        }
         let mut st = x.clone();
-        // #533 extension point (C3): shared-cell raises during replay will be checked here without writing.
-        let out = cx.block(b, &mut st, &mut |si, m| found.push((BlockId(b as u32), si, m)));
+        let mut out = cx.block(b, &mut st, &mut |si, m| found.push((BlockId(b as u32), si, m)));
         if let Err(why) = shape(&st) {
             return Err(err(Rule::C2, b, None, why));
         }
+        escapes.extend(std::mem::take(&mut out.escapes));
+        for (l, at) in std::mem::take(&mut out.adaptive) {
+            adaptive.entry(l).or_insert(at);
+        }
+        for (v, raw) in std::mem::take(&mut out.raises) {
+            count!(addr_checks, 1);
+            if !cx.addressed.fact_of(&st, v).is_some_and(|dst| cx.addressed.fact_leq(&raw, &dst)) {
+                return Err(err(Rule::C3, b, None, format!("raise to _{} is not held at block exit", v.0)));
+            }
+            cx.judge(v, &raw.tg, &mut escapes, &mut adaptive, &mut out.writes);
+        }
+        merge_writes(&mut out.writes, &entry_writes);
+        if st.addr_open {
+            for &(a, v) in &c4_edges {
+                count!(addr_checks, 1);
+                match cx.addressed.check_edge(&st, a, v) {
+                    Ok(true) => cx.judge_edge(&st, a, v, &mut escapes, &mut adaptive, &mut out.writes),
+                    Ok(false) => {}
+                    Err(()) => return Err(err(Rule::C4, b, None, format!("edge _{} -> _{} is not closed at block exit", a.0, v.0))),
+                }
+            }
+        }
+        any_adap_open |= st.addr_open && st.adap_open;
         let succs = cx.succs(b);
         let edge_outs = cx.edges(b, &st);
         if edge_outs.len() != succs.len() {
             return Err(err(Rule::C2, b, None, format!("edges returned {} entries for {} successors", edge_outs.len(), succs.len())));
         }
         let term = cx.body.blocks[b].term.as_ref().map(|t| &t.kind);
-        // #533 extension point (C4): cell-to-cell edges derived from E1 events will be checked after this loop.
         for (i, (n, e)) in succs.into_iter().zip(edge_outs).enumerate() {
             let Some(e) = e else {
                 if term.is_some_and(|t| ruled_out(&st, t, i)) {
@@ -419,7 +463,7 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
             let Some(xn) = sol.get(ni) else {
                 return Err(err(Rule::C2, b, Some(n), "successor has no state".into()));
             };
-            if !leq(e.as_ref(), xn, &join) {
+            if !leq(e.as_ref(), xn, &join_fn) {
                 return Err(err(Rule::C2, b, Some(n), "edge output is not covered by successor state".into()));
             }
             if reach.insert(ni) {
@@ -429,6 +473,16 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
         if collect_outs {
             outs.insert(b, out);
         }
+    }
+    if any_adap_open {
+        for (l, at) in adaptive {
+            if !cx.inside_every_scope(l) {
+                escapes.entry((l, Own::AnyScoped)).or_insert(at);
+            }
+        }
+    }
+    for ((l, t), at) in escapes {
+        found.push((at, None, cx.format_escape(l, t)));
     }
     found.sort_by_key(|d| d.0 .0);
     Ok(LocallyChecked { found, outs })
@@ -463,6 +517,8 @@ pub(super) struct SolverFault {
     pub(super) skip_feasible_switch_edge: bool,
     pub(super) drop_edge_entry: bool,
     pub(super) reverse_leq: bool,
+    pub(super) skip_edge_close: bool,
+    pub(super) drop_addr_grow: bool,
     pub(super) only_phase: Option<Phase>,
     pub(super) only_body: Option<&'static str>,
 }
@@ -478,6 +534,8 @@ thread_local! {
         skip_feasible_switch_edge: false,
         drop_edge_entry: false,
         reverse_leq: false,
+        skip_edge_close: false,
+        drop_addr_grow: false,
         only_phase: None,
         only_body: None,
     }) };

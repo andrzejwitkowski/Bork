@@ -1,0 +1,852 @@
+//! Targeted unit and integration tests for #533 (E2b) PR 3: R3 lattice laws, weaker-root
+//! propagation, `Pv::Many`, `Lex`/`scoped` limits, `Writes` algebra, C3/C4/C5 certification,
+//! Phase C rollback, `can_reuse`, queue-order independence, and `Own::SlotHome` (U2).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::addressed::{edges_of, normalize_pv_for, Addressed, WriteVal, MAX_ADDR};
+use super::buf_tests::{body_named, program_bodies};
+use super::calls::{covers, CaptureWrite, Writes};
+use super::certify::{
+    self, fault_guard, order_guard, rollbacks, rollbacks_reset, QueueOrder, Rule, SolverFault,
+};
+use super::ends::{End, Ends};
+use super::*;
+use crate::mir::safepoint::{verify_executable_with, verify_program, verify_with_contracts};
+
+fn by_sink() -> Root {
+    Root::By(BTreeSet::from([Own::Sink]))
+}
+
+fn scope_nth(body: &mut Body, class: &str, k: usize) -> Local {
+    let arena = body
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .filter_map(|s| match &s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { class: c }, arena: ArenaTarget::Fresh(n), .. } if c == class => Some(Local(*n)),
+            _ => None,
+        })
+        .nth(k)
+        .unwrap_or_else(|| panic!("no arena #{k} for {class} in {}", body.name));
+    for s in body.blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()) {
+        if let StmtKind::ArenaCreateDynamic { dst, parent, scoped } = &mut s.kind {
+            if *dst == arena {
+                *parent = ArenaTarget::Current;
+                *scoped = true;
+            }
+        }
+    }
+    arena
+}
+
+fn owner_current(body: &mut Body, k: usize) {
+    let mut stores = body.blocks.iter_mut().flat_map(|b| b.stmts.iter_mut()).filter_map(|s| match &mut s.kind {
+        StmtKind::Ref(RefOp::Store { owner: owner @ ArenaTarget::Home(_), .. }) => Some(owner),
+        _ => None,
+    });
+    *stores.nth(k).expect("a store owned by home(x)") = ArenaTarget::Current;
+}
+
+fn local_named(body: &Body, name: &str) -> Local {
+    Local(body.locals.iter().position(|l| l.name.as_deref() == Some(name)).unwrap_or_else(|| panic!("no local `{name}`")) as u32)
+}
+
+fn single_ref_edge_ctx(src: &str) -> (TyCtx, Vec<Body>, Summaries, Local, Local, Local) {
+    let (tcx, bodies) = program_bodies(src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let main = body_named(&bodies, "main");
+    let (a, v, n) = (local_named(main, "a"), local_named(main, "v"), local_named(main, "n"));
+    (tcx, bodies, sums, a, v, n)
+}
+
+// --- Final addendum §1: weaker root of the same target
+
+#[test]
+fn a_weaker_root_of_the_same_target_reaches_what_a_closure_copies_it_to() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(7)\n\
+    var a: ArenaRef<N> = n\n\
+    var v: ArenaRef<N> = n\n\
+    val f = { -> v = a }\n\
+    f()\n\
+    if val x = v {\n\
+        return x.id\n\
+    }\n\
+    return 0\n\
+}\n";
+    let (tcx, bodies, sums, a, v, _) = single_ref_edge_ctx(src);
+    let main = body_named(&bodies, "main");
+    let cx = make_ctx(main, &tcx, None, &sums);
+    let arena = main
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .find_map(|s| match s.kind {
+            StmtKind::ArenaCreateDynamic { dst, .. } => Some(dst),
+            _ => None,
+        })
+        .expect("dynamic arena for N");
+
+    let mk_state = |open: bool, a_root: Root, v_root: Root| {
+        let mut st = S::default();
+        st.addr_open = open;
+        st.refs.insert(a, BTreeSet::from([Own::Dyn(arena)]));
+        st.refs.insert(v, BTreeSet::from([Own::Dyn(arena)]));
+        st.pv.insert(a, Pv::of_pairs(Some(BTreeMap::from([(arena, a_root)]))));
+        st.pv.insert(v, Pv::of_pairs(Some(BTreeMap::from([(arena, v_root)]))));
+        st
+    };
+
+    // Open path has `a = v = {n}` protected by `Sink`; closed path has `a = {n}` unrooted.
+    let open = mk_state(true, by_sink(), by_sink());
+    let closed = mk_state(false, Root::Unrooted, by_sink());
+    let joined = cx.addressed.join(&open, &closed);
+    assert_eq!(joined.pv[&v], Pv::of_pairs(Some(BTreeMap::from([(arena, Root::Unrooted)]))), "weaker root must propagate to v");
+
+    // SP rejects a payload handle derived from `v` after the weaker root reaches it; with `Sink` on both paths, it stays protected.
+    let x_obj = Local(main.locals.iter().position(|d| tcx.holds_object(d.ty) && !tcx.is_managed_ref(d.ty)).expect("non-Ref payload local") as u32);
+    let mut sp_st = joined.clone();
+    sp_st.pv.insert(x_obj, joined.pv[&v].clone());
+    let mut sp_bad = Vec::new();
+    cx.sp_check(&sp_st, &BTreeSet::from([x_obj]), "call", &mut |_, m| sp_bad.push(m), None);
+    let both_rooted = cx.addressed.join(&open, &mk_state(false, by_sink(), by_sink()));
+    let mut sp_ok_st = both_rooted.clone();
+    sp_ok_st.pv.insert(x_obj, both_rooted.pv[&v].clone());
+    let mut sp_ok = Vec::new();
+    cx.sp_check(&sp_ok_st, &BTreeSet::from([x_obj]), "call", &mut |_, m| sp_ok.push(m), None);
+    assert!(sp_bad.iter().any(|m| m.contains("has no protected strong root")), "{sp_bad:?}");
+    assert!(sp_ok.is_empty(), "{sp_ok:?}");
+
+    // A handcrafted `Solution` keeping stronger `pv(v)` while `pv(a)` is `Unrooted` fails C4.
+    let mut synth = main.clone();
+    let tpl = synth.blocks[0].term.as_ref().unwrap().clone();
+    synth.blocks = vec![Block { stmts: vec![], term: Some(Terminator { kind: TermKind::Return, ..tpl }) }];
+    // Keep one closure statement so `edges_of` sees `a -> v`.
+    let cl_stmt = main.blocks.iter().flat_map(|b| &b.stmts).find(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))).unwrap().clone();
+    synth.blocks[0].stmts.push(cl_stmt);
+    let cx_c4 = make_ctx(&synth, &tcx, None, &sums);
+    let entry = mk_state(true, Root::Unrooted, by_sink());
+    let mut sol = certify::solve(entry.clone(), &|i| cx_c4.succs(i), &|_, _, _| {}, &|i, s| cx_c4.edges(i, s), &|x, y| cx_c4.addressed.join(x, y));
+    sol.insert_for_test(0, entry.clone());
+    let err = certify::certify(&cx_c4, &entry, &sol, false).err().expect("stronger pv(v) must fail C4");
+    assert_eq!(err.rule, Rule::C4, "{err:?}");
+}
+
+#[test]
+fn grow_always_adds_unknown_end_even_without_growth() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(1)\n\
+    var a: ArenaRef<N> = n\n\
+    var v: ArenaRef<N> = n\n\
+    val f = { -> v = a }\n\
+    f()\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx, bodies, sums, _, v, _) = single_ref_edge_ctx(src);
+    let cx = make_ctx(body_named(&bodies, "main"), &tcx, None, &sums);
+    let lex = Own::Lex(RegionId(0));
+    let mut st = S::default();
+    st.refs.insert(v, BTreeSet::from([lex]));
+    st.carrier.insert(v, BTreeSet::from([End::Arena(lex), End::Pin(Local(5))]));
+    st.pv.insert(v, Pv::of_pairs(Some(BTreeMap::new())));
+    let same = WriteVal { tg: BTreeSet::from([lex]), old: BTreeSet::new(), pairs: Some(BTreeMap::new()) };
+    assert!(!cx.addressed.grow(&mut st, v, &same), "identical fact must report no growth");
+    assert!(st.carrier[&v].contains(&End::Arena(Own::AnyScoped)), "unknown_end must still be added: {:?}", st.carrier[&v]);
+    assert!(st.carrier[&v].contains(&End::Pin(Local(5))), "existing Pin must survive");
+}
+
+#[test]
+fn an_old_instance_mark_crosses_a_join() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(1)\n\
+    var a: ArenaRef<N> = n\n\
+    var v: ArenaRef<N> = n\n\
+    val f = { -> v = a }\n\
+    f()\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx, bodies, sums, a, v, _) = single_ref_edge_ctx(src);
+    let main = body_named(&bodies, "main");
+    let cx = make_ctx(main, &tcx, None, &sums);
+    let d = main.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match s.kind { StmtKind::ArenaCreateDynamic { dst, .. } => Some(dst), _ => None }).unwrap();
+
+    // Closed path has `a` with `ref_old = {d}` and `Root::Old(None)`; open path has `a = v = {d}` current.
+    let mut open = S::default();
+    open.addr_open = true;
+    for l in [a, v] {
+        open.refs.insert(l, BTreeSet::from([Own::Dyn(d)]));
+        open.pv.insert(l, Pv::of_pairs(Some(BTreeMap::from([(d, by_sink())]))));
+    }
+    let mut closed = S::default();
+    closed.refs.insert(a, BTreeSet::from([Own::Dyn(d)]));
+    closed.ref_old.insert(a, BTreeSet::from([d]));
+    closed.pv.insert(a, Pv::of_pairs(Some(BTreeMap::from([(d, Root::Old(None))]))));
+
+    let joined = cx.addressed.join(&open, &closed);
+    assert!(joined.ref_old.get(&v).is_some_and(|s| s.contains(&d)), "ref_old must propagate to v: {:?}", joined.ref_old);
+    assert_eq!(joined.pv[&v], Pv::of_pairs(Some(BTreeMap::from([(d, Root::Old(None))]))));
+
+    // One-sided join where `a` is missing on `open` must also preserve `ref_old` from `closed` and propagate it.
+    let mut open_missing = S::default();
+    open_missing.addr_open = true;
+    open_missing.refs.insert(v, BTreeSet::from([Own::Dyn(d)]));
+    open_missing.pv.insert(v, Pv::of_pairs(Some(BTreeMap::from([(d, by_sink())]))));
+    let joined_one = cx.addressed.join(&open_missing, &closed);
+    assert!(joined_one.ref_old.get(&a).is_some_and(|s| s.contains(&d)), "one-sided ref_old must survive join");
+    assert!(joined_one.ref_old.get(&v).is_some_and(|s| s.contains(&d)), "one-sided ref_old must propagate to v");
+}
+
+#[test]
+fn nine_lexical_targets_are_all_kept_and_scoped_witnesses_cap_at_eight() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(1)\n\
+    var a: ArenaRef<N> = n\n\
+    var v: ArenaRef<N> = n\n\
+    val f = { -> v = a }\n\
+    f()\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx, bodies, sums, _, v, _) = single_ref_edge_ctx(src);
+    let main = body_named(&bodies, "main");
+    let scoped_locals: Vec<Local> = (200..209).map(Local).collect();
+    let mut cx = make_ctx(main, &tcx, None, &sums);
+    let scoped_map: BTreeMap<Local, Option<RegionId>> = scoped_locals.iter().map(|&l| (l, Some(RegionId(0)))).collect();
+    cx.addressed = Addressed::of(main, &tcx, &sums, &scoped_map);
+
+    // 9 lexical targets: none dropped (D1).
+    let mut tg = Tg::new();
+    for r in 0..9 {
+        cx.addressed.add_target(&mut tg, Own::Lex(RegionId(r)));
+    }
+    assert_eq!(tg.len(), 9, "all 9 Lex targets must stay: {tg:?}");
+    assert!(!tg.contains(&Own::AnyScoped));
+
+    // 9 scoped targets: 8 witnesses remain alongside `AnyScoped`.
+    let mut stg = Tg::new();
+    for &s in &scoped_locals {
+        cx.addressed.add_target(&mut stg, Own::Dyn(s));
+    }
+    assert_eq!(stg.iter().filter(|o| matches!(o, Own::Dyn(_))).count(), MAX_ADDR);
+    assert!(stg.contains(&Own::AnyScoped));
+
+    // `fact_leq` agrees with `add_target`: `{S9}` is NOT covered by `{S1, AnyScoped}` (count < 8), IS covered by `{S1..S8, AnyScoped}`.
+    let s9 = WriteVal { tg: BTreeSet::from([Own::Dyn(scoped_locals[8])]), old: BTreeSet::new(), pairs: None };
+    let partial = WriteVal { tg: BTreeSet::from([Own::Dyn(scoped_locals[0]), Own::AnyScoped]), old: BTreeSet::new(), pairs: None };
+    let full = WriteVal { tg: stg, old: BTreeSet::new(), pairs: None };
+    assert!(!cx.addressed.fact_leq(&s9, &partial), "count < 8 must not swallow S9");
+    assert!(cx.addressed.fact_leq(&s9, &full), "8 witnesses + U covers S9");
+
+    // `Ends` (`Pin`, `Gone`) survive open/closed join untouched.
+    let mut open = S::default();
+    open.addr_open = true;
+    open.refs.insert(v, BTreeSet::from([Own::Lex(RegionId(0))]));
+    open.carrier.insert(v, BTreeSet::from([End::Pin(Local(7)), End::Gone(Local(8))]));
+    let mut closed = S::default();
+    closed.refs.insert(v, BTreeSet::from([Own::Lex(RegionId(1))]));
+    closed.carrier.insert(v, BTreeSet::from([End::Arena(Own::Lex(RegionId(1)))]));
+    let joined = cx.addressed.join(&open, &closed);
+    assert_eq!(
+        joined.carrier[&v],
+        BTreeSet::from([End::Pin(Local(7)), End::Gone(Local(8)), End::Arena(Own::Lex(RegionId(1)))])
+    );
+}
+
+#[test]
+fn pv_many_claims_survive_open_grow_join_and_normalize() {
+    let many_true = Pv::Many { claims: true };
+    assert_eq!(normalize_pv_for(many_true.clone(), false), many_true);
+    assert_eq!(normalize_pv_for(many_true.clone(), true), many_true);
+
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(1)\n\
+    var a: ArenaRef<N> = n\n\
+    var v: ArenaRef<N> = n\n\
+    val f = { -> v = a }\n\
+    f()\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx, bodies, sums, a, v, _) = single_ref_edge_ctx(src);
+    let cx = make_ctx(body_named(&bodies, "main"), &tcx, None, &sums);
+
+    let mut open = S::default();
+    open.addr_open = true;
+    open.refs.insert(v, BTreeSet::from([Own::Lex(RegionId(0))]));
+    open.pv.insert(v, Pv::Many { claims: true });
+    let mut closed = S::default();
+    closed.refs.insert(a, BTreeSet::from([Own::Lex(RegionId(0))]));
+    closed.pv.insert(a, Pv::of_pairs(Some(BTreeMap::new())));
+    let joined = cx.addressed.join(&open, &closed);
+    assert_eq!(joined.pv[&v], Pv::Many { claims: true });
+
+    // `grow` on `Many { claims: false }` receiving a dynamic arena promotes `claims` to `true` without leaving `Many`.
+    let mut st = S::default();
+    st.refs.insert(v, BTreeSet::from([Own::Lex(RegionId(0))]));
+    st.pv.insert(v, Pv::Many { claims: false });
+    let grew = cx.addressed.grow(&mut st, v, &WriteVal { tg: BTreeSet::from([Own::Dyn(Local(9))]), old: BTreeSet::new(), pairs: None });
+    assert!(grew);
+    assert_eq!(st.pv[&v], Pv::Many { claims: true });
+}
+
+#[test]
+fn an_edge_is_judged_when_nothing_grows() {
+    // Outer closure already holds `RefArg` for `a` and `v`; inner closure copies `a -> v` without growing `v` in `outer`,
+    // yet `certify` still judges the edge and records `writes` for `v`.
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    var a: ArenaRef<N> = N(1)\n\
+    var v: ArenaRef<N> = a\n\
+    val outer = { ->\n\
+        val f = { -> v = a }\n\
+        f()\n\
+    }\n\
+    outer()\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx, bodies) = program_bodies(src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let outer_name = sums.closure_writes.keys().find(|k| k.ends_with("$closure0")).expect("outer closure summary");
+    assert_eq!(sums.closure_writes[outer_name].get(&1), Some(&CaptureWrite::Targets(BTreeSet::from([RefTarget::Arg(0)]))), "{:?}", sums.closure_writes[outer_name]);
+
+    // Direct check on `main` style body where `a` and `v` already hold the same scoped arena before `{ -> v = a }`.
+    let esc_src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    var v: ArenaRef<N> = None\n\
+    if (true) {\n\
+        val m: ArenaRef<N> = N(1)\n\
+        var a: ArenaRef<N> = m\n\
+        v = a\n\
+        val f = { -> v = a }\n\
+        f()\n\
+    }\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx2, mut bodies2) = program_bodies(esc_src);
+    let main2 = bodies2.iter_mut().find(|b| b.name == "main").unwrap();
+    let sc = scope_nth(main2, "N", 0);
+    owner_current(main2, 0);
+    let sums2 = Summaries::of(&bodies2, &tcx2);
+    let errs = verify_executable_with(body_named(&bodies2, "main"), &tcx2, &sums2);
+    // `main` fails (triggering rollback so `closure_writes` clears to Unknown); also verify with `main$closure0`'s
+    // exact `Targets({Arg(0)})` contract that the non-growing edge reports the specific scoped arena `sc`.
+    assert!(errs.iter().any(|e| e.message.contains("Conf: a closure may store")), "{errs:?}");
+    let mut exact_sums = sums2;
+    let main2 = body_named(&bodies2, "main");
+    let cl_name = bodies2.iter().find(|b| b.name.starts_with("main$")).unwrap().name.clone();
+    let cl_modes = &exact_sums.env_modes[&cl_name];
+    let v_pos = cl_modes.iter().rposition(|m| *m == crate::hir::CaptureMode::ByAddress).expect("v pos");
+    let a_pos = usize::from(v_pos == 0);
+    exact_sums.closure_writes.insert(cl_name, BTreeMap::from([(v_pos, CaptureWrite::Targets(BTreeSet::from([RefTarget::Arg(a_pos)])))]));
+    let exact_errs = verify_executable_with(main2, &tcx2, &exact_sums);
+    assert!(exact_errs.iter().any(|e| e.message.contains("Conf: a closure may store") && e.message.contains(&format!("Dyn(Local({}))", sc.0))), "{exact_errs:?}");
+}
+
+#[test]
+fn leq_changes_neither_side_and_join_is_idempotent_on_random_states() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    val n: ArenaRef<N> = N(1)\n\
+    var a: ArenaRef<N> = n\n\
+    var v: ArenaRef<N> = n\n\
+    val f = { -> v = a }\n\
+    f()\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n";
+    let (tcx, bodies, sums, a, v, _) = single_ref_edge_ctx(src);
+    let main = body_named(&bodies, "main");
+    let d = main.blocks.iter().flat_map(|b| &b.stmts).find_map(|s| match s.kind { StmtKind::ArenaCreateDynamic { dst, .. } => Some(dst), _ => None }).unwrap();
+    let cx = make_ctx(main, &tcx, None, &sums);
+
+    let mut rng = 0x533u64;
+    let mut next = |n: usize| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % n as u64) as usize
+    };
+    let targets = [
+        None,
+        Some(Tg::new()),
+        Some(BTreeSet::from([Own::Dyn(d)])),
+        Some(BTreeSet::from([Own::Lex(RegionId(0))])),
+        Some(BTreeSet::from([Own::AnyScoped])),
+    ];
+    let pvs = [
+        None,
+        Some(Pv::of_pairs(Some(BTreeMap::new()))),
+        Some(Pv::of_pairs(Some(BTreeMap::from([(d, by_sink())])))),
+        Some(Pv::of_pairs(Some(BTreeMap::from([(d, Root::Unrooted)])))),
+        Some(Pv::of_pairs(Some(BTreeMap::from([(d, Root::Old(None))])))),
+        Some(Pv::Many { claims: false }),
+        Some(Pv::Many { claims: true }),
+    ];
+    let mut rand_state = || {
+        let mut st = S::default();
+        st.addr_open = next(2) == 1;
+        for l in [a, v] {
+            if let Some(tg) = targets[next(targets.len())].clone() {
+                let has_u = tg.contains(&Own::AnyScoped);
+                if tg.contains(&Own::Dyn(d)) && next(2) == 1 {
+                    st.ref_old.insert(l, BTreeSet::from([d]));
+                }
+                st.refs.insert(l, tg);
+                if let Some(pv) = pvs[next(pvs.len())].clone() {
+                    st.pv.insert(l, if st.addr_open { normalize_pv_for(pv, has_u) } else { pv });
+                }
+            }
+        }
+        st
+    };
+
+    for _ in 0..400 {
+        let (x, y) = (rand_state(), rand_state());
+        let (x_before, y_before) = (x.clone(), y.clone());
+        let join_fn = |p: &S, q: &S| cx.addressed.join(p, q);
+        let _ = certify::leq(&x, &y, &join_fn);
+        assert!(x == x_before && y == y_before, "leq must not mutate either argument");
+        let xy = cx.addressed.join(&x, &y);
+        // Normalize via self-join once (for open states whose edges were not yet closed).
+        let x_norm = cx.addressed.join(&x, &x);
+        assert!(cx.addressed.join(&x_norm, &x_norm) == x_norm, "join must be idempotent");
+        assert!(certify::leq(&x, &xy, &join_fn) && certify::leq(&y, &xy, &join_fn), "join must be an upper bound");
+    }
+}
+
+// --- U3: full `Writes` algebra
+
+#[test]
+fn writes_algebra_covers_every_join_and_covers_cell() {
+    use CaptureWrite::{InHome, Targets, Unknown};
+    let empty = Targets(BTreeSet::new());
+    let b_set = Targets(BTreeSet::from([RefTarget::Arg(0)]));
+    let a_set = Targets(BTreeSet::from([RefTarget::Arg(0), RefTarget::Arg(1)]));
+    let c_set = Targets(BTreeSet::from([RefTarget::Arg(2)]));
+    let join_pair = |x: &Option<CaptureWrite>, y: &Option<CaptureWrite>| match (x, y) {
+        (None, other) | (other, None) => other.clone(),
+        (Some(a), Some(b)) => {
+            let mut m = a.clone();
+            m.join(b.clone());
+            Some(m)
+        }
+    };
+    let cases = [None, Some(empty.clone()), Some(b_set.clone()), Some(InHome), Some(Unknown)];
+    let expected: [[Option<CaptureWrite>; 5]; 5] = [
+        [None, Some(empty.clone()), Some(b_set.clone()), Some(InHome), Some(Unknown)],
+        [Some(empty.clone()), Some(empty.clone()), Some(b_set.clone()), Some(Unknown), Some(Unknown)],
+        [Some(b_set.clone()), Some(b_set.clone()), Some(b_set.clone()), Some(Unknown), Some(Unknown)],
+        [Some(InHome), Some(Unknown), Some(Unknown), Some(InHome), Some(Unknown)],
+        [Some(Unknown), Some(Unknown), Some(Unknown), Some(Unknown), Some(Unknown)],
+    ];
+    for (i, row) in expected.iter().enumerate() {
+        for (j, want) in row.iter().enumerate() {
+            assert_eq!(&join_pair(&cases[i], &cases[j]), want, "join ({i}, {j})");
+        }
+    }
+    // >8 targets widens to Unknown.
+    let mut eight = Targets((0..MAX_ADDR).map(RefTarget::Arg).collect());
+    eight.join(Targets(BTreeSet::from([RefTarget::Arg(MAX_ADDR)])));
+    assert_eq!(eight, Unknown);
+
+    // Entire 5x5 coverage matrix (rows = contract, cols = recomputed; absent key = Never).
+    let to_map = |w: &Option<CaptureWrite>| w.clone().map(|v| BTreeMap::from([(0usize, v)])).unwrap_or_default();
+    let cover_want = [
+        [true, false, false, false, false],
+        [true, true, false, false, false],
+        [true, true, true, false, false],
+        [true, false, false, true, false],
+        [true, true, true, true, true],
+    ];
+    for (i, row) in cover_want.iter().enumerate() {
+        for (j, &want) in row.iter().enumerate() {
+            assert_eq!(covers(&to_map(&cases[i]), &to_map(&cases[j])), want, "covers ({i}, {j})");
+        }
+    }
+    assert!(covers(&BTreeMap::from([(0, a_set.clone())]), &BTreeMap::from([(0, b_set)])));
+    assert!(!covers(&BTreeMap::from([(0, a_set)]), &BTreeMap::from([(0, c_set)])));
+}
+
+#[test]
+fn writes_distinguishes_absent_contract_never_none_branch_and_partial_unknown() {
+    // `None` on one branch and `n` on the other -> `Targets({Arg(n)})`; `Targets(∅)` alone opens state and removes `oid`.
+    let src = "class N { id: i32 }\n\
+fun branch_write(flag: bool): i32 {\n\
+    val n: ArenaRef<N> = N(7)\n\
+    var w: ArenaRef<N> = None\n\
+    val f = { ->\n\
+        if (flag) {\n\
+            w = None\n\
+        } else {\n\
+            w = n\n\
+        }\n\
+    }\n\
+    f()\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n\
+fun none_only(): i32 {\n\
+    var w: ArenaRef<N> = N(5)\n\
+    val f = { -> w = None }\n\
+    f()\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { return branch_write(false) + none_only() }\n";
+    let (tcx, bodies) = program_bodies(src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let bw = sums.closure_writes.keys().find(|k| k.starts_with("branch_write$")).expect("branch_write closure");
+    let no = sums.closure_writes.keys().find(|k| k.starts_with("none_only$")).expect("none_only closure");
+    let bw_pos = sums.env_modes[bw].iter().rposition(|m| *m == crate::hir::CaptureMode::ByAddress).expect("w capture");
+    assert_eq!(sums.closure_writes[bw].get(&bw_pos), Some(&CaptureWrite::Targets(BTreeSet::from([RefTarget::Arg(1)]))), "{:?}", sums.closure_writes[bw]);
+    assert_eq!(sums.closure_writes[no].get(&0), Some(&CaptureWrite::Targets(BTreeSet::new())), "None-only must be Targets(empty), not Never: {:?}", sums.closure_writes[no]);
+
+    // Partial unknown: capture `u` gets `Unknown`, capture `z` still keeps `Targets(empty)`.
+    let part_src = "class N { id: i32 }\n\
+fun mk(): ArenaRef<N> { return N(3) }\n\
+fun main(): i32 {\n\
+    var u: ArenaRef<N> = None\n\
+    var z: ArenaRef<N> = None\n\
+    val f = { ->\n\
+        u = mk()\n\
+        z = None\n\
+    }\n\
+    f()\n\
+    return 0\n\
+}\n";
+    let (tcx_p, bodies_p) = program_bodies(part_src);
+    let sums_p = Summaries::of(&bodies_p, &tcx_p);
+    let cl_p = sums_p.closure_writes.keys().find(|k| k.starts_with("main$")).expect("partial closure");
+    let vals: BTreeSet<String> = sums_p.closure_writes[cl_p].values().map(|w| format!("{w:?}")).collect();
+    assert_eq!(vals, BTreeSet::from(["Unknown".to_string(), "Targets({})".to_string()]), "{:?}", sums_p.closure_writes[cl_p]);
+
+    // Absent whole contract is treated as `Unknown` (refused beside unrelated scoped arena).
+    let abs_src = "class N { id: i32 }\n\
+class Other { id: i32 }\n\
+fun use(a: ArenaRef<N>): i32 { return if val x = a { x.id } else { 0 } }\n\
+fun main(): i32 {\n\
+    val o: ArenaRef<Other> = Other(1)\n\
+    var w: ArenaRef<N> = None\n\
+    val f = { -> w = None }\n\
+    f()\n\
+    return use(w)\n\
+}\n";
+    let (tcx2, bodies2) = program_bodies(abs_src);
+    let mut empty_sums = Summaries::of(&bodies2, &tcx2);
+    empty_sums.closure_writes.clear();
+    let errs = verify_executable_with(body_named(&bodies2, "main"), &tcx2, &empty_sums);
+    assert!(errs.iter().any(|e| e.message.contains("Conf: a Ref that may point into scoped arena")), "absent contract must fail closed as Unknown: {errs:?}");
+    let real_sums = Summaries::of(&bodies2, &tcx2);
+    assert!(verify_executable_with(body_named(&bodies2, "main"), &tcx2, &real_sums).is_empty(), "Targets(empty) alone beside scoped passes");
+}
+
+#[test]
+fn ret_origin_fresh_is_never_trusted_as_fresh_free() {
+    let src = "class N { id: i32 }\n\
+fun mk(): ArenaRef<N> { return N(7) }\n\
+fun main(): i32 {\n\
+    var w: ArenaRef<N> = None\n\
+    val f = { -> w = mk() }\n\
+    f()\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n";
+    let (tcx, mut bodies) = program_bodies(src);
+    for t in bodies.iter_mut().flat_map(|b| b.blocks.iter_mut()).filter_map(|b| b.term.as_mut()) {
+        if let TermKind::Call { callee, ret_origin, .. } = &mut t.kind {
+            if callee == "mk" {
+                *ret_origin = RetOrigin::Fresh;
+            }
+        }
+    }
+    let sums = Summaries::of(&bodies, &tcx);
+    let cl = sums.closure_writes.keys().find(|k| k.starts_with("main$")).expect("closure");
+    // `mk` has no unscoped `ref_results` proof (it returns an `ArenaRef` without `ResultSink` rehome), so `RetOrigin::Fresh` must NOT yield `FreshFree`.
+    assert_eq!(sums.closure_writes[cl].get(&0), Some(&CaptureWrite::Unknown), "{:?}", sums.closure_writes[cl]);
+}
+
+// --- C3 / C4 / C5, rollback, `can_reuse`, frozen independence, queue orders
+
+#[test]
+fn c3_and_c4_reject_broken_solver_and_c4_uses_independent_edges() {
+    let src = "class N { id: i32 }\n\
+fun branch(flag: bool): i32 {\n\
+    var a: ArenaRef<N> = None\n\
+    var v: ArenaRef<N> = None\n\
+    if (flag) {\n\
+        val m: ArenaRef<N> = N(1)\n\
+        a = m\n\
+    } else {\n\
+        val n: ArenaRef<N> = N(2)\n\
+        a = n\n\
+        val f = { -> v = a }\n\
+        f()\n\
+    }\n\
+    return if val x = v { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { return branch(true) }\n";
+    let (tcx, bodies) = program_bodies(src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let main = body_named(&bodies, "branch");
+    let edges = edges_of(main, &tcx, &sums);
+    assert!(!edges.is_empty(), "fixture must have an independent C4 edge");
+
+    {
+        let _g = fault_guard(SolverFault { skip_edge_close: true, ..Default::default() });
+        let err = verify_program(bodies.clone(), &tcx).err().expect("skip_edge_close must fail");
+        assert!(matches!(err.errors[0].message.as_str(), m if m.contains("(C2)") || m.contains("(C4)")), "{err:?}");
+    }
+    {
+        let _g = fault_guard(SolverFault { drop_addr_grow: true, ..Default::default() });
+        let err = verify_program(bodies.clone(), &tcx).err().expect("drop_addr_grow must fail C3");
+        assert!(err.errors[0].message.contains("(C3)"), "{err:?}");
+    }
+
+    // `certify::leq` uses `addressed.join` (which disagrees with `super::join` on one-sided ref and open/closed joins).
+    let cx = make_ctx(main, &tcx, None, &sums);
+    let (a, v) = (local_named(main, "a"), local_named(main, "v"));
+    let mut open = S::default();
+    open.addr_open = true;
+    open.refs.insert(a, BTreeSet::from([Own::Lex(RegionId(0))]));
+    let mut closed = S::default();
+    closed.refs.insert(v, BTreeSet::from([Own::Lex(RegionId(0))]));
+    assert!(!certify::leq(&closed, &open, &|x, y| cx.addressed.join(x, y)));
+    assert!(certify::leq(&open, &open, &|x, y| cx.addressed.join(x, y)));
+}
+
+#[test]
+fn c5_rejects_bad_closure_writes_and_rollback_discards_dependent_facts() {
+    let src = "class N { id: i32 }\n\
+fun writer(): i32 {\n\
+    var w: ArenaRef<N> = None\n\
+    val f = { -> w = None }\n\
+    f()\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { return writer() }\n";
+    let (tcx, bodies) = program_bodies(src);
+    let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("valid");
+    let cl = sums.closure_writes.keys().next().expect("closure_writes entry").clone();
+    assert!(verify_with_contracts(bodies.clone(), &tcx, &sums, ev.as_ref()).is_ok());
+
+    // Forged `Never` when body stores `None`.
+    let mut bad = sums.clone();
+    bad.closure_writes.insert(cl.clone(), Writes::new());
+    let err = verify_with_contracts(bodies.clone(), &tcx, &bad, ev.as_ref()).err().expect("Never must fail C5");
+    assert!(err.errors[0].message.contains("(C5)") && err.errors[0].message.contains("closure_writes"), "{err:?}");
+
+    // Forged `InHome` when body stores `None`.
+    let mut bad_home = sums.clone();
+    bad_home.closure_writes.insert(cl.clone(), BTreeMap::from([(0, CaptureWrite::InHome)]));
+    let err = verify_with_contracts(bodies.clone(), &tcx, &bad_home, ev.as_ref()).err().expect("InHome must fail C5");
+    assert!(err.errors[0].message.contains("(C5)") && err.errors[0].message.contains("closure_writes"), "{err:?}");
+
+    // Non-closure key in `closure_writes`.
+    let mut bad_key = sums.clone();
+    bad_key.closure_writes.insert("writer".into(), Writes::new());
+    let err = verify_with_contracts(bodies.clone(), &tcx, &bad_key, ev.as_ref()).err().expect("non-closure key must fail C5");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    // Unknown key in `closure_writes`.
+    let mut bad_missing = sums.clone();
+    bad_missing.closure_writes.insert("nonexistent".into(), Writes::new());
+    let err = verify_with_contracts(bodies.clone(), &tcx, &bad_missing, ev.as_ref()).err().expect("unknown key must fail C5");
+    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+
+    // Rollback when another body fails Phase C while `closure_writes` is non-empty: `closure_writes` and `closures_keep` are cleared.
+    let rb_src = "class N { id: i32 }\n\
+fun writer(): i32 {\n\
+    var w: ArenaRef<N> = None\n\
+    val f = { -> w = None }\n\
+    f()\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n\
+fun bad(): i32 {\n\
+    val a: ArenaRef<N> = N(1)\n\
+    return if val x = a { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { return writer() + bad() }\n";
+    let (rb_tcx, mut rb_bodies) = program_bodies(rb_src);
+    let bad_b = rb_bodies.iter_mut().find(|b| b.name == "bad").unwrap();
+    scope_nth(bad_b, "N", 0);
+    for s in bad_b.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::RegisterStrongRoot { owner, .. } = &mut s.kind {
+            *owner = ArenaTarget::Root;
+        }
+    }
+    rollbacks_reset();
+    let (rb_sums, rb_ev) = Summaries::of_checked(&rb_bodies, &rb_tcx).expect("certifies");
+    assert_eq!(rollbacks(), 1, "rollback must fire when closure_writes is non-empty");
+    assert!(rb_sums.closure_writes.is_empty(), "rollback must discard closure_writes");
+    assert!(!rb_sums.closures_keep, "rollback must discard closures_keep");
+    assert!(rb_ev.is_none());
+}
+
+#[test]
+fn adaptive_escape_reported_in_verify_executable_with() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    var w: Ref<N> = None\n\
+    if (true) {\n\
+        val m: ArenaRef<N> = N(1)\n\
+        val f = { -> w = m }\n\
+        f()\n\
+    }\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n";
+    let (tcx, mut bodies) = program_bodies(src);
+    let main = bodies.iter_mut().find(|b| b.name == "main").unwrap();
+    scope_nth(main, "N", 0);
+    let sums = Summaries::of(&bodies, &tcx);
+    let errs = verify_executable_with(body_named(&bodies, "main"), &tcx, &sums);
+    assert!(errs.iter().any(|e| e.message.contains("Conf: a closure may store")), "{errs:?}");
+}
+
+#[test]
+fn queue_orders_agree_on_r3_cases() {
+    let sources = [
+        include_str!("../../../docs/mir/data/569/programs/s7_block.bork"),
+        include_str!("../../../docs/mir/data/569/programs/s7_closure.bork"),
+        include_str!("../../../docs/mir/data/569/programs/rev_write.bork"),
+        include_str!("../../../docs/mir/data/569/programs/rev_write_nested.bork"),
+        include_str!("../../../docs/mir/data/569/programs/p4_none.bork"),
+        include_str!("../../../docs/mir/data/569/programs/d3.bork"),
+        include_str!("../../../docs/mir/data/569/programs/b_vec.bork"),
+    ];
+    let orders = [QueueOrder::Fifo, QueueOrder::Lifo, QueueOrder::Random(1), QueueOrder::Random(2), QueueOrder::Random(3), QueueOrder::Random(4), QueueOrder::Random(5)];
+    for (idx, src) in sources.iter().enumerate() {
+        let (tcx, bodies) = program_bodies(src);
+        let mut baseline = None;
+        for order in orders {
+            let _g = order_guard(order);
+            let res = verify_program(bodies.clone(), &tcx).map(|_| ()).map_err(|r| (r.function, r.errors));
+            match &baseline {
+                None => baseline = Some(res),
+                Some(b) => assert_eq!(&res, b, "case {idx} order {order:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn frozen_ignores_the_solver_and_does_not_mutate_solution() {
+    let src = "class N { id: i32 }\n\
+fun main(): i32 {\n\
+    var w: ArenaRef<N> = None\n\
+    if (true) {\n\
+        val m: ArenaRef<N> = N(1)\n\
+        val f = { -> w = m }\n\
+        f()\n\
+    }\n\
+    return if val x = w { x.id } else { 0 }\n\
+}\n";
+    let (tcx, mut bodies) = program_bodies(src);
+    scope_nth(bodies.iter_mut().find(|b| b.name == "main").unwrap(), "N", 0);
+    let sums = Summaries::of(&bodies, &tcx);
+    let main = body_named(&bodies, "main");
+    let cx = make_ctx(main, &tcx, None, &sums);
+    let entry = entry_state(&cx);
+    let sol = certify::solve(entry.clone(), &|i| cx.succs(i), &|i, s, r| { cx.block(i, s, r); }, &|i, s| cx.edges(i, s), &|a, b| cx.addressed.join(a, b));
+    let before: Vec<(usize, S)> = sol.iter().map(|(i, s)| (i, s.clone())).collect();
+    let res1 = certify::certify(&cx, &entry, &sol, false).expect("certified").into_parts().0;
+    let res2 = certify::certify(&cx, &entry, &sol, false).expect("certified").into_parts().0;
+    let after: Vec<(usize, S)> = sol.iter().map(|(i, s)| (i, s.clone())).collect();
+    assert!(before == after, "certify must never mutate Solution");
+    assert_eq!(res1, res2);
+    assert!(res1.iter().any(|(_, _, m)| m.contains("Conf: a closure may store")), "{res1:?}");
+}
+
+// --- U2: Own::SlotHome
+
+#[test]
+fn slot_home_is_distinct_from_param_and_body_region_across_all_consumers() {
+    // Capture homed variables (`Ref`, `String`, array, callable) and a non-homed object (`N`).
+    let src = "class N { id: i32 }\n\
+fun mk_cb(): () -> i32 { return { -> 1 } }\n\
+fun use_all(): i32 {\n\
+    var r: ArenaRef<N> = None\n\
+    val s: String = \"hi\"\n\
+    val arr: [i32; 2] = [1, 2]\n\
+    val cb: () -> i32 = mk_cb()\n\
+    val obj = N(7)\n\
+    val f = { ->\n\
+        r = None\n\
+        val _s = s\n\
+        val _a = arr[0]\n\
+        val _c = cb()\n\
+        obj.id\n\
+    }\n\
+    return f()\n\
+}\n\
+fun main(): i32 { return use_all() }\n";
+    let (tcx, bodies) = program_bodies(src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let cl = bodies.iter().find(|b| b.name.starts_with("use_all$")).expect("closure body");
+    let cx = make_ctx(cl, &tcx, None, &sums);
+
+    let args: Vec<(usize, Local)> = cl.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).take(cl.env_modes.len()).enumerate().map(|(i, (li, _))| (i, Local(li as u32))).collect();
+    assert!(!args.is_empty());
+    let mut saw_homed = 0;
+    let mut saw_object = 0;
+    let mut st = entry_state(&cx);
+    for (i, l) in args {
+        let ty = cl.local(l).unwrap().ty;
+        let id = cx.ident(&ArenaTarget::Home(l), RegionId(0), &st);
+        if tcx.is_homed(ty) {
+            saw_homed += 1;
+            assert_ne!(cl.env_modes[i], crate::hir::CaptureMode::ByValue);
+            assert_eq!(id, Ident::Cur(Own::SlotHome(l)), "homed capture {i} ({:?}) must be SlotHome", cl.env_modes[i]);
+            assert_eq!(cx.resolve(&ArenaTarget::Home(l), RegionId(0), &st), None, "resolve(Home) stays None");
+            assert!(cx.names_current_instance(&st, &ArenaTarget::Home(l), RegionId(0)));
+            assert_eq!(cx.outlives(&Tg::new(), &Ends::from([End::Arena(Own::SlotHome(l))]), RegionId(0)), None);
+            assert!(!cx.in_scope(Own::SlotHome(l), RegionId(0)));
+            assert_eq!(cx.scoped_parent(Own::SlotHome(l)), None);
+            // `chain` accepts `SlotHome` as a valid caller root end owner.
+            st.rooted.insert(Local(90), Own::SlotHome(l));
+            assert_eq!(Ctx::chain(&st, Local(90), &mut BTreeSet::new()), Some(BTreeSet::from([Own::SlotHome(l)])));
+            // `adapt` treats `SlotHome` as unknown caller arena (`None`).
+            cx.adapt(&mut st, &BTreeSet::from([Own::SlotHome(l)]));
+            assert!(cx.cur.borrow().fx.adapts.contains(&None));
+            // `ObservationRegister` in `Home(l)` is rejected.
+            let mut obs_st = S::default();
+            obs_st.obs.insert(Local(50), Obs { born: BTreeSet::from([RegionId(0)]), target: Tg::new(), st: BTreeSet::from([ObsSt::Pinned]) });
+            let mut msgs = Vec::new();
+            let reg = Statement { span: Default::default(), node: None, kind: StmtKind::ObservationRegister { arena: ArenaTarget::Home(l), obs: Local(50) }, debug: None, region: RegionId(0) };
+            cx.stmt(&mut obs_st, &reg, 999, 0, &mut |_, m| msgs.push(m));
+            assert!(msgs.iter().any(|m| m.contains("can outlive the slot")), "{msgs:?}");
+            // `SlotHome` never enters `f`, `refs`, `placed`, or contracts (via `ArenaOf` or `Call` `ResultSink`).
+            let mut ao_st = S::default();
+            let mut gens = Vec::new();
+            cx.intrinsic(&mut ao_st, Some(&Place::local(Local(0))), IntrinsicOp::ArenaOf, &[], Some(&ArenaTarget::Home(l)), RegionId(0), 998, &mut |_, _| {}, 0, &mut gens, &mut Vec::new(), &mut Vec::new());
+            assert!(gens.iter().all(|g| !matches!(g.own, Some(Own::SlotHome(_)))), "ArenaOf must not store SlotHome in f");
+            let mut sink_sums = sums.clone();
+            sink_sums.ret_in_sink.insert("mk_obj".into());
+            let mut call_body = cl.clone();
+            let tpl = call_body.blocks[0].term.as_ref().unwrap().clone();
+            let obj_dst = call_body.locals.iter().enumerate().find_map(|(li, d)| (tcx.holds_object(d.ty) && !tcx.is_managed_ref(d.ty)).then_some(Local(li as u32))).unwrap();
+            call_body.blocks = vec![Block {
+                stmts: vec![],
+                term: Some(Terminator {
+                    kind: TermKind::Call { callee: "mk_obj".into(), args: vec![], hidden: vec![ArenaTarget::Home(l)], dest: Place::local(obj_dst), target: None, ret_borrows: vec![], vec_method: None, ret_origin: RetOrigin::Unknown },
+                    ..tpl
+                }),
+            }];
+            let call_cx = make_ctx(&call_body, &tcx, None, &sink_sums);
+            let mut call_st = entry_state(&call_cx);
+            call_cx.block(0, &mut call_st, &mut |_, _| {});
+            assert!(!matches!(call_st.f.get(&obj_dst), Some(Own::SlotHome(_))), "Call hidden=[Home(l)] must not store SlotHome in f");
+            assert!(!call_st.placed.contains(&obj_dst), "Call hidden=[Home(l)] must not mark placed");
+            assert!(call_st.refs.values().all(|tg| !tg.contains(&Own::SlotHome(l))), "SlotHome must never enter refs");
+            assert_eq!(cx.ref_target_of(&st, Own::SlotHome(l)), None);
+            assert_eq!(cx.cap_target_of(Own::SlotHome(l)), None);
+        } else if tcx.holds_object(ty) {
+            saw_object += 1;
+            assert!(!matches!(id, Ident::Cur(Own::SlotHome(_))), "object capture reads home from handle, not SlotHome");
+        }
+    }
+    assert!(saw_homed >= 3 && saw_object >= 1, "saw_homed={saw_homed} saw_object={saw_object}");
+
+    // Distinct `SlotHome`s are never provably disjoint; buffer `identity` rejects `SlotHome`.
+    assert!(!super::storage::provably_disjoint(Own::SlotHome(Local(1)), Own::SlotHome(Local(2))));
+    assert_eq!(super::calls::prove_owner(&BTreeSet::from([super::storage::Store::Known(BufKey::Site(1))]), Some(Own::SlotHome(Local(1))), Some(Own::SlotHome(Local(1))), super::calls::OwnerReq::Strict), Err(super::calls::OwnerReqFailure::OwnerUnknown));
+}
