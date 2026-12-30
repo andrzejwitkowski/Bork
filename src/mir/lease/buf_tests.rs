@@ -1310,19 +1310,18 @@ var j = 0\n        while (j < 2) {{\n            val parent: ArenaRef<Parent> = 
 if val (x = escaped) {{\n            x.child.next = node\n        }}\n        i = i + 1\n    }}\n    return node.value\n}}\n")
 }
 
-/// The fixpoint in-state of every reached block (`fixpoint` steps each block last from its final in-state).
+/// The fixpoint in-state of every reached block.
 fn block_states(cx: &Ctx<'_>) -> HashMap<usize, S> {
-    let rec = std::cell::RefCell::new(HashMap::new());
-    fixpoint(
+    let sol = certify::solve(
         S::default(),
+        &|bi| cx.succs(bi),
         &|bi, st, rep| {
-            rec.borrow_mut().insert(bi, st.clone());
             cx.block(bi, st, rep);
         },
         &|bi, st| cx.edges(bi, st),
         &join,
     );
-    rec.into_inner()
+    sol.keys().map(|bi| (bi, sol.get(bi).unwrap().clone())).collect()
 }
 
 fn local_named(body: &Body, name: &str) -> Local {

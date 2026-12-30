@@ -217,12 +217,18 @@ pub fn verify_executable(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify_executable`] with the program's buffer-result summaries (#434); the codegen gate and `--emit-mir` use this.
 pub fn verify_executable_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let errors = super::verify::verify_with(body, tcx, sums);
-    if errors.is_empty() {
-        verify_safepoints_with(body, tcx, sums)
-    } else {
-        errors
+    let mut errors = super::verify::check_structure(body, tcx, sums);
+    if !errors.is_empty() {
+        return errors;
     }
+    let live = live_points(body, tcx);
+    let (sp_found, lease_found): (Vec<_>, Vec<_>) = super::lease::check_sp(body, tcx, &live, sums).into_iter().partition(|(_, _, m)| m.starts_with("SP:"));
+    if !lease_found.is_empty() {
+        return lease_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }).collect();
+    }
+    errors = placement(body);
+    errors.extend(sp_found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }));
+    errors
 }
 
 pub fn verify_executable_or_panic(body: &Body, tcx: &TyCtx, sums: &super::Summaries) {

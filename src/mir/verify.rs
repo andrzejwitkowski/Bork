@@ -210,6 +210,15 @@ pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
 pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
+    run_verifier(body, tcx, sums, true)
+}
+
+/// Structural, env-home, path and value checks without running the lease pass.
+pub(super) fn check_structure(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
+    run_verifier(body, tcx, sums, false)
+}
+
+fn run_verifier(body: &Body, tcx: &TyCtx, sums: &super::Summaries, run_lease: bool) -> Vec<VerifyError> {
     let mut v = Verifier {
         body,
         tcx,
@@ -219,7 +228,7 @@ pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<Ver
         agreed: Agreed::new(),
         seen_moved: std::collections::HashSet::new(),
     };
-    v.run();
+    v.run(run_lease);
     v.errors
 }
 
@@ -355,7 +364,7 @@ impl Verifier<'_> {
         self.errors.push(VerifyError { block, stmt, message: message.into() });
     }
 
-    fn run(&mut self) {
+    fn run(&mut self, run_lease: bool) {
         let body = self.body;
         if body.blocks.is_empty() {
             self.err(None, None, "body has no blocks");
@@ -408,7 +417,7 @@ impl Verifier<'_> {
         if self.errors.is_empty() {
             self.check_values();
         }
-        if self.errors.is_empty() {
+        if run_lease && self.errors.is_empty() {
             for (b, si, m) in super::lease::check(self.body, self.tcx, self.sums) {
                 self.err(Some(b), si, m);
             }

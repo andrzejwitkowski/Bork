@@ -17,11 +17,15 @@
 //! Limits: facts do not cross a call (a `Buf` argument or a call result has no owner and is rejected where one is needed;
 //! a `Ref` result is unknown).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+#[cfg(test)]
+use std::collections::{HashMap, VecDeque};
 
 use super::body::*;
 use super::event::{as_use, ArenaEvent, At, By, Callee, Cell, Depth, Event, LeaseOp, ObserveEvent, Of, Slot, Src, WriteKind};
 
+mod certify;
 mod storage;
 mod calls;
 mod ends;
@@ -46,54 +50,8 @@ use crate::ty::{TyCtx, TyData, TyId};
 
 /// Receives `(statement, message)` for each violation; the statement is `None` for the terminator.
 type Report<'a> = dyn FnMut(Option<usize>, String) + 'a;
-/// The state on each outgoing edge of a block.
-type Edges<S> = Vec<(BlockId, S)>;
 /// `(block, statement, message)`.
 pub(super) type Found = Vec<(BlockId, Option<usize>, String)>;
-
-/// A forward fixpoint from the entry block (unreachable blocks are never analysed): `step` advances a block's state,
-/// `edges` gives the state on each outgoing edge, `join` merges two states at a block entry. Returns the violations
-/// of the settled states, once per block in order.
-fn fixpoint<S: Clone + PartialEq>(
-    entry: S,
-    step: &dyn Fn(usize, &mut S, &mut Report),
-    edges: &dyn Fn(usize, &S) -> Edges<S>,
-    join: &dyn Fn(&S, &S) -> S,
-) -> Found {
-    fixpoint_outs(entry, step, edges, join).0
-}
-
-fn fixpoint_outs<S: Clone + PartialEq, O>(
-    entry: S,
-    step: &dyn Fn(usize, &mut S, &mut Report) -> O,
-    edges: &dyn Fn(usize, &S) -> Edges<S>,
-    join: &dyn Fn(&S, &S) -> S,
-) -> (Found, BTreeMap<usize, O>) {
-    let mut at: HashMap<usize, S> = HashMap::from([(0, entry)]);
-    let mut work = VecDeque::from([0usize]);
-    while let Some(bi) = work.pop_front() {
-        count!(lease_iters, 1);
-        let mut st = at[&bi].clone();
-        step(bi, &mut st, &mut |_, _| {});
-        for (next, edge) in edges(bi, &st) {
-            let n = next.0 as usize;
-            let merged = at.get(&n).map_or(edge.clone(), |old| join(old, &edge));
-            if at.get(&n) != Some(&merged) {
-                at.insert(n, merged);
-                work.push_back(n);
-            }
-        }
-    }
-    let mut reached: Vec<usize> = at.keys().copied().collect();
-    reached.sort_unstable();
-    let mut found = Vec::new();
-    let mut outs = BTreeMap::new();
-    for bi in reached {
-        let mut st = at[&bi].clone();
-        outs.insert(bi, step(bi, &mut st, &mut |si, m| found.push((BlockId(bi as u32), si, m))));
-    }
-    (found, outs)
-}
 
 /// A stable arena identity.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -2170,10 +2128,13 @@ fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePo
             entry.caps_param_opaque.insert(local);
         }
     }
-    let (found, outs) = fixpoint_outs(entry, &|bi, st, rep| cx.block(bi, st, rep), &|bi, st| cx.edges(bi, st), &join);
+    let sol = certify::solve(entry, &|bi| cx.succs(bi), &|bi, st, rep| { cx.block(bi, st, rep); }, &|bi, st| cx.edges(bi, st), &join);
+    let mut found = Vec::new();
     let (mut rets, mut refs, mut caps, mut fx) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BufEffects::default());
     let mut audit = collect_audit.then(FieldAudit::default);
-    for (bi, out) in outs {
+    for bi in sol.keys() {
+        let mut st = sol.get(bi).expect("key in solution").clone();
+        let out = cx.block(bi, &mut st, &mut |si, m| found.push((BlockId(bi as u32), si, m)));
         fx.join(&out.fx);
         if let Some(r) = out.ret {
             rets.insert(bi, r.buf);
@@ -6282,27 +6243,32 @@ impl Ctx<'_> {
 
     // --- control flow ---
 
-    /// The state on each outgoing edge. A switch on an `absent` flag splits the observation's states: `1` is absent
-    /// (no pin), `0` present. An edge the state rules out is infeasible and is not followed.
-    fn edges(&self, bi: usize, st: &S) -> Edges<S> {
+    fn succs(&self, bi: usize) -> Vec<BlockId> {
+        self.body.blocks[bi].term.as_ref().map_or_else(Vec::new, |t| t.kind.successors())
+    }
+
+    /// One entry per position of `successors()`, in order: `Some(state)` for a feasible edge, `None` for one
+    /// the observation flag rules out.
+    fn edges<'s>(&self, bi: usize, st: &'s S) -> Vec<Option<Cow<'s, S>>> {
         let Some(term) = &self.body.blocks[bi].term else { return Vec::new() };
-        let TermKind::Switch { value: Operand::Copy(v) | Operand::Move(v), cases, otherwise } = &term.kind else {
-            return term.kind.successors().into_iter().map(|t| (t, st.clone())).collect();
+        let plain = || vec![Some(Cow::Borrowed(st)); term.kind.edge_count()];
+        let TermKind::Switch { value: Operand::Copy(v) | Operand::Move(v), cases, otherwise: _ } = &term.kind else {
+            return plain();
         };
         let Some(obs) = v.is_bare().then(|| st.flag.get(&v.local).copied()).flatten() else {
-            return term.kind.successors().into_iter().map(|t| (t, st.clone())).collect();
+            return plain();
         };
         let refine = |absent: bool| {
             let mut g = st.clone();
             let o = g.obs.get_mut(&obs)?;
             o.st.remove(&if absent { ObsSt::Pinned } else { ObsSt::NoPin });
-            (!o.st.is_empty()).then_some(g)
+            (!o.st.is_empty()).then_some(Cow::Owned(g))
         };
-        let mut out = Vec::new();
-        for (c, t) in cases {
-            out.extend(refine(*c != 0).map(|g| (*t, g)));
+        let mut out = Vec::with_capacity(cases.len() + 1);
+        for (c, _) in cases {
+            out.push(refine(*c != 0));
         }
-        out.extend(refine(cases.iter().all(|(c, _)| *c == 0)).map(|g| (*otherwise, g)));
+        out.push(refine(cases.iter().all(|(c, _)| *c == 0)));
         out
     }
 }
