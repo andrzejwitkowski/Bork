@@ -136,3 +136,9 @@ fun main(): i32 { return branch(true) }\n";
     });
     assert!(errs.iter().any(|m| m.contains("Conf: a closure may store") && m.contains("scoped arena")), "{errs:?}");
 }
+
+#[test]
+fn closure_writes_captured_ref_fixture_is_accepted() {
+    let src = include_str!("fixtures/closure_writes/closure_writes_captured_ref.bork");
+    assert!(findings_with(src, |_| {}).is_empty());
+}
