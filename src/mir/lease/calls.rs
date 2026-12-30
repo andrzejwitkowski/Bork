@@ -81,6 +81,10 @@ impl Contracts {
         &self.0
     }
 
+    pub(super) fn into_entries(self) -> BTreeMap<String, BTreeSet<Option<usize>>> {
+        self.0
+    }
+
     /// One operation that looks at `_entries` entries.
     fn touch(&self, _entries: usize) {
         count!(contract_ops, 1);

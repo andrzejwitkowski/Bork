@@ -163,7 +163,7 @@ fn the_production_fixpoint_ends_in_a_state_that_holds_every_edge() {
             &|bi, st| vec![Some(Cow::Borrowed(st)); g[bi].1.len()],
             &join,
         );
-        let last: States = sol.keys().map(|bi| (bi, sol.get(bi).unwrap().clone())).collect();
+        let last: States = sol.iter().map(|(bi, st)| (bi, st.clone())).collect();
         replay(cx, &g, &entry(6, 7), &last);
         assert!(last.values().any(|st| st.pv.values().any(|v| matches!(v, Pv::Many { .. }))), "the graph no longer reaches `Many`");
         let (watched, at) = solve(cx, &g, entry(6, 7), Order::Fifo);
@@ -230,7 +230,7 @@ fn the_analysis_of_a_program_ends_in_a_state_that_holds_every_edge() {
         &|bi, st| cx.edges(bi, st),
         &join,
     );
-    let last: States = sol.keys().map(|bi| (bi, sol.get(bi).unwrap().clone())).collect();
+    let last: States = sol.iter().map(|(bi, st)| (bi, st.clone())).collect();
     for (bi, st) in &last {
         let mut st = st.clone();
         let mut found = Vec::new();

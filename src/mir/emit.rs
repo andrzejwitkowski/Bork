@@ -15,10 +15,7 @@ pub fn emit_mir(checked: &CheckResult) -> Result<String, Vec<Diagnostic>> {
     let mut tcx = checked.tcx.clone();
     let mono = monomorphize(hir, &mut tcx, report)?;
     let bodies = build_program(&mono, &tcx).map_err(|e| vec![diagnostic(e)])?;
-    let program = verify_program(bodies, &tcx).unwrap_or_else(|r| {
-        let list: Vec<String> = r.errors.iter().map(|e| e.to_string()).collect();
-        panic!("internal compiler error: invalid MIR for `{}`:\n  {}\n{}", r.function, list.join("\n  "), r.dump);
-    });
+    let program = verify_program(bodies, &tcx).unwrap_or_else(|r| r.panic());
     let mut out = String::new();
     for body in program.bodies() {
         out.push_str(&print_body(body, &tcx));

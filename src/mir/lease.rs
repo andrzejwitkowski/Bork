@@ -779,16 +779,13 @@ pub(super) fn site_bases(body: &Body) -> Vec<u32> {
 }
 
 pub(super) fn check(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Result<Found, certify::Uncertified> {
-    let checked = run_certified(body, tcx, None, sums, sums.effects.contains_key(&body.name), false)?;
-    Ok(checked.into_parts().0)
+    Ok(run_certified(body, tcx, None, sums, sums.effects.contains_key(&body.name), false, false)?.into_parts().0)
 }
 
-/// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call, keeping non-`SP:`
-/// and `SP:` findings apart from the same certified run.
-pub(super) fn check_split(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints, sums: &Summaries) -> Result<(Found, Found), certify::Uncertified> {
-    let checked = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false)?;
-    let (found, sp_found, _) = checked.into_parts();
-    Ok((found, sp_found))
+/// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call from one certified run.
+/// The caller (`safepoint.rs`) partitions `SP:` messages from the rest.
+pub(super) fn check_split(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints, sums: &Summaries) -> Result<Found, certify::Uncertified> {
+    Ok(run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false, false)?.into_parts().0)
 }
 
 /// What a class instance is called where facts about its fields are kept (`Summaries::key`): instances that some flow of the program takes for each
@@ -1165,20 +1162,59 @@ fn callee_first_sccs(unique: &BTreeMap<&str, &Body>) -> Vec<Vec<String>> {
     comps
 }
 
-/// Subset of `effect_only` read while collecting Phase B audits (`contained_fields` evidence).
-#[derive(Clone, Debug, Default)]
-pub(in crate::mir) struct PhaseBPremises {
-    pub(super) field_effects: BTreeMap<String, FieldEffects>,
-    pub(super) adapts: BTreeMap<String, BTreeSet<Option<usize>>>,
-    pub(super) field_preserving: BTreeSet<String>,
-    pub(super) ret_in_sink: BTreeSet<String>,
-}
-
 /// Phase B audits and premises kept only until `verify_with_contracts` checks `contained_fields`.
 #[derive(Clone, Debug)]
 pub(in crate::mir) struct ContainedEvidence {
     audits: BTreeMap<String, BTreeMap<usize, BlockAudit>>,
-    premises: PhaseBPremises,
+    field_effects: BTreeMap<String, FieldEffects>,
+    adapts: BTreeMap<String, BTreeSet<Option<usize>>>,
+    field_preserving: BTreeSet<String>,
+    ret_in_sink: BTreeSet<String>,
+}
+
+fn is_ret_in_sink(body: &Body, has_ret: bool, all_in_sink: bool) -> bool {
+    body.abi.result_sink && has_ret && all_in_sink
+}
+
+fn is_exportable(rets: &BTreeMap<usize, Option<BufResult>>, refs: &BTreeMap<usize, Option<BTreeSet<RefTarget>>>, is_closure: bool) -> bool {
+    !rets.is_empty() && !refs.is_empty() && !is_closure
+}
+
+fn captures_refs_only_ok(body: &Body, tcx: &TyCtx, sums: &Summaries) -> bool {
+    !may_capture_arena_ref(body, tcx, &sums.read_only_captures) && calls_in_body(body).iter().all(|c| sums.captures_refs_only.contains(*c))
+}
+
+fn has_by_address_capture(body: &Body, tcx: &TyCtx) -> bool {
+    body.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(_, r) if captures_handle_by_address(body, tcx, r)))
+}
+
+type FoldedOuts = (
+    BTreeMap<usize, Option<BufResult>>,
+    BTreeMap<usize, Option<BTreeSet<RefTarget>>>,
+    BTreeMap<usize, Option<BTreeSet<RefTarget>>>,
+    BufEffects,
+    bool,
+    Option<FieldAudit>,
+);
+
+fn fold_outs(outs: BTreeMap<usize, BlockOut>, mut audit: Option<FieldAudit>) -> FoldedOuts {
+    let (mut rets, mut refs, mut caps, mut fx, mut all_in_sink) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BufEffects::default(), true);
+    for (bi, out) in outs {
+        fx.join(&out.fx);
+        if let Some(r) = out.ret {
+            rets.insert(bi, r.buf);
+            refs.insert(bi, r.refs);
+            caps.insert(bi, r.caps);
+            all_in_sink &= r.in_sink;
+            if let Some(a) = &mut audit {
+                a.ret_sink.insert(bi, r.in_sink);
+            }
+        }
+        if let (Some(a), Some(ba)) = (&mut audit, out.audit) {
+            a.by_block.insert(bi, ba);
+        }
+    }
+    (rets, refs, caps, fx, all_in_sink, audit)
 }
 
 fn program_index<'a>(bodies: &[&'a Body]) -> (BTreeMap<&'a str, &'a Body>, BTreeSet<&'a str>, bool) {
@@ -1207,21 +1243,13 @@ pub(super) fn check_body_and_c5(
     live: &super::safepoint::LivePoints,
     sums: &Summaries,
     is_closure: bool,
-) -> Result<(Found, Found, Option<certify::Uncertified>), certify::Uncertified> {
-    let checked = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false)?;
-    let c5 = certify::check_body_c5(body, tcx, sums, is_closure, checked.outs());
-    let (found, sp_found, _) = checked.into_parts();
-    Ok((found, sp_found, c5))
+) -> Result<(Found, Option<certify::Uncertified>), certify::Uncertified> {
+    let (found, outs) = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false, true)?.into_parts();
+    let c5 = certify::check_body_c5(body, tcx, sums, is_closure, outs);
+    Ok((found, c5))
 }
 
-pub(super) fn check_program_c5(
-    bodies: &[Body],
-    tcx: &TyCtx,
-    sums: &Summaries,
-    evidence: Option<&ContainedEvidence>,
-) -> Option<(String, certify::Uncertified)> {
-    certify::check_program_c5(bodies, tcx, sums, evidence)
-}
+pub(super) use certify::{check_program_c5, Uncertified};
 
 impl Summaries {
     pub fn of<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Summaries {
@@ -1256,7 +1284,7 @@ impl Summaries {
         // Check `field_effects` helper on `effect_only` without cloning for production callers.
         for scc in &sccs {
             effect_only.captures_refs_only.extend(scc.iter().cloned());
-            if scc.iter().any(|m| may_capture_arena_ref(unique[m.as_str()], tcx, &effect_only.read_only_captures) || calls_in_body(unique[m.as_str()]).iter().any(|c| !effect_only.captures_refs_only.contains(*c))) {
+            if scc.iter().any(|m| !captures_refs_only_ok(unique[m.as_str()], tcx, &effect_only)) {
                 for m in scc {
                     effect_only.captures_refs_only.remove(m);
                 }
@@ -1283,7 +1311,7 @@ impl Summaries {
         let mut ret_in_sink = BTreeSet::new();
         if all_names_unique {
             #[cfg(test)]
-            let _phase = certify::PhaseGuard::enter(certify::Phase::PhaseB);
+            let _phase = certify::phase_guard(certify::Phase::PhaseB);
             for scc in &sccs {
                 let is_rec = scc.len() != 1 || calls_in_body(unique[scc[0].as_str()]).contains(&scc[0].as_str());
                 let mut runs = Vec::new();
@@ -1315,13 +1343,13 @@ impl Summaries {
                         effect_only.adapts.insert(m, fx.adapts.clone());
                     }
                     let mut had_unproven = false;
-                    let can_publish = found.is_empty() && !is_rec && (fx.requires.is_empty() || (!rets.is_empty() && !refs.is_empty() && !is_closure));
+                    let can_publish = found.is_empty() && !is_rec && (fx.requires.is_empty() || is_exportable(&rets, &refs, is_closure));
                     if let Some(a) = audit {
                         if can_publish {
                             if body_preserves_field_owners(body, &effect_only) {
                                 effect_only.field_preserving.insert(m.clone());
                             }
-                            if body.abi.result_sink && !a.ret_sink.is_empty() && a.ret_sink.values().all(|&ok| ok) {
+                            if is_ret_in_sink(body, !a.ret_sink.is_empty(), a.ret_sink.values().all(|&ok| ok)) {
                                 effect_only.ret_in_sink.insert(m.clone());
                             }
                         }
@@ -1333,28 +1361,29 @@ impl Summaries {
             }
             ret_in_sink = effect_only.ret_in_sink.clone();
             contained_fields = compute_contained_fields(&audits, &unique, &closure_bodies);
-            let by_address = |b: &Body| b.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(_, r) if captures_handle_by_address(b, tcx, r)));
-            effect_only.closures_keep = closure_bodies.iter().all(|c| effect_only.adapts.get(*c).is_some_and(BTreeSet::is_empty)) && !unique.values().any(|b| by_address(b));
+            effect_only.closures_keep = closure_bodies.iter().all(|c| effect_only.adapts.get(*c).is_some_and(BTreeSet::is_empty)) && !unique.values().any(|b| has_by_address_capture(b, tcx));
         }
         // Phase C: transactional export of all summaries. If ANY body fails verification while `contained_fields` or `ret_in_sink`
         // was non-empty, discard the entire Phase C result and rebuild cleanly without either premise (P0.2: no summary may ever
         // depend on an invalidated premise, regardless of SCC order). Certificate errors always propagate and never trigger a rebuild.
         #[cfg(test)]
-        let _phase = certify::PhaseGuard::enter(certify::Phase::PhaseC);
+        let _phase = certify::phase_guard(certify::Phase::PhaseC);
         let (sums, all_verified) = build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &contained_fields, &ret_in_sink, Some(&phase_b))?;
         if !all_verified && (!contained_fields.is_empty() || !ret_in_sink.is_empty()) {
+            #[cfg(test)]
+            certify::note_rollback();
+            #[cfg(test)]
+            let _rollback = certify::phase_guard(certify::Phase::PhaseCRollback);
             let empty_fields = BTreeSet::new();
             let empty_sink = BTreeSet::new();
             return Ok((build_final_summaries(&sccs, &unique, &closure_bodies, tcx, &effect_only, &empty_fields, &empty_sink, None)?.0, None));
         }
         let evidence = (!contained_fields.is_empty()).then(|| ContainedEvidence {
             audits,
-            premises: PhaseBPremises {
-                field_effects: effect_only.field_effects,
-                adapts: effect_only.adapts.entries().clone(),
-                field_preserving: effect_only.field_preserving,
-                ret_in_sink,
-            },
+            field_effects: effect_only.field_effects,
+            adapts: effect_only.adapts.into_entries(),
+            field_preserving: effect_only.field_preserving,
+            ret_in_sink,
         });
         Ok((sums, evidence))
     }
@@ -1509,7 +1538,7 @@ fn build_final_summaries(
             Some(run) if can_reuse(body, &first_calls, &sums, run) => run.0.clone(),
             _ => run_with(body, tcx, None, &sums, !is_closure).map_err(|u| (name.to_string(), u))?,
         };
-        let exportable = !rets.is_empty() && !refs.is_empty() && !is_closure;
+        let exportable = is_exportable(&rets, &refs, is_closure);
         if !found.is_empty() || (!exportable && !fx.requires.is_empty()) {
             // Re-verify non-exportable bodies with deferral disabled before accepting whole-program premises
             // (PR #490 thread PRRT_kwDOUjWs-c7GifrL).
@@ -2191,21 +2220,22 @@ fn entry_state(cx: &Ctx<'_>) -> S {
     entry
 }
 
-fn run_certified(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> Result<certify::LocallyChecked, certify::Uncertified> {
+fn run_certified(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool, collect_outs: bool) -> Result<certify::LocallyChecked, certify::Uncertified> {
     count!(bodies, 1);
     #[cfg(test)]
     let _body = certify::BodyGuard::enter(&body.name);
     let mut cx = make_ctx(body, tcx, sp, sums);
     cx.collect_audit = collect_audit;
     cx.defer = defer;
+    let entry = entry_state(&cx);
     #[allow(unused_mut)]
-    let mut entry = entry_state(&cx);
+    let mut start = entry.clone();
     #[cfg(test)]
     if certify::active_fault().weaken_entry {
-        entry = S::default();
+        start = S::default();
     }
-    let sol = certify::solve(entry, &|bi| cx.succs(bi), &|bi, st, rep| { cx.block(bi, st, rep); }, &|bi, st| cx.edges(bi, st), &join);
-    certify::certify(&cx, &entry_state(&cx), &sol)
+    let sol = certify::solve(start, &|bi| cx.succs(bi), &|bi, st, rep| { cx.block(bi, st, rep); }, &|bi, st| cx.edges(bi, st), &join);
+    certify::certify(&cx, &entry, &sol, collect_outs)
 }
 
 /// `defer`: a requirement that only a parameter's arena can prove is recorded as a candidate of the contract instead of
@@ -2216,23 +2246,8 @@ fn run_with(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>,
 }
 
 fn run_with_audit(body: &Body, tcx: &TyCtx, sp: Option<&super::safepoint::LivePoints>, sums: &Summaries, defer: bool, collect_audit: bool) -> Result<(Found, BTreeMap<usize, Option<BufResult>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BTreeMap<usize, Option<BTreeSet<RefTarget>>>, BufEffects, Option<FieldAudit>), certify::Uncertified> {
-    let (found, _, outs) = run_certified(body, tcx, sp, sums, defer, collect_audit)?.into_parts();
-    let (mut rets, mut refs, mut caps, mut fx) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BufEffects::default());
-    let mut audit = collect_audit.then(FieldAudit::default);
-    for (bi, out) in outs {
-        fx.join(&out.fx);
-        if let Some(r) = out.ret {
-            rets.insert(bi, r.buf);
-            refs.insert(bi, r.refs);
-            caps.insert(bi, r.caps);
-            if let Some(a) = &mut audit {
-                a.ret_sink.insert(bi, r.in_sink);
-            }
-        }
-        if let (Some(a), Some(ba)) = (&mut audit, out.audit) {
-            a.by_block.insert(bi, ba);
-        }
-    }
+    let (found, outs) = run_certified(body, tcx, sp, sums, defer, collect_audit, true)?.into_parts();
+    let (rets, refs, caps, fx, _, audit) = fold_outs(outs, collect_audit.then(FieldAudit::default));
     Ok((found, rets, refs, caps, fx, audit))
 }
 

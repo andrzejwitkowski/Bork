@@ -2,23 +2,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::buf_tests::{body_named as find_body, program_bodies as build};
 use super::calls::{BufEffects, BufResult};
-use super::certify::{self, FaultGuard, OrderGuard, Phase, QueueOrder, Rule, SolverFault};
+use super::certify::{self, fault_guard, order_guard, rollbacks, rollbacks_reset, Phase, QueueOrder, Rule, SolverFault};
 use super::*;
 use crate::mir::safepoint::{verify_program, verify_safepoints_with, verify_with_contracts};
-use crate::ty::TyCtx;
 
-fn build(src: &str) -> (TyCtx, Vec<Body>) {
-    let mut checked = crate::frontend::check_allowing_unsafe(src);
-    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
-    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
-    let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
-    let bodies = crate::mir::build::build_program(&mono, &checked.tcx).unwrap();
-    (checked.tcx, bodies)
-}
-
-fn find_body<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
-    bodies.iter().find(|b| b.name == name).unwrap_or_else(|| panic!("no body `{name}`"))
+fn expect_c5(bodies: &[Body], tcx: &TyCtx, sums: &Summaries, ev: Option<&ContainedEvidence>, label: &str, needle: &str) {
+    let err = verify_with_contracts(bodies.to_vec(), tcx, sums, ev).err().unwrap_or_else(|| panic!("{label} must fail C5"));
+    assert!(err.errors[0].message.contains("(C5)") && err.errors[0].message.contains(needle), "{label}: {err:?}");
 }
 
 const LOOP_PROG: &str = "class N { id: i32 }\n\
@@ -39,7 +31,7 @@ fun main(): i32 {\n\
 #[test]
 fn an_entry_state_below_the_parameters_is_refused() {
     let (tcx, bodies) = build("class N { id: i32 }\nfun f(x: N): i32 { return x.id }\nfun main(): i32 { return f(N(1)) }\n");
-    let _guard = FaultGuard::set(SolverFault { weaken_entry: true, ..Default::default() });
+    let _guard = fault_guard(SolverFault { weaken_entry: true, ..Default::default() });
     let err = verify_program(bodies, &tcx).err().expect("C1 must reject weakened entry state");
     assert_eq!(err.function, "f");
     assert!(err.errors[0].message.contains("(C1)"), "{err:?}");
@@ -53,7 +45,7 @@ fn broken_solver_mutations_are_rejected_by_c2() {
         ("skip_join", SolverFault { skip_join: true, ..Default::default() }),
         ("skip_first_edge_to_new", SolverFault { skip_first_edge_to_new: true, ..Default::default() }),
     ] {
-        let _guard = FaultGuard::set(fault);
+        let _guard = fault_guard(fault);
         let err = verify_program(bodies.clone(), &tcx).err().unwrap_or_else(|| panic!("{name} must be rejected"));
         assert!(err.errors[0].message.contains("(C2)"), "{name}: {err:?}");
     }
@@ -66,7 +58,7 @@ fn a_lost_edge_is_not_an_infeasible_one() {
         ("drop_edge_entry", SolverFault { drop_edge_entry: true, ..Default::default() }),
         ("skip_feasible_switch_edge", SolverFault { skip_feasible_switch_edge: true, ..Default::default() }),
     ] {
-        let _guard = FaultGuard::set(fault);
+        let _guard = fault_guard(fault);
         let err = verify_program(bodies.clone(), &tcx).err().unwrap_or_else(|| panic!("{name} must be rejected"));
         assert!(err.errors[0].message.contains("(C2)"), "{name}: {err:?}");
     }
@@ -91,7 +83,7 @@ fn missing_obs_and_second_switch_on_same_flag() {
     let mut s0 = S::default();
     s0.flag.insert(flag, obs);
     let sol_s = certify::solve(s0.clone(), &|i| cx_s.succs(i), &|i, s, r| { cx_s.block(i, s, r); }, &|i, s| cx_s.edges(i, s), &join);
-    let err = certify::certify(&cx_s, &s0, &sol_s).err().expect("flag without obs must fail C2");
+    let err = certify::certify(&cx_s, &s0, &sol_s, false).err().expect("flag without obs must fail C2");
     assert_eq!(err.rule, Rule::C2);
     assert!(err.what.contains("skipped"), "{err:?}");
 
@@ -107,7 +99,7 @@ fn missing_obs_and_second_switch_on_same_flag() {
     s_obs.flag.insert(flag, obs);
     s_obs.obs.insert(obs, Obs { st: BTreeSet::from([ObsSt::Pinned, ObsSt::NoPin]), born: BTreeSet::new(), target: BTreeSet::new() });
     let sol_s2 = certify::solve(s_obs.clone(), &|i| cx_s2.succs(i), &|i, s, r| { cx_s2.block(i, s, r); }, &|i, s| cx_s2.edges(i, s), &join);
-    assert!(certify::certify(&cx_s2, &s_obs, &sol_s2).is_ok(), "second switch on narrowed flag must pass");
+    assert!(certify::certify(&cx_s2, &s_obs, &sol_s2, false).is_ok(), "second switch on narrowed flag must pass");
     assert!(sol_s2.get(3).is_none(), "ruled-out block stays unreachable");
 }
 
@@ -126,16 +118,16 @@ fn solution_edits_missing_reachable_extra_unreachable_and_looser_valid() {
     let mut dead_st = S::default();
     dead_st.pending.insert((Local(0), Own::Root));
     sol.insert_for_test(dead_bi, dead_st);
-    let ok = certify::certify(&cx, &entry, &sol).expect("unreachable block state must be ignored");
+    let ok = certify::certify(&cx, &entry, &sol, false).expect("unreachable block state must be ignored");
     assert!(ok.into_parts().0.is_empty());
     // Alternative valid solution with an extra may-fact (`maybe`) is accepted.
     let mut looser = sol.get(0).unwrap().clone();
     looser.maybe.insert(Own::Dyn(Local(99)));
     sol.insert_for_test(0, looser);
-    assert!(certify::certify(&cx, &entry, &sol).is_ok());
+    assert!(certify::certify(&cx, &entry, &sol, false).is_ok());
     // Removing a reachable block state fails C2.
     sol.remove_for_test(0);
-    let err = certify::certify(&cx, &entry, &sol).err().expect("missing bb0 must fail");
+    let err = certify::certify(&cx, &entry, &sol, false).err().expect("missing bb0 must fail");
     assert_eq!(err.rule, Rule::C1);
 }
 
@@ -143,7 +135,6 @@ fn solution_edits_missing_reachable_extra_unreachable_and_looser_valid() {
 fn leq_direction_rooted_shape_and_domain_obligations() {
     let l = Local(1);
     let r0 = Own::Lex(RegionId(0));
-    let r1 = Own::Lex(RegionId(1));
     // Reversed `leq` accepts conflicting `registered` regions; correct `leq` refuses them.
     let mut e = S::default();
     e.registered.insert(l, RegionId(0));
@@ -151,13 +142,12 @@ fn leq_direction_rooted_shape_and_domain_obligations() {
     x.registered.insert(l, RegionId(1));
     assert!(!certify::leq(&e, &x, &join));
     {
-        let _rev = FaultGuard::set(SolverFault { reverse_leq: true, ..Default::default() });
+        let _rev = fault_guard(SolverFault { reverse_leq: true, ..Default::default() });
         assert!(certify::leq(&e, &x, &join), "reversed leq wrongly accepts conflicting registered regions");
     }
     // `rooted` without `maybe` violates shape.
     let mut bad_shape = S::default();
     bad_shape.rooted.insert(l, r0);
-    let _ = r1;
     assert!(certify::shape(&bad_shape).is_err());
     // Must-facts only in `x`, may-facts only in `e`, and missing `refs`/`carrier`/`pts`/`pv` in `e` (unknown) while present in `x` all fail `leq`.
     let mut must_x = S::default();
@@ -220,39 +210,36 @@ fun main(): i32 {\n\
     let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("valid");
     assert!(verify_with_contracts(bodies.clone(), &tcx, &sums, ev.as_ref()).is_ok());
 
-    let expect_c5 = |label: &str, bad: Summaries| {
-        let err = verify_with_contracts(bodies.clone(), &tcx, &bad, ev.as_ref()).err().unwrap_or_else(|| panic!("{label} must fail C5"));
-        assert!(err.errors[0].message.contains("(C5)"), "{label}: {err:?}");
-    };
+    let check = |label: &str, bad: &Summaries, needle: &str| expect_c5(&bodies, &tcx, bad, ev.as_ref(), label, needle);
 
     let mut s = sums.clone();
     s.ref_results.insert("relay".into(), BTreeSet::new());
-    expect_c5("ref_results narrowed", s);
+    check("ref_results narrowed", &s, "ref_results contract for");
 
     let mut s = sums.clone();
     s.ret_in_sink.insert("relay".into());
-    expect_c5("ret_in_sink forged", s);
+    check("ret_in_sink forged", &s, "ret_in_sink contract for");
 
     let mut s = sums.clone();
     s.field_preserving.insert("mutator".into());
-    expect_c5("field_preserving forged", s);
+    check("field_preserving forged", &s, "field_preserving contract for");
 
     let mut s = sums.clone();
     s.field_effects.insert("mutator".into(), FieldEffects::empty());
-    expect_c5("field_effects narrowed", s);
+    check("field_effects narrowed", &s, "field_effects contract for");
 
-    // Stale `adapts` contract after `make_cb` adapts its parameter (we check via `adapts` narrowed on a body that adapts).
     let mut s = sums.clone();
     s.captures_refs_only.insert("nonexistent".into());
-    expect_c5("uncertified key", s);
+    check("uncertified key", &s, "names uncertified body");
 
     let mut s = sums.clone();
     s.sigs.remove("relay");
-    expect_c5("sigs mismatch", s);
+    check("sigs mismatch", &s, "sigs contract");
 
     let mut s = sums.clone();
     s.views.insert("N".into(), "Other".into());
-    expect_c5("views mismatch", s);
+    let err = certify::check_program_c5(&bodies, &tcx, &s, ev.as_ref()).expect("views mismatch must fail C5");
+    assert!(err.1.rule == Rule::C5 && err.1.what.contains("views contract"), "{err:?}");
 
     // 2. `contained_fields` forged for `y.f = x.f`, missing Phase B premise, and stale callee body.
     let cf_src = "class A { id: i32 }\n\
@@ -269,8 +256,7 @@ fun main(): i32 {\n\
     let (cf_sums, cf_ev) = Summaries::of_checked(&cf_bodies, &cf_tcx).expect("valid");
     let mut forged = cf_sums.clone();
     forged.contained_fields.insert(FieldId { class: "B".into(), index: 0 });
-    let err = verify_with_contracts(cf_bodies.clone(), &cf_tcx, &forged, cf_ev.as_ref()).err().expect("forged contained_fields must fail C5");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&cf_bodies, &cf_tcx, &forged, cf_ev.as_ref(), "forged contained_fields", "contained_fields");
     // Stale contract after changing direct callee `mk` (its allocation moves out of `result_sink` into `r0`, still structurally valid).
     let mut stale_bodies = bodies.clone();
     let mk_b = stale_bodies.iter_mut().find(|b| b.name == "mk").unwrap();
@@ -280,8 +266,7 @@ fun main(): i32 {\n\
         }
     }
     assert!(sums.ret_in_sink.contains("mk"), "mk must be in ret_in_sink: {:?}", sums.ret_in_sink);
-    let err = verify_with_contracts(stale_bodies, &tcx, &sums, ev.as_ref()).err().expect("stale callee contract must fail C5");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&stale_bodies, &tcx, &sums, ev.as_ref(), "stale callee contract", "ret_in_sink contract for `mk`");
     // Non-empty `contained_fields` fixture: check Phase B premise and missing evidence rejections.
     let cp_src = "class Inner { id: i32 }\n\
 class Outer { inner: Inner }\n\
@@ -295,12 +280,10 @@ fun main(): i32 {\n\
     assert!(!cp_sums.contained_fields.is_empty(), "fixture must prove contained_fields: {:?}", cp_sums.contained_fields);
     let mut weakened = cp_sums.clone();
     weakened.ret_in_sink.remove("build_outer");
-    let err = verify_with_contracts(cp_bodies.clone(), &cp_tcx, &weakened, cp_ev.as_ref()).err().expect("missing Phase B premise must fail C5");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
-    let err = verify_with_contracts(cp_bodies, &cp_tcx, &cp_sums, None).err().expect("missing Phase B evidence must fail C5");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&cp_bodies, &cp_tcx, &weakened, cp_ev.as_ref(), "missing Phase B premise", "Phase B ret_in_sink premise");
+    expect_c5(&cp_bodies, &cp_tcx, &cp_sums, None, "missing Phase B evidence", "no Phase B audit evidence");
 
-    // 3. `cap_results`, `env_modes`, `read_only_captures`, `closures_keep`, and stale closure body `field_effects`.
+    // 3. `cap_results`, `captures_refs_only` (real body), `env_modes`, `read_only_captures`, `closures_keep`, and stale closure body `field_effects`.
     let cl_src = "class N { id: i32 }\n\
 fun make_cb(x: ArenaRef<N>): () -> i32 {\n\
     val r: Ref<N> = x\n\
@@ -319,13 +302,31 @@ fun main(): i32 {\n\
 
     let mut s = cl_sums.clone();
     s.adapts.insert("make_cb", BTreeSet::new());
-    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("adapts narrowed");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&cl_bodies, &cl_tcx, &s, cl_ev.as_ref(), "adapts narrowed", "adapts contract for `make_cb`");
 
     let mut s = cl_sums.clone();
     s.cap_results.insert("make_cb".into(), BTreeSet::new());
-    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("cap_results narrowed");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&cl_bodies, &cl_tcx, &s, cl_ev.as_ref(), "cap_results narrowed", "cap_results contract for `make_cb`");
+
+    // Real body where `captures_refs_only` is false: capturing a mutable `ArenaRef` by address.
+    let ar_src = "class N { id: i32 }\n\
+fun make_ar(x: ArenaRef<N>): i32 {\n\
+    var r: ArenaRef<N> = x\n\
+    val f = { -> r = None }\n\
+    f()\n\
+    return if val n = r { n.id } else { 0 }\n\
+}\n\
+fun main(): i32 {\n\
+    val x: ArenaRef<N> = N(5)\n\
+    return make_ar(x)\n\
+}\n";
+    let (ar_tcx, ar_bodies) = build(ar_src);
+    let (ar_sums, ar_ev) = Summaries::of_checked(&ar_bodies, &ar_tcx).expect("valid");
+    assert!(verify_with_contracts(ar_bodies.clone(), &ar_tcx, &ar_sums, ar_ev.as_ref()).is_ok(), "genuine ar_sums must pass C5");
+    assert!(!ar_sums.captures_refs_only.contains("make_ar"), "make_ar must not be captures_refs_only: {:?}", ar_sums.captures_refs_only);
+    let mut forged_cro = ar_sums;
+    forged_cro.captures_refs_only.insert("make_ar".into());
+    expect_c5(&ar_bodies, &ar_tcx, &forged_cro, ar_ev.as_ref(), "captures_refs_only forged on real body", "captures_refs_only contract for `make_ar`");
 
     let mut s = cl_sums.clone();
     s.env_modes.get_mut(&cl_name).unwrap().clear();
@@ -334,14 +335,12 @@ fun main(): i32 {\n\
 
     let mut s = cl_sums.clone();
     s.read_only_captures.get_mut(&cl_name).unwrap().clear();
-    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("read_only_captures mismatch");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&cl_bodies, &cl_tcx, &s, cl_ev.as_ref(), "read_only_captures mismatch", "read_only_captures contract");
 
     let mut s = cl_sums.clone();
     s.closures_keep = true;
     s.adapts.remove(&cl_name);
-    let err = verify_with_contracts(cl_bodies.clone(), &cl_tcx, &s, cl_ev.as_ref()).err().expect("closures_keep with unknown closure adapts");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&cl_bodies, &cl_tcx, &s, cl_ev.as_ref(), "closures_keep with unknown closure adapts", "closures_keep");
 
     // Stale contract after changing the closure body (now writes a field while `field_effects` claims empty).
     let mut s = cl_sums.clone();
@@ -350,8 +349,7 @@ fun main(): i32 {\n\
     let tpl = cb.blocks[4].stmts[0].clone();
     cb.blocks[4].stmts.insert(1, Statement { kind: StmtKind::Assign(Place { local: Local(6), proj: vec![Proj::Deref, Proj::Field(0)] }, Rvalue::Use(Operand::Const(Const::Int(1)))), ..tpl });
     s.field_effects.insert(cl_name.clone(), FieldEffects::empty());
-    let err = verify_with_contracts(modified, &cl_tcx, &s, cl_ev.as_ref()).err().expect("stale closure body contract must fail C5");
-    assert!(err.errors[0].message.contains("(C5)"), "{err:?}");
+    expect_c5(&modified, &cl_tcx, &s, cl_ev.as_ref(), "stale closure body contract", "field_effects contract");
 
     // 4. `buf` and `effects` strengthened beyond proof.
     let buf_src = "class H {\n    n: i32\n    unsafe fun grow_it(b: Buf<i32>): Buf<i32> {\n        return bufGrow(&b, 4)\n    }\n    unsafe fun mk(cap: i32): Buf<i32> { return bufAlloc::<i32>(arenaOf(this), cap) }\n}\n\
@@ -362,13 +360,11 @@ fun main(): i32 {\n    unsafe {\n        val h = H(0)\n        val b = h.mk(2)\n
     let mut s = b_sums.clone();
     s.buf.insert("H.mk".into(), BufResult::Forwarded(0));
     let mk_only = vec![find_body(&b_bodies, "H.mk").clone()];
-    let err = verify_with_contracts(mk_only, &b_tcx, &s, b_ev.as_ref()).err().expect("buf contract forged");
-    assert!(err.errors[0].message.contains("buf contract for `H.mk`"), "{err:?}");
+    expect_c5(&mk_only, &b_tcx, &s, b_ev.as_ref(), "buf contract forged", "buf contract for `H.mk`");
     assert!(b_sums.effects.contains_key("H.grow_it"), "fixture must have effects: {:?}", b_sums.effects);
     let mut s = b_sums.clone();
     s.effects.insert("H.grow_it".into(), BufEffects { requires: BTreeMap::new(), relocates: BTreeSet::new(), fields: super::calls::FieldGrowth::NoGrowth, adapts: BTreeSet::new() });
-    let err = verify_with_contracts(b_bodies, &b_tcx, &s, b_ev.as_ref()).err().expect("effects weakened");
-    assert!(err.errors[0].message.contains("effects contract for `H.grow_it`"), "{err:?}");
+    expect_c5(&b_bodies, &b_tcx, &s, b_ev.as_ref(), "effects weakened", "effects contract for `H.grow_it`");
 }
 
 #[test]
@@ -403,12 +399,11 @@ fn diagnostics_come_only_from_replay_not_from_solver_visits() {
     let cx = make_ctx(&b, &tcx, None, &sums);
     let entry = entry_state(&cx);
     let sol2 = certify::solve(entry.clone(), &|i| cx.succs(i), &|i, st, rep| {
-        cx.block(i, st, &mut |si, m| {
-            let _ = (si, m);
+        cx.block(i, st, &mut |_, _| {
             rep(None, "solver-only-diag".into());
         });
     }, &|i, st| cx.edges(i, st), &join);
-    let checked = certify::certify(&cx, &entry, &sol2).expect("certified");
+    let checked = certify::certify(&cx, &entry, &sol2, false).expect("certified");
     replay_msgs.extend(checked.into_parts().0.into_iter().map(|(_, _, m)| m));
     assert!(replay_msgs.iter().all(|m| !m.contains("solver-only-diag")), "{replay_msgs:?}");
     assert!(replay_msgs.iter().any(|m| m.starts_with("Conf:")), "diagnostic omitted in solver must still appear from replay: {replay_msgs:?}");
@@ -419,7 +414,7 @@ fn sp_filter_does_not_swallow_certificate_errors() {
     let (tcx, bodies) = build(LOOP_PROG);
     let main = find_body(&bodies, "main");
     let sums = Summaries::of(&bodies, &tcx);
-    let _guard = FaultGuard::set(SolverFault { drop_requeue: true, ..Default::default() });
+    let _guard = fault_guard(SolverFault { drop_requeue: true, ..Default::default() });
     let errs = verify_safepoints_with(main, &tcx, &sums);
     assert!(errs.iter().any(|e| e.message.contains("internal certificate error (C2)")), "{errs:?}");
 }
@@ -441,11 +436,12 @@ fun main(): i32 { return ping(N(1), 2) }\n";
     assert!(verify_program(bodies.clone(), &tcx).is_ok());
     // `id` exports `ref_results`, so Phase C does NOT reuse Phase B for `ping`/`pong` and `solve` actually runs in Phase C.
     for phase in [Phase::PhaseB, Phase::PhaseC] {
-        let _guard = FaultGuard::set(SolverFault { skip_join: true, only_phase: Some(phase), ..Default::default() });
+        let _guard = fault_guard(SolverFault { skip_join: true, only_phase: Some(phase), ..Default::default() });
         let err = verify_program(bodies.clone(), &tcx).err().unwrap_or_else(|| panic!("{phase:?} must fail"));
         assert!(err.errors[0].message.contains("(C2)"), "{phase:?}: {err:?}");
     }
-    // Rollback rebuild without premises (`phase_b = None`) also propagates certificate errors.
+    // Rollback rebuild without premises (`phase_b = None`): attempt 1 in `PhaseC` must finish cleanly and trigger rollback;
+    // the fault fires only inside `PhaseCRollback`.
     let rb_src = "class Inner { id: i32 }\n\
 class Outer { inner: Inner }\n\
 fun build_outer(): Outer { return Outer(Inner(1)) }\n\
@@ -465,9 +461,27 @@ fun main(): i32 { val o = build_outer()\n return o.inner.id + bad() }\n";
             *scoped = true;
         }
     }
-    let _guard = FaultGuard::set(SolverFault { skip_join: true, only_phase: Some(Phase::PhaseC), only_body: Some("bad"), ..Default::default() });
-    let err = verify_program(rb_bodies, &rb_tcx).err().expect("PhaseC rollback rebuild must fail C2");
+    rollbacks_reset();
+    let _guard = fault_guard(SolverFault { skip_join: true, only_phase: Some(Phase::PhaseCRollback), only_body: Some("bad"), ..Default::default() });
+    let err = verify_program(rb_bodies.clone(), &rb_tcx).err().expect("PhaseC rollback rebuild must fail C2");
+    assert_eq!(rollbacks(), 1, "rollback rebuild must actually execute once");
+    assert_eq!(err.function, "bad");
     assert!(err.errors[0].message.contains("(C2)"), "{err:?}");
+    #[cfg(feature = "codegen")]
+    {
+        let mut checked = crate::frontend::check(rb_src);
+        assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+        let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+        let mono = crate::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+        let rb_in: Vec<_> = rb_bodies.into_iter().map(Ok).collect();
+        rollbacks_reset();
+        crate::codegen::llvm::lower_calls_reset();
+        let ctx = inkwell::context::Context::create();
+        let res = crate::codegen::llvm::emit_module_from(&ctx, &mono, &rb_tcx, None, rb_in);
+        assert!(res.is_err(), "rollback certificate failure must reject lowering");
+        assert_eq!(rollbacks(), 1, "rollback rebuild must run before rejecting lowering");
+        assert_eq!(crate::codegen::llvm::lower_calls(), 0, "lowering must not start after rollback failure");
+    }
 }
 
 #[test]
@@ -492,7 +506,7 @@ fun main(): i32 {\n\
         let (tcx, bodies) = build(src);
         let mut baseline = None;
         for order in [QueueOrder::Fifo, QueueOrder::Lifo, QueueOrder::Random(1), QueueOrder::Random(2), QueueOrder::Random(3), QueueOrder::Random(4), QueueOrder::Random(5)] {
-            let _o = OrderGuard::set(order);
+            let _o = order_guard(order);
             let res = verify_program(bodies.clone(), &tcx).map(|_| ()).map_err(|r| (r.function, r.errors));
             assert!(res.is_ok(), "{order:?}: {res:?}");
             match &baseline {
@@ -542,7 +556,7 @@ fun main(): i32 { return first() + last() }\n";
         SolverFault { skip_join: true, only_body: Some("last"), only_phase: Some(Phase::PhaseC), ..Default::default() },
     ] {
         crate::codegen::llvm::lower_calls_reset();
-        let _g = FaultGuard::set(fault);
+        let _g = fault_guard(fault);
         let ctx = inkwell::context::Context::create();
         let res = crate::codegen::llvm::emit_module_from(&ctx, &mono, &checked.tcx, None, bodies.clone());
         assert!(res.is_err(), "{fault:?}: emit_module_from must fail");
@@ -551,7 +565,7 @@ fun main(): i32 { return first() + last() }\n";
 
     // `emit_mir` also fails closed when a certificate is broken.
     let checked2 = crate::frontend::check(src);
-    let _g = FaultGuard::set(SolverFault { skip_join: true, only_body: Some("last"), ..Default::default() });
+    let _g = fault_guard(SolverFault { skip_join: true, only_body: Some("last"), ..Default::default() });
     let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::mir::emit::emit_mir(&checked2)));
     assert!(panicked.is_err(), "emit_mir must reject invalid certificate");
 }
@@ -588,7 +602,7 @@ fn corpus_certifies_in_seven_queue_orders() {
         checked_bodies += bodies.len();
         let mut base = None;
         for order in orders {
-            let _o = OrderGuard::set(order);
+            let _o = order_guard(order);
             let res = verify_program(bodies.clone(), &c.tcx).map(|_| ()).map_err(|r| (r.function, r.errors));
             if let Err((_, errs)) = &res {
                 assert!(!errs.iter().any(|e| e.message.starts_with("internal certificate error")), "{path:?} {order:?}: {res:?}");

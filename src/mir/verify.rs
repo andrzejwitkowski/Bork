@@ -210,21 +210,22 @@ pub fn verify(body: &Body, tcx: &TyCtx) -> Vec<VerifyError> {
 
 /// [`verify`] with what the program's callees return (#434): a call result is given the owner its callee's summary proves.
 pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<VerifyError> {
-    let (mut errors, mistyped) = run_verifier(body, tcx, sums, true);
-    if errors.iter().any(|e| e.message.starts_with("internal certificate error")) {
-        return errors;
+    match run_verifier(body, tcx, sums, true) {
+        Ok((mut errors, mistyped)) => {
+            errors.splice(0..0, mistyped);
+            errors
+        }
+        Err(u) => vec![VerifyError { block: Some(u.at), stmt: None, message: u.to_string() }],
     }
-    errors.splice(0..0, mistyped);
-    errors
 }
 
 /// Structural, env-home, path and value checks without running the lease pass. Returns `(errors, mistyped)` separately
 /// so the lease pass still runs when only `mistyped` is non-empty, preserving diagnostic order.
 pub(super) fn check_structure(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> (Vec<VerifyError>, Vec<VerifyError>) {
-    run_verifier(body, tcx, sums, false)
+    run_verifier(body, tcx, sums, false).expect("check_structure does not run lease certification")
 }
 
-fn run_verifier(body: &Body, tcx: &TyCtx, sums: &super::Summaries, run_lease: bool) -> (Vec<VerifyError>, Vec<VerifyError>) {
+fn run_verifier(body: &Body, tcx: &TyCtx, sums: &super::Summaries, run_lease: bool) -> Result<(Vec<VerifyError>, Vec<VerifyError>), super::lease::Uncertified> {
     let mut v = Verifier {
         body,
         tcx,
@@ -234,8 +235,8 @@ fn run_verifier(body: &Body, tcx: &TyCtx, sums: &super::Summaries, run_lease: bo
         agreed: Agreed::new(),
         seen_moved: std::collections::HashSet::new(),
     };
-    v.run(run_lease);
-    (v.errors, v.mistyped)
+    v.run(run_lease)?;
+    Ok((v.errors, v.mistyped))
 }
 
 pub fn verify_or_panic(body: &Body, tcx: &TyCtx) {
@@ -370,11 +371,11 @@ impl Verifier<'_> {
         self.errors.push(VerifyError { block, stmt, message: message.into() });
     }
 
-    fn run(&mut self, run_lease: bool) {
+    fn run(&mut self, run_lease: bool) -> Result<(), super::lease::Uncertified> {
         let body = self.body;
         if body.blocks.is_empty() {
             self.err(None, None, "body has no blocks");
-            return;
+            return Ok(());
         }
         if body.local(body.ret).is_none_or(|l| l.kind != LocalKind::Return) {
             self.err(None, None, "`ret` is not a Return local");
@@ -424,15 +425,11 @@ impl Verifier<'_> {
             self.check_values();
         }
         if run_lease && self.errors.is_empty() {
-            match super::lease::check(self.body, self.tcx, self.sums) {
-                Ok(found) => {
-                    for (b, si, m) in found {
-                        self.err(Some(b), si, m);
-                    }
-                }
-                Err(u) => self.err(Some(u.at), None, u.to_string()),
+            for (b, si, m) in super::lease::check(self.body, self.tcx, self.sums)? {
+                self.err(Some(b), si, m);
             }
         }
+        Ok(())
     }
 
     /// Locals whose value the init/move check follows: variables and temporaries, not the hidden ABI locals.

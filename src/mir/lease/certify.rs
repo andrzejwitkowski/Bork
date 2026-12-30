@@ -10,12 +10,13 @@ use std::fmt;
 
 use super::super::body::{BlockId, Operand, TermKind};
 use super::{
-    body_field_effects, body_preserves_field_owners, buf_result, calls_in_body, cap_result, captures_handle_by_address,
-    compute_contained_fields, join, may_capture_arena_ref, program_index, read_only_captures, ref_result, sig_of,
-    BlockOut, ContainedEvidence, Ctx, FieldEffects, Found, ObsSt, Own, Report, Summaries, S,
+    body_field_effects, body_preserves_field_owners, buf_result, cap_result,
+    captures_refs_only_ok, compute_contained_fields, fold_outs, has_by_address_capture, is_exportable,
+    is_ret_in_sink, join, program_index, read_only_captures, ref_result, sig_of, BlockOut,
+    ContainedEvidence, Ctx, FieldEffects, Found, ObsSt, Own, Report, Summaries, S,
 };
 use super::calls::BufEffects;
-use super::super::body::{Body, StmtKind};
+use super::super::body::Body;
 use crate::ty::TyCtx;
 
 struct Working<S> {
@@ -26,7 +27,7 @@ struct Working<S> {
 /// Immutable block-entry states produced by [`solve`].
 /// Callers read states through [`Solution::get`] and cannot mutate or repair the solution outside tests.
 pub(super) struct Solution<S> {
-    at: BTreeMap<usize, S>,
+    at: HashMap<usize, S>,
 }
 
 impl<S> Solution<S> {
@@ -35,8 +36,8 @@ impl<S> Solution<S> {
     }
 
     #[cfg(test)]
-    pub(super) fn keys(&self) -> impl Iterator<Item = usize> + '_ {
-        self.at.keys().copied()
+    pub(super) fn iter(&self) -> impl Iterator<Item = (usize, &S)> {
+        self.at.iter().map(|(&bi, st)| (bi, st))
     }
 
     #[cfg(test)]
@@ -78,17 +79,12 @@ impl fmt::Display for Uncertified {
 /// Result of one body that passed C1 and C2. Private fields: constructed only by [`certify`].
 pub(super) struct LocallyChecked {
     found: Found,
-    sp_found: Found,
     outs: BTreeMap<usize, BlockOut>,
 }
 
 impl LocallyChecked {
-    pub(super) fn outs(&self) -> &BTreeMap<usize, BlockOut> {
-        &self.outs
-    }
-
-    pub(super) fn into_parts(self) -> (Found, Found, BTreeMap<usize, BlockOut>) {
-        (self.found, self.sp_found, self.outs)
+    pub(super) fn into_parts(self) -> (Found, BTreeMap<usize, BlockOut>) {
+        (self.found, self.outs)
     }
 }
 
@@ -123,19 +119,10 @@ pub(super) fn check_body_c5(
     tcx: &TyCtx,
     sums: &Summaries,
     is_closure: bool,
-    outs: &BTreeMap<usize, BlockOut>,
+    outs: BTreeMap<usize, BlockOut>,
 ) -> Option<Uncertified> {
     let name = body.name.as_str();
-    let (mut rets, mut refs, mut caps, mut fx, mut ret_sinks) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), BufEffects::default(), Vec::new());
-    for (&bi, out) in outs {
-        fx.join(&out.fx);
-        if let Some(r) = &out.ret {
-            rets.insert(bi, r.buf);
-            refs.insert(bi, r.refs.clone());
-            caps.insert(bi, r.caps.clone());
-            ret_sinks.push(r.in_sink);
-        }
-    }
+    let (rets, refs, caps, fx, all_in_sink, _) = fold_outs(outs, None);
     if let Some(&exp) = sums.buf.get(name) {
         if buf_result(body, tcx, sums, &rets) != Some(exp) {
             return Some(c5_err(format!("buf contract for `{name}` is not confirmed")));
@@ -153,11 +140,11 @@ pub(super) fn check_body_c5(
             _ => return Some(c5_err(format!("cap_results contract for `{name}` is not confirmed"))),
         }
     }
-    if sums.ret_in_sink.contains(name) && !(body.abi.result_sink && !ret_sinks.is_empty() && ret_sinks.iter().all(|&ok| ok)) {
+    if sums.ret_in_sink.contains(name) && !is_ret_in_sink(body, !rets.is_empty(), all_in_sink) {
         return Some(c5_err(format!("ret_in_sink contract for `{name}` is not confirmed")));
     }
     if let Some(exp) = sums.effects.get(name) {
-        if is_closure || rets.is_empty() || refs.is_empty() || !buf_effects_covers(exp, &fx) {
+        if !is_exportable(&rets, &refs, is_closure) || !buf_effects_covers(exp, &fx) {
             return Some(c5_err(format!("effects contract for `{name}` is not confirmed")));
         }
     }
@@ -175,9 +162,7 @@ pub(super) fn check_body_c5(
             return Some(c5_err(format!("field_effects contract for `{name}` is not confirmed")));
         }
     }
-    if sums.captures_refs_only.contains(name)
-        && (may_capture_arena_ref(body, tcx, &sums.read_only_captures) || calls_in_body(body).iter().any(|c| !sums.captures_refs_only.contains(*c)))
-    {
+    if sums.captures_refs_only.contains(name) && !captures_refs_only_ok(body, tcx, sums) {
         return Some(c5_err(format!("captures_refs_only contract for `{name}` is not confirmed")));
     }
     None
@@ -185,7 +170,7 @@ pub(super) fn check_body_c5(
 
 /// Checks program-level C5 obligations: contract keys, syntax summaries, `closures_keep`, and `contained_fields`
 /// grounded in Phase B audits whose premises are confirmed by final `sums`.
-pub(super) fn check_program_c5(
+pub(in crate::mir) fn check_program_c5(
     bodies: &[Body],
     tcx: &TyCtx,
     sums: &Summaries,
@@ -194,21 +179,21 @@ pub(super) fn check_program_c5(
     let body_refs: Vec<&Body> = bodies.iter().collect();
     let (unique, closure_bodies, all_names_unique) = program_index(&body_refs);
     let fail = |name: &str, what: String| Some((name.to_string(), c5_err(what)));
-    fn check_keys<'a>(unique: &BTreeMap<&str, &Body>, keys: impl IntoIterator<Item = &'a str>, what: &str) -> Option<(String, Uncertified)> {
-        keys.into_iter().find(|k| !unique.contains_key(k)).map(|k| (k.to_string(), c5_err(format!("{what} names uncertified body `{k}`"))))
+    fn check_keys<'a>(unique: &BTreeMap<&str, &Body>, keys: impl IntoIterator<Item = &'a String>, what: &str) -> Option<(String, Uncertified)> {
+        keys.into_iter().find(|k| !unique.contains_key(k.as_str())).map(|k| (k.clone(), c5_err(format!("{what} names uncertified body `{k}`"))))
     }
-    if let Some(err) = check_keys(&unique, sums.buf.keys().map(String::as_str), "buf")
-        .or_else(|| check_keys(&unique, sums.field_preserving.iter().map(String::as_str), "field_preserving"))
-        .or_else(|| check_keys(&unique, sums.field_effects.keys().map(String::as_str), "field_effects"))
-        .or_else(|| check_keys(&unique, sums.ret_in_sink.iter().map(String::as_str), "ret_in_sink"))
-        .or_else(|| check_keys(&unique, sums.ref_results.keys().map(String::as_str), "ref_results"))
-        .or_else(|| check_keys(&unique, sums.cap_results.keys().map(String::as_str), "cap_results"))
-        .or_else(|| check_keys(&unique, sums.effects.keys().map(String::as_str), "effects"))
-        .or_else(|| check_keys(&unique, sums.adapts.entries().keys().map(String::as_str), "adapts"))
-        .or_else(|| check_keys(&unique, sums.captures_refs_only.iter().map(String::as_str), "captures_refs_only"))
-        .or_else(|| check_keys(&unique, sums.sigs.keys().map(String::as_str), "sigs"))
-        .or_else(|| check_keys(&unique, sums.env_modes.keys().map(String::as_str), "env_modes"))
-        .or_else(|| check_keys(&unique, sums.read_only_captures.keys().map(String::as_str), "read_only_captures"))
+    if let Some(err) = check_keys(&unique, sums.buf.keys(), "buf")
+        .or_else(|| check_keys(&unique, &sums.field_preserving, "field_preserving"))
+        .or_else(|| check_keys(&unique, sums.field_effects.keys(), "field_effects"))
+        .or_else(|| check_keys(&unique, &sums.ret_in_sink, "ret_in_sink"))
+        .or_else(|| check_keys(&unique, sums.ref_results.keys(), "ref_results"))
+        .or_else(|| check_keys(&unique, sums.cap_results.keys(), "cap_results"))
+        .or_else(|| check_keys(&unique, sums.effects.keys(), "effects"))
+        .or_else(|| check_keys(&unique, sums.adapts.entries().keys(), "adapts"))
+        .or_else(|| check_keys(&unique, &sums.captures_refs_only, "captures_refs_only"))
+        .or_else(|| check_keys(&unique, sums.sigs.keys(), "sigs"))
+        .or_else(|| check_keys(&unique, sums.env_modes.keys(), "env_modes"))
+        .or_else(|| check_keys(&unique, sums.read_only_captures.keys(), "read_only_captures"))
     {
         return Some(err);
     }
@@ -233,7 +218,7 @@ pub(super) fn check_program_c5(
         if let Some(c) = closure_bodies.iter().find(|&&c| !sums.adapts.get(c).is_some_and(BTreeSet::is_empty)) {
             return fail(c, format!("closures_keep is set but closure `{c}` does not prove empty adapts"));
         }
-        if let Some((n, _)) = unique.iter().find(|(_, b)| b.blocks.iter().flat_map(|k| &k.stmts).any(|s| matches!(&s.kind, StmtKind::Assign(_, r) if captures_handle_by_address(b, tcx, r)))) {
+        if let Some((n, _)) = unique.iter().find(|(_, b)| has_by_address_capture(b, tcx)) {
             return fail(n, format!("closures_keep is set but `{n}` captures a handle by address"));
         }
     }
@@ -244,16 +229,16 @@ pub(super) fn check_program_c5(
         let Some(ev) = evidence else {
             return fail(first, "contained_fields has no Phase B audit evidence".into());
         };
-        if let Some((n, _)) = ev.premises.field_effects.iter().find(|(n, pb)| !sums.field_effects.get(n.as_str()).is_some_and(|k| field_effects_covers(pb, k))) {
+        if let Some((n, _)) = ev.field_effects.iter().find(|(n, pb)| !sums.field_effects.get(n.as_str()).is_some_and(|k| field_effects_covers(pb, k))) {
             return fail(n, format!("Phase B field_effects premise for `{n}` is not confirmed by final contracts"));
         }
-        if let Some((n, _)) = ev.premises.adapts.iter().find(|(n, pb)| !sums.adapts.get(n.as_str()).is_some_and(|k| adapts_covers(pb, k))) {
+        if let Some((n, _)) = ev.adapts.iter().find(|(n, pb)| !sums.adapts.get(n.as_str()).is_some_and(|k| adapts_covers(pb, k))) {
             return fail(n, format!("Phase B adapts premise for `{n}` is not confirmed by final contracts"));
         }
-        if let Some(n) = ev.premises.field_preserving.iter().find(|n| !sums.field_preserving.contains(n.as_str())) {
+        if let Some(n) = ev.field_preserving.iter().find(|n| !sums.field_preserving.contains(n.as_str())) {
             return fail(n, format!("Phase B field_preserving premise for `{n}` is not confirmed by final contracts"));
         }
-        if let Some(n) = ev.premises.ret_in_sink.iter().find(|n| !sums.ret_in_sink.contains(n.as_str())) {
+        if let Some(n) = ev.ret_in_sink.iter().find(|n| !sums.ret_in_sink.contains(n.as_str())) {
             return fail(n, format!("Phase B ret_in_sink premise for `{n}` is not confirmed by final contracts"));
         }
         if ev.audits.len() != unique.len() || !unique.keys().all(|n| ev.audits.contains_key(*n)) {
@@ -316,8 +301,6 @@ pub(super) fn solve<S: Clone + PartialEq>(
     join: &dyn Fn(&S, &S) -> S,
 ) -> Solution<S> {
     #[cfg(test)]
-    let _solve = SolveGuard::enter();
-    #[cfg(test)]
     let (order, fault) = (TEST_ORDER.get(), active_fault());
     #[cfg(test)]
     let mut rng = match order {
@@ -341,27 +324,33 @@ pub(super) fn solve<S: Clone + PartialEq>(
                 skipped_first = true;
                 continue;
             }
-            let merged = match w.at.get(&n) {
-                None => edge.into_owned(),
-                Some(old) if old == edge.as_ref() => continue,
-                #[cfg(test)]
-                Some(old) if fault.skip_join => {
-                    let _ = old;
-                    continue;
+            match w.at.entry(n) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(edge.into_owned());
                 }
-                Some(old) => join(old, edge.as_ref()),
-            };
-            if w.at.get(&n) != Some(&merged) {
-                w.at.insert(n, merged);
-                #[cfg(test)]
-                if fault.drop_requeue {
-                    continue;
+                std::collections::hash_map::Entry::Occupied(mut slot) => {
+                    if slot.get() == edge.as_ref() {
+                        continue;
+                    }
+                    #[cfg(test)]
+                    if fault.skip_join {
+                        continue;
+                    }
+                    let merged = join(slot.get(), edge.as_ref());
+                    if slot.get() == &merged {
+                        continue;
+                    }
+                    slot.insert(merged);
                 }
-                w.queue.push_back(n);
             }
+            #[cfg(test)]
+            if fault.drop_requeue {
+                continue;
+            }
+            w.queue.push_back(n);
         }
     }
-    Solution { at: w.at.into_iter().collect() }
+    Solution { at: w.at }
 }
 
 fn pop_queue(
@@ -385,9 +374,9 @@ fn pop_queue(
     queue.pop_front()
 }
 
-/// Checks C1 and C2 from an immutable [`Solution`] and collects diagnostics and [`BlockOut`] once per reachable block.
-/// States outside the reachable CFG are ignored; the checker never modifies or repairs `sol`.
-pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>) -> Result<LocallyChecked, Uncertified> {
+/// Checks C1 and C2 from an immutable [`Solution`] and collects diagnostics and (when `collect_outs` is true) [`BlockOut`]
+/// once per reachable block. States outside the reachable CFG are ignored; the checker never modifies or repairs `sol`.
+pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: bool) -> Result<LocallyChecked, Uncertified> {
     let err = |rule, b: usize, to: Option<BlockId>, what: String| Uncertified { rule, at: BlockId(b as u32), to, what };
     let Some(x0) = sol.get(0) else {
         return Err(err(Rule::C1, 0, None, "missing entry state".into()));
@@ -397,7 +386,7 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>) -> Result<Loca
     }
     let mut reach = BTreeSet::from([0usize]);
     let mut todo = vec![0usize];
-    let mut diag_by_block: BTreeMap<usize, (Found, Found)> = BTreeMap::new();
+    let mut found = Vec::new();
     let mut outs: BTreeMap<usize, BlockOut> = BTreeMap::new();
     while let Some(b) = todo.pop() {
         let Some(x) = sol.get(b) else {
@@ -407,15 +396,8 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>) -> Result<Loca
             return Err(err(Rule::C2, b, None, why));
         }
         let mut st = x.clone();
-        let (mut bf, mut bsp) = (Vec::new(), Vec::new());
         // #533 extension point (C3): shared-cell raises during replay will be checked here without writing.
-        let out = cx.block(b, &mut st, &mut |si, m| {
-            if m.starts_with("SP:") {
-                bsp.push((BlockId(b as u32), si, m));
-            } else {
-                bf.push((BlockId(b as u32), si, m));
-            }
-        });
+        let out = cx.block(b, &mut st, &mut |si, m| found.push((BlockId(b as u32), si, m)));
         if let Err(why) = shape(&st) {
             return Err(err(Rule::C2, b, None, why));
         }
@@ -444,16 +426,12 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>) -> Result<Loca
                 todo.push(ni);
             }
         }
-        outs.insert(b, out);
-        diag_by_block.insert(b, (bf, bsp));
+        if collect_outs {
+            outs.insert(b, out);
+        }
     }
-    let mut found = Vec::new();
-    let mut sp_found = Vec::new();
-    for (bf, bsp) in diag_by_block.into_values() {
-        found.extend(bf);
-        sp_found.extend(bsp);
-    }
-    Ok(LocallyChecked { found, sp_found, outs })
+    found.sort_by_key(|d| d.0 .0);
+    Ok(LocallyChecked { found, outs })
 }
 
 #[cfg(test)]
@@ -472,6 +450,7 @@ pub(super) enum Phase {
     Final,
     PhaseB,
     PhaseC,
+    PhaseCRollback,
 }
 
 #[cfg(test)]
@@ -486,7 +465,6 @@ pub(super) struct SolverFault {
     pub(super) reverse_leq: bool,
     pub(super) only_phase: Option<Phase>,
     pub(super) only_body: Option<&'static str>,
-    pub(super) only_in_solve: bool,
 }
 
 #[cfg(test)]
@@ -502,11 +480,25 @@ thread_local! {
         reverse_leq: false,
         only_phase: None,
         only_body: None,
-        only_in_solve: false,
     }) };
     static TEST_PHASE: std::cell::Cell<Phase> = const { std::cell::Cell::new(Phase::Final) };
-    static IN_SOLVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static CUR_BODY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static ROLLBACKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn note_rollback() {
+    ROLLBACKS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(test)]
+pub(super) fn rollbacks_reset() {
+    ROLLBACKS.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn rollbacks() -> usize {
+    ROLLBACKS.with(|c| c.get())
 }
 
 #[cfg(test)]
@@ -518,27 +510,39 @@ pub(super) fn active_fault() -> SolverFault {
     if f.only_body.is_some_and(|b| CUR_BODY.with(|cur| cur.borrow().as_str() != b)) {
         return SolverFault::default();
     }
-    if f.only_in_solve && !IN_SOLVE.get() {
-        return SolverFault::default();
-    }
     f
 }
 
 #[cfg(test)]
-pub(super) struct PhaseGuard(Phase);
+pub(super) struct CellGuard<T: Copy + 'static>(&'static std::thread::LocalKey<std::cell::Cell<T>>, T);
 
 #[cfg(test)]
-impl PhaseGuard {
-    pub(super) fn enter(phase: Phase) -> Self {
-        Self(TEST_PHASE.replace(phase))
+impl<T: Copy + 'static> CellGuard<T> {
+    fn set(key: &'static std::thread::LocalKey<std::cell::Cell<T>>, value: T) -> Self {
+        Self(key, key.with(|c| c.replace(value)))
     }
 }
 
 #[cfg(test)]
-impl Drop for PhaseGuard {
+impl<T: Copy + 'static> Drop for CellGuard<T> {
     fn drop(&mut self) {
-        TEST_PHASE.set(self.0);
+        self.0.with(|c| c.set(self.1));
     }
+}
+
+#[cfg(test)]
+pub(super) fn phase_guard(phase: Phase) -> CellGuard<Phase> {
+    CellGuard::set(&TEST_PHASE, phase)
+}
+
+#[cfg(test)]
+pub(super) fn order_guard(order: QueueOrder) -> CellGuard<QueueOrder> {
+    CellGuard::set(&TEST_ORDER, order)
+}
+
+#[cfg(test)]
+pub(super) fn fault_guard(fault: SolverFault) -> CellGuard<SolverFault> {
+    CellGuard::set(&TEST_FAULT, fault)
 }
 
 #[cfg(test)]
@@ -555,56 +559,5 @@ impl BodyGuard {
 impl Drop for BodyGuard {
     fn drop(&mut self) {
         CUR_BODY.with(|c| *c.borrow_mut() = std::mem::take(&mut self.0));
-    }
-}
-
-#[cfg(test)]
-pub(super) struct SolveGuard(bool);
-
-#[cfg(test)]
-impl SolveGuard {
-    pub(super) fn enter() -> Self {
-        Self(IN_SOLVE.replace(true))
-    }
-}
-
-#[cfg(test)]
-impl Drop for SolveGuard {
-    fn drop(&mut self) {
-        IN_SOLVE.set(self.0);
-    }
-}
-
-#[cfg(test)]
-pub(super) struct OrderGuard(QueueOrder);
-
-#[cfg(test)]
-impl OrderGuard {
-    pub(super) fn set(order: QueueOrder) -> Self {
-        Self(TEST_ORDER.replace(order))
-    }
-}
-
-#[cfg(test)]
-impl Drop for OrderGuard {
-    fn drop(&mut self) {
-        TEST_ORDER.set(self.0);
-    }
-}
-
-#[cfg(test)]
-pub(super) struct FaultGuard(SolverFault);
-
-#[cfg(test)]
-impl FaultGuard {
-    pub(super) fn set(fault: SolverFault) -> Self {
-        Self(TEST_FAULT.replace(fault))
-    }
-}
-
-#[cfg(test)]
-impl Drop for FaultGuard {
-    fn drop(&mut self) {
-        TEST_FAULT.set(self.0);
     }
 }

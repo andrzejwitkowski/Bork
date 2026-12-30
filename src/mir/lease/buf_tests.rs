@@ -8,7 +8,7 @@ fn s() -> S {
     S::default()
 }
 
-fn program_bodies(src: &str) -> (crate::ty::TyCtx, Vec<Body>) {
+pub(super) fn program_bodies(src: &str) -> (crate::ty::TyCtx, Vec<Body>) {
     let mut checked = crate::frontend::check_allowing_unsafe(src);
     assert!(checked.is_ok(), "{:?}", checked.diagnostics);
     let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
@@ -1321,7 +1321,7 @@ fn block_states(cx: &Ctx<'_>) -> HashMap<usize, S> {
         &|bi, st| cx.edges(bi, st),
         &join,
     );
-    sol.keys().map(|bi| (bi, sol.get(bi).unwrap().clone())).collect()
+    sol.iter().map(|(bi, st)| (bi, st.clone())).collect()
 }
 
 fn local_named(body: &Body, name: &str) -> Local {
@@ -2365,7 +2365,7 @@ const ACTIVE_FIXTURES: &[(&str, &str, bool)] = &[
     ("fresh_in_active_segbuf_open", include_str!("../../../tests/fixtures/adaptive_storage_calls/fresh_in_active_segbuf_open.bork"), true),
 ];
 
-fn body_named<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
+pub(super) fn body_named<'a>(bodies: &'a [Body], name: &str) -> &'a Body {
     let mut it = bodies.iter().filter(|b| b.name == name);
     let b = it.next().unwrap_or_else(|| panic!("no body {name}"));
     assert!(it.next().is_none(), "two bodies named {name}");
