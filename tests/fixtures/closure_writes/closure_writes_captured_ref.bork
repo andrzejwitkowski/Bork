@@ -1,3 +1,4 @@
+// exit: 7
 class N { id: i32 }
 
 fun use(a: ArenaRef<N>): i32 {
