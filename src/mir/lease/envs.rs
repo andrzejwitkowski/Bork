@@ -1869,6 +1869,8 @@ pub(super) fn active_memo(b: &Body, tcx: &TyCtx, memo: &mut HashMap<TyId, bool>)
 }
 
 /// Locals that only ever receive one closure literal: the target of a call through them is known.
+/// Worklist visits and processed copy edges are linear in body size (`ENV_LITERAL_OPS`);
+/// individual `BTreeMap`/`BTreeSet` lookups add `O(log |locals|)`, so visit counts alone do not prove strict `O(N)` wall time.
 pub(super) fn literals(body: &Body) -> BTreeMap<Local, String> {
     if !body.blocks.iter().any(|b| matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. }))) {
         return BTreeMap::new();

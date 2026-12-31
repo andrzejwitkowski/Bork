@@ -116,6 +116,10 @@ MUTATIONS = [
      "                    work.push(d);",
      "                    let _ = d;",
      LITERALS),
+    ("Tab::reset drops refills between fresh and frozen", ENVS,
+     "            refills: self.refills.clone(),",
+     "            refills: BTreeMap::new(),",
+     QUEUES),
 ]
 
 

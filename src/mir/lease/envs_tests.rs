@@ -125,6 +125,7 @@ fn solver_queues_and_fresh_match_frozen() {
         ("by_addr_nested", "fun main(): i32 {\n    var v = 0\n    val inc = { -> v = v + 1 }\n    val wrap = { ->\n        inc()\n        inc()\n    }\n    wrap()\n    return v\n}\n"),
         ("refills_ok", "class N { id: i32 }\nfun main(): i32 {\n    var slot: N? = None\n    val f = { -> slot = Some(N(5)) }\n    f()\n    return 5\n}\n"),
         ("class_call_cycle", "class N { id: i32 }\nfun apply(cb: () -> i32): i32 { return cb() }\nfun mk(k: i32): () -> i32 { return move (k) { -> apply(move (k) { -> k }) } }\nfun main(): i32 {\n    val c = mk(5)\n    return c()\n}\n"),
+        ("viafn_refused", "class N { id: i32 }\nfun main(): i32 {\n    var s: N? = None\n    var f: FnMut() -> i32 = { -> 0 }\n    if (true) {\n        val g = move (s) { ->\n            s = Some(N(5))\n            5\n        }\n        f = move g\n    }\n    return f()\n}\n"),
     ];
     let orders = [
         QueueOrder::Fifo,
@@ -181,11 +182,19 @@ fn solver_queues_and_fresh_match_frozen() {
                 let f_e2d_set: BTreeSet<_> = f_e2d.into_iter().map(|(n, b, s, m)| (n, b.0, s, m)).collect();
                 let (_, b_prod, b_e2d) = baseline.as_ref().unwrap();
                 assert_eq!(&f_prod_set, b_prod, "{name}: fresh vs frozen prod verdicts");
+                assert_eq!(
+                    f_e2d_set.is_empty(),
+                    b_e2d.is_empty(),
+                    "{name}: fresh vs frozen E2D accept/refuse verdict mismatch: fresh={f_e2d_set:?} frozen={b_e2d:?}"
+                );
                 let f_sites: BTreeSet<_> = f_e2d_set.iter().map(|(n, b, s, _)| (n.clone(), *b, *s)).collect();
                 let b_sites: BTreeSet<_> = b_e2d.iter().map(|(n, b, s, _)| (n.clone(), *b, *s)).collect();
                 assert!(f_sites.is_subset(&b_sites), "{name}: fresh E2D sites {f_sites:?} not covered by frozen {b_sites:?}");
                 if f_snap == z_snap {
                     assert_eq!(&f_e2d_set, b_e2d, "{name}: equal contracts produced different E2D judgments");
+                }
+                if name == "viafn_refused" {
+                    assert!(!b_e2d.is_empty(), "viafn_refused must be refused by E2D");
                 }
             }
         }
