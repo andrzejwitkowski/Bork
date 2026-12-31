@@ -129,3 +129,114 @@ After `WholeState` (`Vec<Ar>` + `Bits(Vec<u64>)` + move on last successor edge):
 - `docs/mir/data/573/mutate_pr4.py`: `SUMMARY (49): {'caught': 48, 'equivalent': 1}` (`#31-#50`, `#34` documented equivalent; `#86-#114` all caught).
 - `docs/mir/data/573/d9/matrix.py --mode both`: `39/39` (strict refusal diagnostics + full 13-key `BORK_LEASE_AUDIT=1`).
 - `docs/mir/data/573/d9/verify_573.py --mode both`: `UAFs=144/144 controls=21/21` (`141` in `sources_573.json` + `3` in `tests/fixtures/closure_env_refused/`).
+
+## Post-`f72036cd` A2/B2 complexity fix & final D11 run (`r3_arenaref_holder` Option B split -> `#630`)
+
+Struct sizes (verified by `state_layout_stays_within_baseline`): `size_of::<S>() = 1608 B` (`<= 1656 B`).
+
+### A2 / B2 scaling before (`f72036cd`) vs after (Tarjan SCC + `owners` worklist + lazy-`children` BFS in `invalidate_dyns`, `--profile ci`)
+
+Before (`f72036cd`):
+```
+SCALE a2_chain N=100: scans=1 body_passes=4 cfg_blocks=5050 cfg_edges=5050 stmts=1208 owner_updates=100 0.50ms hwm_kb=59000
+SCALE a2_chain N=500: scans=1 body_passes=4 cfg_blocks=125250 cfg_edges=125250 stmts=6008 owner_updates=500 10.86ms hwm_kb=59568
+SCALE a2_chain N=1000: scans=1 body_passes=4 cfg_blocks=500500 cfg_edges=500500 stmts=12008 owner_updates=1000 31.85ms hwm_kb=60500
+SCALE a2_diamond N=100: arenas=200 scans=1 body_passes=4 cfg_blocks=39800 cfg_edges=39800 stmts=2408 owner_updates=200 1.30ms hwm_kb=60280
+SCALE a2_diamond N=500: arenas=1000 scans=1 body_passes=4 cfg_blocks=999000 cfg_edges=999000 stmts=12008 owner_updates=1000 38.95ms hwm_kb=60656
+SCALE a2_diamond N=1000: arenas=2000 scans=1 body_passes=4 cfg_blocks=3998000 cfg_edges=3998000 stmts=24008 owner_updates=2000 182.11ms hwm_kb=62604
+SCALE a2_alias_rev N=100: scans=1 body_passes=103 cfg_blocks=1 cfg_edges=1 stmts=10712 owner_updates=100 0.34ms hwm_kb=62208
+SCALE a2_alias_rev N=500: scans=1 body_passes=503 cfg_blocks=1 cfg_edges=1 stmts=253512 owner_updates=500 8.57ms hwm_kb=62208
+SCALE a2_alias_rev N=1000: scans=1 body_passes=1003 cfg_blocks=1 cfg_edges=1 stmts=1007012 owner_updates=1000 37.09ms hwm_kb=62208
+SCALE a2_orders[fwd] N=100: scans=1 body_passes=103 cfg_blocks=5050 cfg_edges=5050 stmts=41303 owner_updates=199 1.29ms hwm_kb=62208
+SCALE a2_orders[rev] N=100: scans=1 body_passes=4 cfg_blocks=5050 cfg_edges=5050 stmts=1604 owner_updates=199 0.21ms hwm_kb=62208
+SCALE a2_orders[interleaved] N=100: scans=1 body_passes=54 cfg_blocks=5050 cfg_edges=5050 stmts=21654 owner_updates=199 0.79ms hwm_kb=62208
+SCALE a2_orders[fwd] N=500: scans=1 body_passes=503 cfg_blocks=125250 cfg_edges=125250 stmts=1006503 owner_updates=999 35.17ms hwm_kb=62208
+SCALE a2_orders[rev] N=500: scans=1 body_passes=4 cfg_blocks=125250 cfg_edges=125250 stmts=8004 owner_updates=999 4.15ms hwm_kb=62208
+SCALE a2_orders[interleaved] N=500: scans=1 body_passes=254 cfg_blocks=125250 cfg_edges=125250 stmts=508254 owner_updates=999 20.74ms hwm_kb=62208
+SCALE a2_orders[fwd] N=1000: scans=1 body_passes=1003 cfg_blocks=500500 cfg_edges=500500 stmts=4013003 owner_updates=1999 150.39ms hwm_kb=63532
+SCALE a2_orders[rev] N=1000: scans=1 body_passes=4 cfg_blocks=500500 cfg_edges=500500 stmts=16004 owner_updates=1999 17.01ms hwm_kb=63536
+SCALE a2_orders[interleaved] N=1000: scans=1 body_passes=504 cfg_blocks=500500 cfg_edges=500500 stmts=2016504 owner_updates=1999 89.57ms hwm_kb=63536
+SCALE b2_inv_chain N=100: bodies=1 stmts=303 inv_passes=202 inv_checks=603178 0.52ms hwm_kb=59240
+SCALE b2_inv_chain N=500: bodies=1 stmts=1503 inv_passes=1002 inv_checks=65015778 18.26ms hwm_kb=59688
+SCALE b2_inv_chain N=1000: bodies=1 stmts=3003 inv_passes=2002 inv_checks=510031528 64.26ms hwm_kb=60432
+```
+
+After (final HEAD):
+```
+SCALE a2_chain N=100: scans=1 body_passes=3 cfg_blocks=101 cfg_edges=100 stmts=906 owner_updates=100 0.15ms hwm_kb=59060
+SCALE a2_chain N=500: scans=1 body_passes=3 cfg_blocks=501 cfg_edges=500 stmts=4506 owner_updates=500 0.57ms hwm_kb=59660
+SCALE a2_chain N=1000: scans=1 body_passes=3 cfg_blocks=1001 cfg_edges=1000 stmts=9006 owner_updates=1000 1.12ms hwm_kb=60612
+SCALE a2_diamond N=100: arenas=200 scans=1 body_passes=3 cfg_blocks=300 cfg_edges=398 stmts=1806 owner_updates=200 0.22ms hwm_kb=60504
+SCALE a2_diamond N=500: arenas=1000 scans=1 body_passes=3 cfg_blocks=1500 cfg_edges=1998 stmts=9006 owner_updates=1000 1.49ms hwm_kb=60940
+SCALE a2_diamond N=1000: arenas=2000 scans=1 body_passes=3 cfg_blocks=3000 cfg_edges=3998 stmts=18006 owner_updates=2000 1.53ms hwm_kb=62868
+SCALE a2_alias_rev N=100: scans=1 body_passes=3 cfg_blocks=2 cfg_edges=1 stmts=312 owner_updates=100 0.03ms hwm_kb=62472
+SCALE a2_alias_rev N=500: scans=1 body_passes=3 cfg_blocks=2 cfg_edges=1 stmts=1512 owner_updates=500 0.09ms hwm_kb=62472
+SCALE a2_alias_rev N=1000: scans=1 body_passes=3 cfg_blocks=2 cfg_edges=1 stmts=3012 owner_updates=1000 0.19ms hwm_kb=62472
+SCALE a2_orders[fwd] N=100: scans=1 body_passes=3 cfg_blocks=101 cfg_edges=100 stmts=1203 owner_updates=199 0.07ms hwm_kb=62472
+SCALE a2_orders[rev] N=100: scans=1 body_passes=3 cfg_blocks=101 cfg_edges=100 stmts=1203 owner_updates=199 0.06ms hwm_kb=62472
+SCALE a2_orders[interleaved] N=100: scans=1 body_passes=3 cfg_blocks=101 cfg_edges=100 stmts=1203 owner_updates=199 0.07ms hwm_kb=62472
+SCALE a2_orders[fwd] N=500: scans=1 body_passes=3 cfg_blocks=501 cfg_edges=500 stmts=6003 owner_updates=999 0.32ms hwm_kb=62472
+SCALE a2_orders[rev] N=500: scans=1 body_passes=3 cfg_blocks=501 cfg_edges=500 stmts=6003 owner_updates=999 0.29ms hwm_kb=62472
+SCALE a2_orders[interleaved] N=500: scans=1 body_passes=3 cfg_blocks=501 cfg_edges=500 stmts=6003 owner_updates=999 0.32ms hwm_kb=62472
+SCALE a2_orders[fwd] N=1000: scans=1 body_passes=3 cfg_blocks=1001 cfg_edges=1000 stmts=12003 owner_updates=1999 0.77ms hwm_kb=63840
+SCALE a2_orders[rev] N=1000: scans=1 body_passes=3 cfg_blocks=1001 cfg_edges=1000 stmts=12003 owner_updates=1999 0.57ms hwm_kb=63840
+SCALE a2_orders[interleaved] N=1000: scans=1 body_passes=3 cfg_blocks=1001 cfg_edges=1000 stmts=12003 owner_updates=1999 0.66ms hwm_kb=63840
+SCALE b2_inv_chain N=100: bodies=1 stmts=303 inv_passes=101 inv_checks=26463 0.12ms hwm_kb=64080
+SCALE b2_inv_chain N=500: bodies=1 stmts=1503 inv_passes=501 inv_checks=632263 1.32ms hwm_kb=64080
+SCALE b2_inv_chain N=1000: bodies=1 stmts=3003 inv_passes=1001 inv_checks=2514513 4.91ms hwm_kb=64972
+```
+
+Existing `pr4_d9_scaling_tests` (after A2/B2 fixes, `--profile ci`):
+```
+SCALE whole_ret_chain N=100: fwd bodies=100 stmts=809 0.28ms | rev bodies=100 stmts=809 0.14ms
+SCALE whole_ret_chain N=500: fwd bodies=500 stmts=4009 0.69ms | rev bodies=500 stmts=4009 0.73ms
+SCALE whole_ret_chain N=1000: fwd bodies=1000 stmts=8009 1.53ms | rev bodies=1000 stmts=8009 1.58ms
+SCALE unext_arenas N=100: arenas=100 scans=1 body_passes=3 cfg_blocks=7 cfg_edges=8 stmts=942 owner_updates=100 0.06ms
+SCALE unext_arenas N=500: arenas=500 scans=1 body_passes=3 cfg_blocks=7 cfg_edges=8 stmts=4542 owner_updates=500 0.21ms
+SCALE unext_arenas N=1000: arenas=1000 scans=1 body_passes=3 cfg_blocks=7 cfg_edges=8 stmts=9042 owner_updates=1000 0.41ms
+SCALE whole_ret_aliases N=100: bodies=1 stmts=818 0.22ms
+SCALE whole_ret_aliases N=500: bodies=1 stmts=4018 2.61ms
+```
+
+Actual complexity notes:
+- `unextendable_roots`: CFG cycle detection is `O(V + E)` (single iterative Tarjan SCC pass from candidate blocks); body scans are fixed at `3`; owner propagation is worklist-driven proportional to actual `(local, dyn_arena)` fact updates (bounded by `|edges| * |cands|` in dense worst case where owner sets grow, not unconditionally linear).
+- `invalidate_dyns`: removed the `O(N^3)` wave loop and linear `dead_ar.contains` scan. Single `RegionReset` cascade is `O(|st.roots| log |st.roots| + |st.ar| log |dead_dyns|)` with lazy `children` adjacency built only when a live root matches. `N` consecutive `ArenaCreateDynamic` calls in one body still perform `N` `st.roots`/`st.ar` scans (`inv_passes = N + 1`, `inv_checks = 2.51M` at `N=1000`, `4.91 ms`) to catch loop-reused arena locals.
+
+### Final D11 `docs/mir/data/569/cost.py` (5 rounds, `base=09077342`, `r3=50badcd3`, `k=final HEAD`, `COST_PY_EXIT=0`)
+
+Binary SHA-256 hashes (release, `--cfg e0_plain`, `docs/mir/data/569/cost-build.sh`):
+```
+a577b881368c8a393778c95bb7cf4530dec72ebc17db7049aa90837637bd7a62  cost-base (09077342)
+b965a27fa2391663be460e4ed1398e41f3480bc6dfe3e78292127b46b15e779b  cost-r3   (50badcd3)
+af4588966a9433ba802924c21f3aa6c27dbdb75ae7aec01b7efd55564aca341a  cost-k    (final HEAD)
+```
+
+```
+input              base ms     A/A       r3        k     k/r3   peak MB base, r3, k
+corpus0            105.367   +0.5%    -1.7%    -1.2%    +0.5%   17, 17, 18  held
+chain4000          255.186   -1.3%    +2.9%    +2.1%    -0.7%   43, 44, 44  held
+self1000           114.179   +0.4%    +2.2%    +4.6%    +2.3%   21, 21, 21  held
+shared41            18.035   +0.8%    +6.8%    +7.0%    +0.1%   22, 22, 22  held (base: reported only)
+shared41-chain       9.330   -0.9%    +3.9%    +6.0%    +2.1%   12, 13, 13  held (base: reported only)
+captures            31.336   -0.2%    +3.3%    +5.2%    +1.8%   11, 11, 11  held (base: reported only)
+COST_PY_EXIT=0
+```
+
+Per-round raw median ranges (`target/cost-d11-final.tsv`, 120 rows, 5 rounds × 6 inputs × 4 variants; `base` passed twice as `base`/`again` to avoid the duplicate-filename alignment artifact noted above):
+- `corpus0`: `base` `104.802–105.573`, `again` `104.853–107.341`, `r3` `103.508–104.274`, `k` `103.676–106.112` (peak MB `16.9–17.6`)
+- `chain4000`: `base` `253.757–258.005`, `again` `249.340–254.310`, `r3` `259.937–266.411`, `k` `260.167–263.897` (peak MB `43.0–43.7`)
+- `self1000`: `base` `112.030–117.081`, `again` `113.174–116.644`, `r3` `114.461–117.515`, `k` `117.764–120.688` (peak MB `20.7–21.4`)
+- `shared41`: `base` `17.441–19.271`, `again` `17.806–19.343`, `r3` `18.488–20.241`, `k` `18.393–21.824` (peak MB `21.6–22.4`)
+- `shared41-chain`: `base` `9.255–9.969`, `again` `9.169–9.447`, `r3` `9.611–22.542`, `k` `9.758–9.975` (peak MB `12.1–12.9`)
+- `captures`: `base` `31.331–31.592`, `again` `31.090–32.324`, `r3` `31.802–32.604`, `k` `32.710–33.679` (peak MB `10.5–11.2`)
+
+### Final validation & mutations
+- `cargo check --workspace --no-default-features --all-targets`: OK.
+- `--lib mir::`: `637 passed, 0 failed, 5 ignored`.
+- `--test build`: `69 passed, 0 failed` (`r3_arenaref_holder` and `r3_arenaref_holder_if_assign_uaf` split and safely refused under Option B, tracked in `#630`).
+- Integration: `closure_captures` `43/43`, `closure_writes` `3/3`, `mir_escape` `9/9`, `object_contents` `23/23`, `safepoint_gate` `8/8`, `executable_gate_emission` `38/38`.
+- `docs/mir/data/573/d9/matrix.py --mode both`: `39/39`.
+- `docs/mir/data/573/d9/verify_573.py --mode both`: `UAFs=144/144 controls=21/21`.
+- `docs/mir/data/533/corpus.py`: `1246 files, 777 with MIR` (0 diffs vs `f72036cd`; exact 2 intended diffs vs `50badcd3`: `ef_in_t` recovered, `ef_wr_t` refused by `EnvLifetime`).
+- E0 (`p`, `m`, `b`): `0` diffs vs `50badcd3`.
+- `docs/mir/data/573/mutate_pr4.py`: `SUMMARY (49): {'caught': 48, 'equivalent': 1}` (`#31–#50`, `#34` equiv; `#86–#114` all caught).

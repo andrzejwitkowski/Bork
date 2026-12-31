@@ -74,7 +74,7 @@ MUTATIONS = [
      "    if errors.iter().any(|e| e.kind == VerifyKind::Internal) {",
      "    if !errors.is_empty() {",
      SAME,
-     "PR 4 moved EnvLifetime judgment out of check_env_homes into lease::envs; check_structure runs with run_lease=false so errors contains only Internal"),
+     "PR 4 moved EnvLifetime judgment out of check_env_homes into lease::envs (verify.rs:355 is the only err_env call, gated on run_lease=true, so check_structure emits only Internal); same-body non-masking is enforced at safepoint.rs:358-375 (guarded by #74, #77, and env_home_env_lifetime_does_not_hide_internal_errors_in_same_body)"),
     (82, "unmatched function name treated as user source", SF,
      "functions.iter().find(|f| f.name == name).is_some_and(|f| f.source.is_none())",
      "functions.iter().find(|f| f.name == name).is_none_or(|f| f.source.is_none())",

@@ -2406,22 +2406,48 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
         }
     }
     fn invalidate_dyns(st: &mut WholeState, seeds: impl IntoIterator<Item = Ar>, clear_dyn: Option<Local>) {
-        let mut dead_ar: Vec<Ar> = seeds.into_iter().collect();
+        let dead_seeds: Vec<Ar> = seeds.into_iter().collect();
         let mut dead_dyns: BTreeSet<Local> = BTreeSet::new();
+        let mut queue: VecDeque<Local> = VecDeque::new();
         if let Some(d) = clear_dyn {
-            dead_dyns.insert(d);
             st.roots.remove(&d);
+            dead_dyns.insert(d);
         }
-        loop {
-            let before = dead_dyns.len();
+        if !st.roots.is_empty() {
+            #[cfg(test)]
+            WHOLE_RET_INV_PASSES.with(|c| c.set(c.get() + 1));
             for (&a, owner) in &st.roots {
-                if !dead_dyns.contains(&a) && dead_ar.contains(owner) {
-                    dead_dyns.insert(a);
-                    dead_ar.push(Ar::Dyn(a));
+                #[cfg(test)]
+                WHOLE_RET_INV_CHECKS.with(|c| c.set(c.get() + 1));
+                if dead_seeds.contains(owner) || matches!(owner, Ar::Dyn(p) if clear_dyn == Some(*p)) {
+                    if dead_dyns.insert(a) {
+                        queue.push_back(a);
+                    }
                 }
             }
-            if dead_dyns.len() == before {
-                break;
+            // Build reverse child adjacency only when a live root actually matches (avoids heap churn on fresh creates).
+            if !queue.is_empty() {
+                let mut children: BTreeMap<Local, Vec<Local>> = BTreeMap::new();
+                for (&a, owner) in &st.roots {
+                    #[cfg(test)]
+                    WHOLE_RET_INV_CHECKS.with(|c| c.set(c.get() + 1));
+                    if !dead_dyns.contains(&a) {
+                        if let Ar::Dyn(p) = *owner {
+                            children.entry(p).or_default().push(a);
+                        }
+                    }
+                }
+                while let Some(d) = queue.pop_front() {
+                    if let Some(kids) = children.get(&d) {
+                        for &kid in kids {
+                            #[cfg(test)]
+                            WHOLE_RET_INV_CHECKS.with(|c| c.set(c.get() + 1));
+                            if dead_dyns.insert(kid) {
+                                queue.push_back(kid);
+                            }
+                        }
+                    }
+                }
             }
         }
         for &a in &dead_dyns {
@@ -2430,7 +2456,9 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
             }
         }
         for (i, a) in st.ar.iter_mut().enumerate() {
-            if dead_ar.contains(a) || matches!(*a, Ar::Dyn(d) if dead_dyns.contains(&d)) {
+            #[cfg(test)]
+            WHOLE_RET_INV_CHECKS.with(|c| c.set(c.get() + 1));
+            if dead_seeds.contains(a) || matches!(*a, Ar::Dyn(d) if dead_dyns.contains(&d)) {
                 let l = Local(i as u32);
                 *a = Ar::Unk;
                 st.wh.clear(l);
@@ -3096,6 +3124,8 @@ fn unextendable_roots(
     let mut scoped_or_bad: BTreeSet<Local> = BTreeSet::new();
     let mut roots: BTreeMap<Local, Vec<(usize, usize, RegionId, ArenaTarget)>> = BTreeMap::new();
     let mut reset_regions: BTreeSet<RegionId> = BTreeSet::new();
+    #[cfg(test)]
+    UNEXT_BODY_PASSES.with(|c| c.set(c.get() + 1));
     for (bi, b) in body.blocks.iter().enumerate() {
         for (si, s) in b.stmts.iter().enumerate() {
             #[cfg(test)]
@@ -3113,29 +3143,7 @@ fn unextendable_roots(
             }
         }
     }
-    let on_cycle = |start: usize, cache: &mut BTreeMap<usize, bool>| -> bool {
-        if let Some(&c) = cache.get(&start) {
-            return c;
-        }
-        let mut seen = BTreeSet::new();
-        let mut stack = body.blocks[start].term.as_ref().map_or(Vec::new(), |t| t.kind.successors().into_iter().map(|b| b.0 as usize).collect());
-        let mut hit = false;
-        while let Some(bi) = stack.pop() {
-            if bi == start {
-                hit = true;
-                break;
-            }
-            if seen.insert(bi) {
-                if let Some(t) = &body.blocks[bi].term {
-                    stack.extend(t.kind.successors().into_iter().map(|b| b.0 as usize));
-                }
-            }
-        }
-        cache.insert(start, hit);
-        hit
-    };
-    let mut cycle_cache = BTreeMap::new();
-    let mut cands: BTreeMap<Local, RegionId> = BTreeMap::new();
+    let mut raw_cands: Vec<(Local, usize, RegionId)> = Vec::new();
     for (d, cs) in &creates {
         if scoped_or_bad.contains(d) || cs.len() != 1 {
             continue;
@@ -3143,7 +3151,7 @@ fn unextendable_roots(
         let Some(rs) = roots.get(d).filter(|rs| rs.len() == 1) else { continue };
         let (c_bi, c_si) = cs[0];
         let (r_bi, r_si, r_reg, r_owner) = &rs[0];
-        if c_bi != *r_bi || *r_si <= c_si || on_cycle(c_bi, &mut cycle_cache) {
+        if c_bi != *r_bi || *r_si <= c_si {
             continue;
         }
         let fixed_r = match r_owner {
@@ -3154,8 +3162,96 @@ fn unextendable_roots(
         if reset_regions.contains(&fixed_r) {
             continue;
         }
-        cands.insert(*d, fixed_r);
+        raw_cands.push((*d, c_bi, fixed_r));
     }
+    if raw_cands.is_empty() {
+        return BTreeMap::new();
+    }
+    // Single iterative Tarjan SCC pass from candidate blocks marks every block on any cycle in O(V + E).
+    let n_blocks = body.blocks.len();
+    let mut index = vec![usize::MAX; n_blocks];
+    let mut low = vec![0usize; n_blocks];
+    let mut on_stack = vec![false; n_blocks];
+    let mut on_cycle = vec![false; n_blocks];
+    let mut scc_stack = Vec::new();
+    let mut call_stack: Vec<(usize, Vec<usize>, usize)> = Vec::new();
+    let mut next_idx = 0usize;
+    let succs_of = |bi: usize| -> Vec<usize> {
+        body.blocks.get(bi).and_then(|b| b.term.as_ref()).map_or_else(Vec::new, |t| {
+            t.kind.successors().into_iter().map(|b| b.0 as usize).filter(|&v| v < n_blocks).collect()
+        })
+    };
+    for &(_, root, _) in &raw_cands {
+        if root >= n_blocks || index[root] != usize::MAX {
+            continue;
+        }
+        index[root] = next_idx;
+        low[root] = next_idx;
+        next_idx += 1;
+        on_stack[root] = true;
+        scc_stack.push(root);
+        #[cfg(test)]
+        UNEXT_CFG_BLOCKS.with(|c| c.set(c.get() + 1));
+        call_stack.push((root, succs_of(root), 0));
+        while !call_stack.is_empty() {
+            let next_v = {
+                let (u, succs, next) = call_stack.last_mut().expect("non-empty");
+                if *next < succs.len() {
+                    let v = succs[*next];
+                    *next += 1;
+                    Some((*u, v))
+                } else {
+                    None
+                }
+            };
+            if let Some((u, v)) = next_v {
+                #[cfg(test)]
+                UNEXT_CFG_EDGES.with(|c| c.set(c.get() + 1));
+                if v == u {
+                    on_cycle[u] = true;
+                }
+                if index[v] == usize::MAX {
+                    index[v] = next_idx;
+                    low[v] = next_idx;
+                    next_idx += 1;
+                    on_stack[v] = true;
+                    scc_stack.push(v);
+                    #[cfg(test)]
+                    UNEXT_CFG_BLOCKS.with(|c| c.set(c.get() + 1));
+                    let vs = succs_of(v);
+                    call_stack.push((v, vs, 0));
+                } else if on_stack[v] {
+                    low[u] = low[u].min(index[v]);
+                }
+                continue;
+            }
+            let (u, _, _) = call_stack.pop().expect("non-empty");
+            let u_low = low[u];
+            if let Some((parent, _, _)) = call_stack.last() {
+                low[*parent] = low[*parent].min(u_low);
+            }
+            if u_low == index[u] {
+                let mut comp = Vec::new();
+                while let Some(w) = scc_stack.pop() {
+                    on_stack[w] = false;
+                    comp.push(w);
+                    if w == u {
+                        break;
+                    }
+                }
+                if comp.len() > 1 {
+                    for w in comp {
+                        on_cycle[w] = true;
+                    }
+                }
+            }
+        }
+    }
+    let cands: BTreeMap<Local, RegionId> = raw_cands
+        .into_iter()
+        .filter(|&(_, bi, _)| bi < n_blocks && !on_cycle[bi])
+        .map(|(d, _, fixed_r)| (d, fixed_r))
+        .collect();
     if cands.is_empty() {
         return BTreeMap::new();
     }
@@ -3174,102 +3270,129 @@ fn unextendable_roots(
             tainted.extend(ds.iter().copied());
         }
     };
-    loop {
-        let mut grew = false;
-        let add_owner = |dst: &Place, ds: BTreeSet<Local>, owners: &mut BTreeMap<Local, BTreeSet<Local>>, tainted: &mut BTreeSet<Local>, grew: &mut bool| {
-            if ds.is_empty() {
-                return;
-            }
+    // Extract flow-insensitive owner seeds and dependency edges in one body pass, then propagate with a worklist.
+    let mut deps: BTreeMap<Local, Vec<Local>> = BTreeMap::new();
+    let mut taint_src: BTreeSet<Local> = BTreeSet::new();
+    let mut queue: VecDeque<(Local, Local)> = VecDeque::new();
+    let record_dep = |src: Local, dst: &Place, deps: &mut BTreeMap<Local, Vec<Local>>, taint_src: &mut BTreeSet<Local>| {
+        if !dst.is_bare() {
+            taint_src.insert(src);
+        } else {
+            deps.entry(src).or_default().push(dst.local);
+        }
+    };
+    let record_arena = |a: &ArenaTarget,
+                        dst: &Place,
+                        owners: &mut BTreeMap<Local, BTreeSet<Local>>,
+                        tainted: &mut BTreeSet<Local>,
+                        deps: &mut BTreeMap<Local, Vec<Local>>,
+                        taint_src: &mut BTreeSet<Local>,
+                        queue: &mut VecDeque<(Local, Local)>| match a {
+        ArenaTarget::Fresh(n) if cands.contains_key(&Local(*n)) => {
+            let d = Local(*n);
             if !dst.is_bare() {
-                tainted.extend(ds);
-                return;
-            }
-            let e = owners.entry(dst.local).or_default();
-            for d in ds {
-                if e.insert(d) {
-                    *grew = true;
-                }
-            }
-        };
-        let (mut arenas, mut ops, mut reads) = (Vec::with_capacity(2), Vec::with_capacity(4), Vec::with_capacity(2));
-        for b in &body.blocks {
-            for s in &b.stmts {
+                tainted.insert(d);
+            } else if owners.entry(dst.local).or_default().insert(d) {
                 #[cfg(test)]
-                UNEXT_STMTS.with(|c| c.set(c.get() + 1));
-                arenas.clear();
-                ops.clear();
-                reads.clear();
-                s.kind.events(&mut |ev| match ev {
-                    Event::Arena(ArenaEvent::Name(t)) => arenas.push(t),
-                    Event::Read { from: Src::Op(op), .. } | Event::Consume { from: Src::Op(op), .. } => ops.push(op),
-                    Event::Read { from: Src::Place(p), .. } | Event::Consume { from: Src::Place(p), .. } => reads.push(p),
-                    Event::Write { to: Slot::Place(dst), from, kind } => match kind {
-                        WriteKind::Alloc { arena, .. } | WriteKind::Env { arena, .. } => {
-                            let ds = targets_of(arena, &owners);
-                            add_owner(dst, ds, &mut owners, &mut tainted, &mut grew);
-                        }
-                        WriteKind::CopyInto | WriteKind::Promote => {
-                            let ds = arenas.first().copied().map(|a| targets_of(a, &owners)).unwrap_or_default();
-                            add_owner(dst, ds, &mut owners, &mut tainted, &mut grew);
-                        }
-                        WriteKind::Assign | WriteKind::Move | WriteKind::Borrow { .. } if dst.is_bare() => {
-                            if let Some(p) = from.and_then(Src::place) {
-                                if p.is_bare() || non_plain_place(p) {
-                                    if let Some(ds) = owners.get(&p.local).cloned() {
-                                        add_owner(dst, ds, &mut owners, &mut tainted, &mut grew);
-                                    }
-                                }
-                            }
-                        }
-                        WriteKind::Intrinsic(IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake) if dst.is_bare() => {
-                            if let Some(p) = ops.first().and_then(|o| o.place()) {
-                                if let Some(ds) = owners.get(&p.local).cloned() {
-                                    add_owner(dst, ds, &mut owners, &mut tainted, &mut grew);
-                                }
-                            }
-                        }
-                        WriteKind::Intrinsic(IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw) if dst.is_bare() => {
-                            if let Some(p) = ops.get(1).and_then(|o| o.place()) {
-                                if let Some(ds) = owners.get(&p.local).cloned() {
-                                    add_owner(dst, ds, &mut owners, &mut tainted, &mut grew);
-                                }
-                            }
-                        }
-                        _ => {}
-                    },
-                    _ => {}
-                });
+                UNEXT_OWNER_UPDATES.with(|c| c.set(c.get() + 1));
+                queue.push_back((dst.local, d));
             }
-            if let Some(t) = &b.term {
-                arenas.clear();
-                ops.clear();
-                reads.clear();
-                t.kind.events(&mut |ev| {
-                    if let Event::Invoke { hidden, dest, .. } = ev {
-                        for h in hidden {
-                            let ds = targets_of(h, &owners);
-                            add_owner(dest, ds, &mut owners, &mut tainted, &mut grew);
+        }
+        ArenaTarget::ObjectArena(l) | ArenaTarget::Home(l) => record_dep(*l, dst, deps, taint_src),
+        _ => {}
+    };
+    #[cfg(test)]
+    UNEXT_BODY_PASSES.with(|c| c.set(c.get() + 1));
+    let (mut arenas, mut ops, mut reads) = (Vec::with_capacity(2), Vec::with_capacity(4), Vec::with_capacity(2));
+    for b in &body.blocks {
+        for s in &b.stmts {
+            #[cfg(test)]
+            UNEXT_STMTS.with(|c| c.set(c.get() + 1));
+            arenas.clear();
+            ops.clear();
+            reads.clear();
+            s.kind.events(&mut |ev| match ev {
+                Event::Arena(ArenaEvent::Name(t)) => arenas.push(t),
+                Event::Read { from: Src::Op(op), .. } | Event::Consume { from: Src::Op(op), .. } => ops.push(op),
+                Event::Read { from: Src::Place(p), .. } | Event::Consume { from: Src::Place(p), .. } => reads.push(p),
+                Event::Write { to: Slot::Place(dst), from, kind } => match kind {
+                    WriteKind::Alloc { arena, .. } | WriteKind::Env { arena, .. } => {
+                        record_arena(arena, dst, &mut owners, &mut tainted, &mut deps, &mut taint_src, &mut queue);
+                    }
+                    WriteKind::CopyInto | WriteKind::Promote => {
+                        if let Some(a) = arenas.first().copied() {
+                            record_arena(a, dst, &mut owners, &mut tainted, &mut deps, &mut taint_src, &mut queue);
+                        }
+                    }
+                    WriteKind::Assign | WriteKind::Move | WriteKind::Borrow { .. } if dst.is_bare() => {
+                        if let Some(p) = from.and_then(Src::place) {
+                            if p.is_bare() || non_plain_place(p) {
+                                record_dep(p.local, dst, &mut deps, &mut taint_src);
+                            }
+                        }
+                    }
+                    WriteKind::Intrinsic(IntrinsicOp::SlotLoad | IntrinsicOp::SlotTake) if dst.is_bare() => {
+                        if let Some(p) = ops.first().and_then(|o| o.place()) {
+                            record_dep(p.local, dst, &mut deps, &mut taint_src);
+                        }
+                    }
+                    WriteKind::Intrinsic(IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw) if dst.is_bare() => {
+                        if let Some(p) = ops.get(1).and_then(|o| o.place()) {
+                            record_dep(p.local, dst, &mut deps, &mut taint_src);
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            });
+        }
+        if let Some(t) = &b.term {
+            arenas.clear();
+            ops.clear();
+            reads.clear();
+            t.kind.events(&mut |ev| {
+                if let Event::Invoke { hidden, dest, .. } = ev {
+                    for h in hidden {
+                        record_arena(h, dest, &mut owners, &mut tainted, &mut deps, &mut taint_src, &mut queue);
+                    }
+                }
+            });
+            for ei in 0..t.kind.edge_count() {
+                t.kind.edge_events(ei, &mut |ev| {
+                    if let Event::Write { to: Slot::Local(d), from: Some(Src::Place(p)), kind: WriteKind::Bind } = ev {
+                        if p.is_bare() || non_plain_place(p) {
+                            record_dep(p.local, &Place::local(d), &mut deps, &mut taint_src);
                         }
                     }
                 });
-                for ei in 0..t.kind.edge_count() {
-                    t.kind.edge_events(ei, &mut |ev| {
-                        if let Event::Write { to: Slot::Local(d), from: Some(Src::Place(p)), kind: WriteKind::Bind } = ev {
-                            if p.is_bare() || non_plain_place(p) {
-                                if let Some(ds) = owners.get(&p.local).cloned() {
-                                    add_owner(&Place::local(d), ds, &mut owners, &mut tainted, &mut grew);
-                                }
-                            }
-                        }
-                    });
+            }
+        }
+    }
+    for edges in deps.values_mut() {
+        edges.sort_unstable();
+        edges.dedup();
+    }
+    while let Some((u, d)) = queue.pop_front() {
+        if tainted.contains(&d) {
+            continue;
+        }
+        if taint_src.contains(&u) {
+            tainted.insert(d);
+            continue;
+        }
+        if let Some(targets) = deps.get(&u) {
+            for &v in targets {
+                if owners.entry(v).or_default().insert(d) {
+                    #[cfg(test)]
+                    UNEXT_OWNER_UPDATES.with(|c| c.set(c.get() + 1));
+                    queue.push_back((v, d));
                 }
             }
         }
-        if !grew {
-            break;
-        }
     }
     // Single exhaustive taint pass over all events.
+    #[cfg(test)]
+    UNEXT_BODY_PASSES.with(|c| c.set(c.get() + 1));
     let (mut arenas, mut ops, mut reads): (Vec<ArenaTarget>, Vec<Operand>, Vec<Place>) = (Vec::with_capacity(2), Vec::with_capacity(4), Vec::with_capacity(2));
     for b in &body.blocks {
         for s in &b.stmts {
@@ -3627,8 +3750,29 @@ thread_local! {
     pub(super) static ENV_LITERAL_OPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static WHOLE_RET_BODIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static WHOLE_RET_STMTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static WHOLE_RET_INV_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static WHOLE_RET_INV_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static UNEXT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static UNEXT_BODY_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static UNEXT_CFG_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static UNEXT_CFG_EDGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static UNEXT_STMTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static UNEXT_OWNER_UPDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct D9Counters {
+    pub(super) whole_bodies: usize,
+    pub(super) whole_stmts: usize,
+    pub(super) whole_inv_passes: usize,
+    pub(super) whole_inv_checks: usize,
+    pub(super) unext_scans: usize,
+    pub(super) unext_body_passes: usize,
+    pub(super) unext_cfg_blocks: usize,
+    pub(super) unext_cfg_edges: usize,
+    pub(super) unext_stmts: usize,
+    pub(super) unext_owner_updates: usize,
 }
 
 #[cfg(test)]
@@ -3645,18 +3789,30 @@ pub(super) fn unextendable_roots_for_test(body: &Body, tcx: &TyCtx, meta: Option
 pub(super) fn reset_d9_counters() {
     WHOLE_RET_BODIES.with(|c| c.set(0));
     WHOLE_RET_STMTS.with(|c| c.set(0));
+    WHOLE_RET_INV_PASSES.with(|c| c.set(0));
+    WHOLE_RET_INV_CHECKS.with(|c| c.set(0));
     UNEXT_SCANS.with(|c| c.set(0));
+    UNEXT_BODY_PASSES.with(|c| c.set(0));
+    UNEXT_CFG_BLOCKS.with(|c| c.set(0));
+    UNEXT_CFG_EDGES.with(|c| c.set(0));
     UNEXT_STMTS.with(|c| c.set(0));
+    UNEXT_OWNER_UPDATES.with(|c| c.set(0));
 }
 
 #[cfg(test)]
-pub(super) fn get_d9_counters() -> (usize, usize, usize, usize) {
-    (
-        WHOLE_RET_BODIES.with(|c| c.get()),
-        WHOLE_RET_STMTS.with(|c| c.get()),
-        UNEXT_SCANS.with(|c| c.get()),
-        UNEXT_STMTS.with(|c| c.get()),
-    )
+pub(super) fn get_d9_counters() -> D9Counters {
+    D9Counters {
+        whole_bodies: WHOLE_RET_BODIES.with(|c| c.get()),
+        whole_stmts: WHOLE_RET_STMTS.with(|c| c.get()),
+        whole_inv_passes: WHOLE_RET_INV_PASSES.with(|c| c.get()),
+        whole_inv_checks: WHOLE_RET_INV_CHECKS.with(|c| c.get()),
+        unext_scans: UNEXT_SCANS.with(|c| c.get()),
+        unext_body_passes: UNEXT_BODY_PASSES.with(|c| c.get()),
+        unext_cfg_blocks: UNEXT_CFG_BLOCKS.with(|c| c.get()),
+        unext_cfg_edges: UNEXT_CFG_EDGES.with(|c| c.get()),
+        unext_stmts: UNEXT_STMTS.with(|c| c.get()),
+        unext_owner_updates: UNEXT_OWNER_UPDATES.with(|c| c.get()),
+    }
 }
 
 #[cfg(test)]

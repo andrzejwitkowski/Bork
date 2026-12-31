@@ -1797,9 +1797,9 @@ fn pr4_d9_scaling_tests() {
         let t0 = std::time::Instant::now();
         let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
         let ms = t0.elapsed().as_secs_f64() * 1e3;
-        let (wb, ws, _, _) = envs::get_d9_counters();
+        let c = envs::get_d9_counters();
         assert_eq!(wr.len(), n, "all {n} chain bodies must prove whole_ret");
-        (wb, ws, ms)
+        (c.whole_bodies, c.whole_stmts, ms)
     }
     for n in [100usize, 500, 1000] {
         let (wb_fwd, ws_fwd, ms_fwd) = run_chain(n, false);
@@ -1838,10 +1838,13 @@ fn pr4_d9_scaling_tests() {
         let t0 = std::time::Instant::now();
         let got = envs::unextendable_roots_for_test(m_ro, &tcx, None, &tab);
         let ms = t0.elapsed().as_secs_f64() * 1e3;
-        let (_, _, us, ust) = envs::get_d9_counters();
-        assert_eq!(us, 1, "must scan body exactly once regardless of arena count");
+        let c = envs::get_d9_counters();
+        assert_eq!(c.unext_scans, 1, "must scan body exactly once regardless of arena count");
         assert_eq!(got.len(), n, "all {n} disjoint arenas must be proven unextendable");
-        eprintln!("SCALE unext_arenas N={n}: arenas={n} scans={us} stmts={ust} {ms:.2}ms");
+        eprintln!(
+            "SCALE unext_arenas N={n}: arenas={n} scans={} body_passes={} cfg_blocks={} cfg_edges={} stmts={} owner_updates={} {ms:.2}ms",
+            c.unext_scans, c.unext_body_passes, c.unext_cfg_blocks, c.unext_cfg_edges, c.unext_stmts, c.unext_owner_updates
+        );
     }
     // Many aliases & branches in one `whole_ret` function (guaranteed termination, no `steps > 500` cap).
     for n in [100usize, 500] {
@@ -1856,9 +1859,9 @@ fn pr4_d9_scaling_tests() {
         let t0 = std::time::Instant::now();
         let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
         let ms = t0.elapsed().as_secs_f64() * 1e3;
-        let (wb, ws, _, _) = envs::get_d9_counters();
+        let c = envs::get_d9_counters();
         assert!(wr.contains("mkx"), "alias/branch mkx (N={n}) must terminate and prove whole_ret");
-        eprintln!("SCALE whole_ret_aliases N={n}: bodies={wb} stmts={ws} {ms:.2}ms");
+        eprintln!("SCALE whole_ret_aliases N={n}: bodies={} stmts={} {ms:.2}ms", c.whole_bodies, c.whole_stmts);
     }
 }
 
@@ -1878,8 +1881,396 @@ fn pr4_d9_scaling_10000_ignored() {
     let t0 = std::time::Instant::now();
     let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
     let ms = t0.elapsed().as_secs_f64() * 1e3;
-    let (wb, ws, _, _) = envs::get_d9_counters();
+    let c = envs::get_d9_counters();
     assert_eq!(wr.len(), n);
-    assert_eq!(wb, n);
-    eprintln!("SCALE whole_ret_chain N={n}: bodies={wb} stmts={ws} {ms:.2}ms");
+    assert_eq!(c.whole_bodies, n);
+    eprintln!("SCALE whole_ret_chain N={n}: bodies={} stmts={} {ms:.2}ms", c.whole_bodies, c.whole_stmts);
+}
+
+fn vm_hwm_kb() -> usize {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse().ok()))
+        .unwrap_or(0)
+}
+
+fn remap_block_order(body: &mut Body, perm: &[usize]) {
+    let mut inv = vec![0usize; perm.len()];
+    for (new_i, &old_i) in perm.iter().enumerate() {
+        inv[old_i] = new_i;
+    }
+    let old_blocks = std::mem::take(&mut body.blocks);
+    let mut slots: Vec<Option<Block>> = old_blocks.into_iter().map(Some).collect();
+    body.blocks = perm
+        .iter()
+        .map(|&old_i| {
+            let mut b = slots[old_i].take().expect("perm bijection");
+            if let Some(t) = &mut b.term {
+                match &mut t.kind {
+                    TermKind::Goto(dst) => *dst = BlockId(inv[dst.0 as usize] as u32),
+                    TermKind::Switch { cases, otherwise, .. } => {
+                        for (_, dst) in cases {
+                            *dst = BlockId(inv[dst.0 as usize] as u32);
+                        }
+                        *otherwise = BlockId(inv[otherwise.0 as usize] as u32);
+                    }
+                    _ => {}
+                }
+            }
+            b
+        })
+        .collect();
+}
+
+#[test]
+fn pr4_a2_b2_cfg_and_alias_scaling() {
+    let filter_case = std::env::var("D9_SCALE_CASE").ok();
+    let filter_n: Option<usize> = std::env::var("D9_SCALE_N").ok().and_then(|s| s.parse().ok());
+    let should_run = |case: &str, n: usize| {
+        filter_case.as_deref().is_none_or(|c| c == case) && filter_n.is_none_or(|x| x == n)
+    };
+    let ns: Vec<usize> = match filter_n {
+        Some(n) => vec![n],
+        None => vec![100, 500, 1000],
+    };
+
+    let (mut tcx_base, bodies_base) = build("class N { id: i32 }\nfun main(): i32 {\n    val r0: ArenaRef<N> = N(0)\n    return r0?.id ?: 0\n}\n");
+    let unit_ty = tcx_base.unit();
+    let main_base = bodies_base.iter().find(|b| b.name == "main").unwrap();
+    let tpl_base = main_base.blocks[0].stmts.iter().find(|s| matches!(s.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. })).unwrap().clone();
+    let n_ty = match &tpl_base.kind {
+        StmtKind::Alloc { dst, .. } => main_base.locals[dst.local.0 as usize].ty,
+        _ => unreachable!(),
+    };
+    let span = tpl_base.span;
+    let sums = Summaries::default();
+    let tab = sums.envs.borrow();
+    let mk_term = |kind| Terminator { span, node: None, kind, region: RegionId(0) };
+    let mk_stmt = |kind| Statement { kind, ..tpl_base.clone() };
+    let mk_arena_block = |m: &mut Body, with_alias: Option<(Local, Local)>| -> (Local, Local, Vec<Statement>) {
+        let d = Local(m.locals.len() as u32);
+        m.locals.push(LocalDecl { ty: unit_ty, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        let o = Local(m.locals.len() as u32);
+        m.locals.push(LocalDecl { ty: n_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let mut stmts = vec![
+            mk_stmt(StmtKind::ArenaCreateDynamic { dst: d, parent: ArenaTarget::Root, scoped: false }),
+            mk_stmt(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Current, arena: d }),
+            mk_stmt(StmtKind::Alloc { dst: Place::local(o), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d.0) }),
+        ];
+        if let Some((dst, src)) = with_alias {
+            stmts.push(mk_stmt(StmtKind::Move { dst: Place::local(dst), src: Place::local(src) }));
+        }
+        (d, o, stmts)
+    };
+
+    // 1. Long linear chain of N CFG blocks, each holding a dynamic arena (plus optional tail loop check).
+    for &n in &ns {
+        if !should_run("a2_chain", n) {
+            continue;
+        }
+        let mut m = main_base.clone();
+        m.blocks.clear();
+        m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionEnter(RegionId(0)))], term: Some(mk_term(TermKind::Goto(BlockId(1)))) });
+        for i in 0..n {
+            let (_, _, stmts) = mk_arena_block(&mut m, None);
+            m.blocks.push(Block { stmts, term: Some(mk_term(TermKind::Goto(BlockId((i + 2) as u32)))) });
+        }
+        m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionExit(RegionId(0)))], term: Some(mk_term(TermKind::Return)) });
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let got = envs::unextendable_roots_for_test(&m, &tcx_base, None, &tab);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let c = envs::get_d9_counters();
+        assert_eq!(got.len(), n);
+        assert_eq!(c.unext_body_passes, 3);
+        assert!(c.unext_cfg_blocks <= m.blocks.len());
+        assert!(c.unext_cfg_edges <= n);
+        eprintln!(
+            "SCALE a2_chain N={n}: scans={} body_passes={} cfg_blocks={} cfg_edges={} stmts={} owner_updates={} {ms:.2}ms hwm_kb={}",
+            c.unext_scans, c.unext_body_passes, c.unext_cfg_blocks, c.unext_cfg_edges, c.unext_stmts, c.unext_owner_updates, vm_hwm_kb()
+        );
+    }
+
+    // 2. N diamond branches & joins (each stage splits into left/right arenas and rejoins).
+    for &n in &ns {
+        if !should_run("a2_diamond", n) {
+            continue;
+        }
+        let mut m = main_base.clone();
+        m.blocks.clear();
+        m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionEnter(RegionId(0)))], term: Some(mk_term(TermKind::Goto(BlockId(1)))) });
+        for i in 0..n {
+            let head = 1 + i * 3;
+            let left = head + 1;
+            let right = head + 2;
+            let next = head + 3;
+            let (_, _, l_stmts) = mk_arena_block(&mut m, None);
+            let (_, _, r_stmts) = mk_arena_block(&mut m, None);
+            m.blocks.push(Block {
+                stmts: vec![],
+                term: Some(mk_term(TermKind::Switch {
+                    value: Operand::Const(Const::Bool(true)),
+                    cases: vec![(1, BlockId(left as u32))],
+                    otherwise: BlockId(right as u32),
+                })),
+            });
+            m.blocks.push(Block { stmts: l_stmts, term: Some(mk_term(TermKind::Goto(BlockId(next as u32)))) });
+            m.blocks.push(Block { stmts: r_stmts, term: Some(mk_term(TermKind::Goto(BlockId(next as u32)))) });
+        }
+        m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionExit(RegionId(0)))], term: Some(mk_term(TermKind::Return)) });
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let got = envs::unextendable_roots_for_test(&m, &tcx_base, None, &tab);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let c = envs::get_d9_counters();
+        assert_eq!(got.len(), 2 * n);
+        assert_eq!(c.unext_body_passes, 3);
+        assert!(c.unext_cfg_blocks <= m.blocks.len());
+        eprintln!(
+            "SCALE a2_diamond N={n}: arenas={} scans={} body_passes={} cfg_blocks={} cfg_edges={} stmts={} owner_updates={} {ms:.2}ms hwm_kb={}",
+            2 * n, c.unext_scans, c.unext_body_passes, c.unext_cfg_blocks, c.unext_cfg_edges, c.unext_stmts, c.unext_owner_updates, vm_hwm_kb()
+        );
+    }
+
+    // 3. Reverse-order alias dependency chain across N blocks (`x_0 <- x_1 <- ... <- x_{N-1} <- d0`).
+    for &n in &ns {
+        if !should_run("a2_alias_rev", n) {
+            continue;
+        }
+        let mut m = main_base.clone();
+        m.blocks.clear();
+        let mut xs = Vec::with_capacity(n);
+        for _ in 0..n {
+            let x = Local(m.locals.len() as u32);
+            m.locals.push(LocalDecl { ty: n_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+            xs.push(x);
+        }
+        let d0 = Local(m.locals.len() as u32);
+        m.locals.push(LocalDecl { ty: unit_ty, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionEnter(RegionId(0)))], term: Some(mk_term(TermKind::Goto(BlockId(1)))) });
+        for i in 0..n - 1 {
+            m.blocks.push(Block {
+                stmts: vec![mk_stmt(StmtKind::Move { dst: Place::local(xs[i]), src: Place::local(xs[i + 1]) })],
+                term: Some(mk_term(TermKind::Goto(BlockId((i + 2) as u32)))),
+            });
+        }
+        m.blocks.push(Block {
+            stmts: vec![
+                mk_stmt(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_stmt(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Current, arena: d0 }),
+                mk_stmt(StmtKind::Alloc { dst: Place::local(xs[n - 1]), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+            ],
+            term: Some(mk_term(TermKind::Goto(BlockId((n + 1) as u32)))),
+        });
+        m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionExit(RegionId(0)))], term: Some(mk_term(TermKind::Return)) });
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let got = envs::unextendable_roots_for_test(&m, &tcx_base, None, &tab);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let c = envs::get_d9_counters();
+        assert_eq!(got.len(), 1);
+        assert_eq!(c.unext_body_passes, 3);
+        assert!(c.unext_cfg_blocks <= m.blocks.len());
+        eprintln!(
+            "SCALE a2_alias_rev N={n}: scans={} body_passes={} cfg_blocks={} cfg_edges={} stmts={} owner_updates={} {ms:.2}ms hwm_kb={}",
+            c.unext_scans, c.unext_body_passes, c.unext_cfg_blocks, c.unext_cfg_edges, c.unext_stmts, c.unext_owner_updates, vm_hwm_kb()
+        );
+    }
+
+    // 4. Same CFG (N blocks, arenas + reverse aliases) under 3 admissible block orders (fwd, rev-interior, interleaved).
+    for &n in &ns {
+        if !should_run("a2_orders", n) {
+            continue;
+        }
+        let mut base_m = main_base.clone();
+        base_m.blocks.clear();
+        let mut xs = Vec::with_capacity(n);
+        for _ in 0..n {
+            let x = Local(base_m.locals.len() as u32);
+            base_m.locals.push(LocalDecl { ty: n_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+            xs.push(x);
+        }
+        let d0 = Local(base_m.locals.len() as u32);
+        base_m.locals.push(LocalDecl { ty: unit_ty, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        base_m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionEnter(RegionId(0)))], term: Some(mk_term(TermKind::Goto(BlockId(1)))) });
+        for i in 0..n - 1 {
+            let (_, _, mut stmts) = mk_arena_block(&mut base_m, Some((xs[i], xs[i + 1])));
+            base_m.blocks.push(Block { stmts: std::mem::take(&mut stmts), term: Some(mk_term(TermKind::Goto(BlockId((i + 2) as u32)))) });
+        }
+        base_m.blocks.push(Block {
+            stmts: vec![
+                mk_stmt(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_stmt(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Current, arena: d0 }),
+                mk_stmt(StmtKind::Alloc { dst: Place::local(xs[n - 1]), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+            ],
+            term: Some(mk_term(TermKind::Goto(BlockId((n + 1) as u32)))),
+        });
+        base_m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionExit(RegionId(0)))], term: Some(mk_term(TermKind::Return)) });
+        let total = base_m.blocks.len();
+        let fwd: Vec<usize> = (0..total).collect();
+        let mut rev = vec![0];
+        rev.extend((1..total - 1).rev());
+        rev.push(total - 1);
+        let mut inter = vec![0];
+        inter.extend((1..total - 1).filter(|i| i % 2 == 1));
+        inter.extend((1..total - 1).filter(|i| i % 2 == 0));
+        inter.push(total - 1);
+        let mut expected = None;
+        for (label, perm) in [("fwd", fwd), ("rev", rev), ("interleaved", inter)] {
+            let mut m = base_m.clone();
+            remap_block_order(&mut m, &perm);
+            envs::reset_d9_counters();
+            let t0 = std::time::Instant::now();
+            let got = envs::unextendable_roots_for_test(&m, &tcx_base, None, &tab);
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            let c = envs::get_d9_counters();
+            if let Some(exp) = &expected {
+                assert_eq!(&got, exp, "block order {label} must yield identical unextendable_roots");
+            } else {
+                assert_eq!(got.len(), n);
+                expected = Some(got);
+            }
+            assert_eq!(c.unext_body_passes, 3);
+            assert!(c.unext_cfg_blocks <= m.blocks.len());
+            eprintln!(
+                "SCALE a2_orders[{label}] N={n}: scans={} body_passes={} cfg_blocks={} cfg_edges={} stmts={} owner_updates={} {ms:.2}ms hwm_kb={}",
+                c.unext_scans, c.unext_body_passes, c.unext_cfg_blocks, c.unext_cfg_edges, c.unext_stmts, c.unext_owner_updates, vm_hwm_kb()
+            );
+        }
+    }
+
+    // 5. B2 `invalidate_dyns` scaling on a chain of N dependent dynamic arenas + RegionReset(r0).
+    let (mut tcx_b2, bodies_b2) = build("class N { id: i32 }\nfun mkx(): N? {\n    val x = N(1)\n    return Some(x)\n}\nfun main(): i32 {\n    val y = mkx()\n    return if val z = y { z.id } else { 0 }\n}\n");
+    let unit_b2 = tcx_b2.unit();
+    for &n in &ns {
+        if !should_run("b2_inv_chain", n) {
+            continue;
+        }
+        let mut m = bodies_b2.iter().find(|b| b.name == "mkx").unwrap().clone();
+        let ret_ty = m.local(m.ret).unwrap().ty;
+        let tpl = m.blocks[0].stmts[0].clone();
+        let mk_s = |kind| Statement { kind, ..tpl.clone() };
+        let mut stmts = vec![mk_s(StmtKind::RegionEnter(RegionId(0)))];
+        let mut prev_owner = ArenaTarget::Region(RegionId(0));
+        // Reserve arena locals in reverse order so BTreeMap iteration visits child before parent (worst-case wave count).
+        let base_local = m.locals.len() as u32;
+        for _ in 0..n {
+            m.locals.push(LocalDecl { ty: unit_b2, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        }
+        for i in (0..n).rev() {
+            let d = Local(base_local + i as u32);
+            let o = Local(m.locals.len() as u32);
+            m.locals.push(LocalDecl { ty: ret_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+            stmts.push(mk_s(StmtKind::ArenaCreateDynamic { dst: d, parent: ArenaTarget::Root, scoped: false }));
+            stmts.push(mk_s(StmtKind::RegisterStrongRoot { owner: prev_owner, arena: d }));
+            stmts.push(mk_s(StmtKind::Alloc { dst: Place::local(o), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d.0) }));
+            prev_owner = ArenaTarget::Fresh(d.0);
+        }
+        let dummy = Local(m.locals.len() as u32);
+        m.locals.push(LocalDecl { ty: unit_b2, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        stmts.push(mk_s(StmtKind::RegionReset { region: RegionId(0), dst: dummy }));
+        stmts.push(mk_s(StmtKind::RegionExit(RegionId(0))));
+        m.blocks = vec![Block { stmts, term: Some(Terminator { span: tpl.span, node: None, kind: TermKind::Return, region: RegionId(0) }) }];
+        let unique: BTreeMap<&str, &Body> = BTreeMap::from([("mkx", &m)]);
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let wr = envs::compute_whole_rets_for_test(&unique, &tcx_b2);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let c = envs::get_d9_counters();
+        assert!(!wr.contains("mkx"));
+        eprintln!(
+            "SCALE b2_inv_chain N={n}: bodies={} stmts={} inv_passes={} inv_checks={} {ms:.2}ms hwm_kb={}",
+            c.whole_bodies, c.whole_stmts, c.whole_inv_passes, c.whole_inv_checks, vm_hwm_kb()
+        );
+    }
+
+    // 6. Correctness tests for Tarjan SCC (self-loop, 2-node cycle, acyclic block), alias cycle + non-bare taint,
+    //    and B2 `invalidate_dyns` cascading through a 3-deep `Dyn` chain on `RegionReset(r0)`.
+    if filter_case.is_none() {
+        let mut m = main_base.clone();
+        m.blocks.clear();
+        let (d_acyc, _, s_acyc) = mk_arena_block(&mut m, None);
+        let (d_self, _, s_self) = mk_arena_block(&mut m, None);
+        let (d_cyc_a, _, s_cyc_a) = mk_arena_block(&mut m, None);
+        let (d_cyc_b, _, s_cyc_b) = mk_arena_block(&mut m, None);
+        // bb0 (acyclic) -> bb1 (self-loop or goto bb2) -> bb2 <-> bb3 -> bb4 (exit)
+        m.blocks.push(Block {
+            stmts: [vec![mk_stmt(StmtKind::RegionEnter(RegionId(0)))], s_acyc].concat(),
+            term: Some(mk_term(TermKind::Goto(BlockId(1)))),
+        });
+        m.blocks.push(Block {
+            stmts: s_self,
+            term: Some(mk_term(TermKind::Switch { value: Operand::Const(Const::Bool(false)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) })),
+        });
+        m.blocks.push(Block { stmts: s_cyc_a, term: Some(mk_term(TermKind::Goto(BlockId(3)))) });
+        m.blocks.push(Block {
+            stmts: s_cyc_b,
+            term: Some(mk_term(TermKind::Switch { value: Operand::Const(Const::Bool(false)), cases: vec![(1, BlockId(2))], otherwise: BlockId(4) })),
+        });
+        m.blocks.push(Block { stmts: vec![mk_stmt(StmtKind::RegionExit(RegionId(0)))], term: Some(mk_term(TermKind::Return)) });
+        let got_scc = envs::unextendable_roots_for_test(&m, &tcx_base, None, &tab);
+        assert!(got_scc.contains_key(&d_acyc), "acyclic block arena must stay unextendable");
+        assert!(!got_scc.contains_key(&d_self), "self-loop block arena must be rejected");
+        assert!(!got_scc.contains_key(&d_cyc_a), "2-node cycle arena A must be rejected");
+        assert!(!got_scc.contains_key(&d_cyc_b), "2-node cycle arena B must be rejected");
+
+        // Alias cycle (`x <-> y`) + non-bare field store taint (`holder.0 = y`).
+        let mut mc = main_base.clone();
+        mc.blocks.clear();
+        let x = Local(mc.locals.len() as u32);
+        mc.locals.push(LocalDecl { ty: n_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let y = Local(mc.locals.len() as u32);
+        mc.locals.push(LocalDecl { ty: n_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let (d_cyc_ok, _, mut sc_ok) = mk_arena_block(&mut mc, None);
+        let (d_cyc_bad, _, mut sc_bad) = mk_arena_block(&mut mc, None);
+        let o_ok = Local(d_cyc_ok.0 + 1);
+        let o_bad = Local(d_cyc_bad.0 + 1);
+        sc_ok.push(mk_stmt(StmtKind::Move { dst: Place::local(x), src: Place::local(o_ok) }));
+        sc_ok.push(mk_stmt(StmtKind::Move { dst: Place::local(y), src: Place::local(x) }));
+        sc_ok.push(mk_stmt(StmtKind::Move { dst: Place::local(x), src: Place::local(y) }));
+        sc_bad.push(mk_stmt(StmtKind::Move { dst: Place::local(x), src: Place::local(o_bad) }));
+        sc_bad.push(mk_stmt(StmtKind::Move { dst: Place::local(y), src: Place::local(x) }));
+        sc_bad.push(mk_stmt(StmtKind::Move { dst: Place::local(x), src: Place::local(y) }));
+        sc_bad.push(mk_stmt(StmtKind::Assign(Place { local: o_bad, proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(y))))));
+        mc.blocks.push(Block {
+            stmts: [vec![mk_stmt(StmtKind::RegionEnter(RegionId(0)))], sc_ok, vec![mk_stmt(StmtKind::RegionExit(RegionId(0)))]].concat(),
+            term: Some(mk_term(TermKind::Return)),
+        });
+        assert!(envs::unextendable_roots_for_test(&mc, &tcx_base, None, &tab).contains_key(&d_cyc_ok), "clean alias cycle must terminate and stay unextendable");
+        mc.blocks[0].stmts = [vec![mk_stmt(StmtKind::RegionEnter(RegionId(0)))], sc_bad, vec![mk_stmt(StmtKind::RegionExit(RegionId(0)))]].concat();
+        assert!(!envs::unextendable_roots_for_test(&mc, &tcx_base, None, &tab).contains_key(&d_cyc_bad), "tainted alias cycle must drop arena");
+
+        // B2 `invalidate_dyns` BFS cascade: `d2 -> d1 -> d0 -> Lex(r0)`, leaf `Some(N)` in `d2` copied to `ResultSink`.
+        let mut mb = bodies_b2.iter().find(|b| b.name == "mkx").unwrap().clone();
+        let ret_ty = mb.local(mb.ret).unwrap().ty;
+        let tpl = mb.blocks[0].stmts[0].clone();
+        let mk_s = |kind| Statement { kind, ..tpl.clone() };
+        let base_l = mb.locals.len() as u32;
+        for _ in 0..3 {
+            mb.locals.push(LocalDecl { ty: unit_b2, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        }
+        let (d0, d1, d2) = (Local(base_l + 2), Local(base_l + 1), Local(base_l)); // reverse IDs force multi-wave on old impl
+        let opt_l = Local(mb.locals.len() as u32);
+        mb.locals.push(LocalDecl { ty: ret_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let dummy = Local(mb.locals.len() as u32);
+        mb.locals.push(LocalDecl { ty: unit_b2, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        let mut stmts = vec![
+            mk_s(StmtKind::RegionEnter(RegionId(0))),
+            mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+            mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d0 }),
+            mk_s(StmtKind::ArenaCreateDynamic { dst: d1, parent: ArenaTarget::Root, scoped: false }),
+            mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Fresh(d0.0), arena: d1 }),
+            mk_s(StmtKind::ArenaCreateDynamic { dst: d2, parent: ArenaTarget::Root, scoped: false }),
+            mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Fresh(d1.0), arena: d2 }),
+            mk_s(StmtKind::Alloc { dst: Place::local(opt_l), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d2.0) }),
+        ];
+        let copy_ret = mk_s(StmtKind::CopyInto { dst: Place::local(mb.ret), src: Place::local(opt_l), arena: ArenaTarget::ResultSink });
+        let term = Some(Terminator { span: tpl.span, node: None, kind: TermKind::Return, region: RegionId(0) });
+        mb.blocks = vec![Block { stmts: [stmts.clone(), vec![copy_ret.clone()]].concat(), term: term.clone() }];
+        assert!(envs::compute_whole_rets_for_test(&BTreeMap::from([("mkx", &mb)]), &tcx_b2).contains("mkx"), "live 3-deep chain must prove whole_ret");
+        stmts.push(mk_s(StmtKind::RegionReset { region: RegionId(0), dst: dummy }));
+        stmts.push(copy_ret);
+        mb.blocks = vec![Block { stmts, term }];
+        assert!(!envs::compute_whole_rets_for_test(&BTreeMap::from([("mkx", &mb)]), &tcx_b2).contains("mkx"), "RegionReset(r0) must cascade through 3-deep Dyn chain");
+    }
 }
