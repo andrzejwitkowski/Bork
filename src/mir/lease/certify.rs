@@ -2,7 +2,10 @@
 //! and the frozen checker (`certify`) implementing C1, C2, C3, and C4 (RFC 0009 §4, #533).
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
+#[cfg(test)]
+use std::collections::VecDeque;
 use std::fmt;
 
 use super::super::body::{BlockId, Operand, TermKind};
@@ -19,6 +22,9 @@ use crate::ty::TyCtx;
 
 struct Working<S> {
     at: HashMap<usize, S>,
+    heap: BinaryHeap<Reverse<(usize, usize)>>,
+    in_queue: Vec<bool>,
+    #[cfg(test)]
     queue: VecDeque<usize>,
 }
 
@@ -305,7 +311,37 @@ fn ruled_out(st: &S, term: &TermKind, i: usize) -> bool {
     o.st.iter().all(|&x| x == banned)
 }
 
-/// Forward worklist solver from block `0`. Unreachable blocks are never analysed.
+/// Computes reverse-postorder ranks from block `0` over the actual CFG (cycle-safe, ignores unreachable blocks).
+fn compute_rpo(succs: &dyn Fn(usize) -> Vec<BlockId>) -> Vec<usize> {
+    let mut seen = vec![false; 1];
+    let mut post = Vec::new();
+    let mut stack: Vec<(usize, std::vec::IntoIter<BlockId>)> = vec![(0, succs(0).into_iter())];
+    seen[0] = true;
+    while let Some((bi, kids)) = stack.last_mut() {
+        if let Some(next) = kids.next() {
+            let n = next.0 as usize;
+            if n >= seen.len() {
+                seen.resize(n + 1, false);
+            }
+            if !seen[n] {
+                seen[n] = true;
+                stack.push((n, succs(n).into_iter()));
+            }
+        } else {
+            post.push(*bi);
+            stack.pop();
+        }
+    }
+    let total = post.len();
+    let mut rank = vec![usize::MAX; seen.len()];
+    for (pos, bi) in post.into_iter().enumerate() {
+        rank[bi] = total - 1 - pos;
+    }
+    rank
+}
+
+/// Forward worklist solver from block `0` using CFG reverse postorder and in-queue deduplication (#625).
+/// Unreachable blocks are never analysed. Tests may override the queue order via [`order_guard`].
 pub(super) fn solve<S: Clone + PartialEq>(
     entry: S,
     succs: &dyn Fn(usize) -> Vec<BlockId>,
@@ -318,12 +354,56 @@ pub(super) fn solve<S: Clone + PartialEq>(
     #[cfg(test)]
     let mut rng = match order {
         QueueOrder::Random(seed) => seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
-        QueueOrder::Fifo | QueueOrder::Lifo => 1,
+        _ => 1,
     };
     #[cfg(test)]
     let mut skipped_first = false;
-    let mut w = Working { at: HashMap::from([(0, entry)]), queue: VecDeque::from([0usize]) };
-    while let Some(bi) = pop_queue(&mut w.queue, #[cfg(test)] order, #[cfg(test)] &mut rng) {
+    #[cfg(test)]
+    let mut stats = SolveStats::default();
+    #[cfg(test)]
+    let use_rpo = matches!(order, QueueOrder::Rpo | QueueOrder::RpoDedup);
+    #[cfg(test)]
+    let use_dedup = matches!(order, QueueOrder::FifoDedup | QueueOrder::RpoDedup);
+    #[cfg(not(test))]
+    let (use_rpo, use_dedup) = (true, true);
+
+    let rank = if use_rpo { compute_rpo(succs) } else { Vec::new() };
+    let mut w = Working {
+        at: HashMap::from([(0, entry)]),
+        heap: if use_rpo { BinaryHeap::from([Reverse((rank[0], 0usize))]) } else { BinaryHeap::new() },
+        in_queue: if use_dedup { vec![true] } else { Vec::new() },
+        #[cfg(test)]
+        queue: VecDeque::from([0usize]),
+    };
+    #[cfg(test)]
+    {
+        stats.enqueues = 1;
+        stats.requeue_attempts = 1;
+        stats.max_queue_len = 1;
+    }
+    loop {
+        let next_bi = {
+            #[cfg(test)]
+            {
+                if use_rpo {
+                    w.heap.pop().map(|Reverse((_, bi))| bi)
+                } else {
+                    pop_queue(&mut w.queue, order, &mut rng)
+                }
+            }
+            #[cfg(not(test))]
+            {
+                w.heap.pop().map(|Reverse((_, bi))| bi)
+            }
+        };
+        let Some(bi) = next_bi else { break };
+        if use_dedup && bi < w.in_queue.len() {
+            w.in_queue[bi] = false;
+        }
+        #[cfg(test)]
+        {
+            stats.dequeues += 1;
+        }
         count!(lease_iters, 1);
         let mut st = w.at[&bi].clone();
         step(bi, &mut st, &mut |_, _| {});
@@ -343,15 +423,27 @@ pub(super) fn solve<S: Clone + PartialEq>(
                 }
                 std::collections::hash_map::Entry::Occupied(mut slot) => {
                     if slot.get() == edge.as_ref() {
+                        #[cfg(test)]
+                        {
+                            stats.edge_eq_skips += 1;
+                        }
                         continue;
                     }
                     #[cfg(test)]
                     if fault.skip_join {
                         continue;
                     }
+                    #[cfg(test)]
+                    {
+                        stats.joins += 1;
+                    }
                     let merged = join(slot.get(), edge.as_ref());
                     if slot.get() == &merged {
                         continue;
+                    }
+                    #[cfg(test)]
+                    {
+                        stats.joins_changed += 1;
                     }
                     slot.insert(merged);
                 }
@@ -360,20 +452,63 @@ pub(super) fn solve<S: Clone + PartialEq>(
             if fault.drop_requeue {
                 continue;
             }
-            w.queue.push_back(n);
+            #[cfg(test)]
+            {
+                stats.requeue_attempts += 1;
+            }
+            if use_dedup {
+                if n >= w.in_queue.len() {
+                    w.in_queue.resize(n + 1, false);
+                }
+                if w.in_queue[n] {
+                    #[cfg(test)]
+                    {
+                        stats.dup_skips += 1;
+                    }
+                    continue;
+                }
+                w.in_queue[n] = true;
+            }
+            if use_rpo {
+                let r = rank.get(n).copied().unwrap_or(usize::MAX);
+                w.heap.push(Reverse((r, n)));
+                #[cfg(test)]
+                {
+                    stats.max_queue_len = stats.max_queue_len.max(w.heap.len());
+                }
+            } else {
+                #[cfg(test)]
+                {
+                    w.queue.push_back(n);
+                    stats.max_queue_len = stats.max_queue_len.max(w.queue.len());
+                }
+            }
+            #[cfg(test)]
+            {
+                stats.enqueues += 1;
+            }
         }
     }
+    #[cfg(test)]
+    SOLVE_STATS.with(|s| {
+        let mut a = s.get();
+        a.enqueues += stats.enqueues;
+        a.requeue_attempts += stats.requeue_attempts;
+        a.dup_skips += stats.dup_skips;
+        a.dequeues += stats.dequeues;
+        a.max_queue_len = a.max_queue_len.max(stats.max_queue_len);
+        a.joins += stats.joins;
+        a.joins_changed += stats.joins_changed;
+        a.edge_eq_skips += stats.edge_eq_skips;
+        s.set(a);
+    });
     Solution { at: w.at }
 }
 
-fn pop_queue(
-    queue: &mut VecDeque<usize>,
-    #[cfg(test)] order: QueueOrder,
-    #[cfg(test)] rng: &mut u64,
-) -> Option<usize> {
-    #[cfg(test)]
-    return match order {
-        QueueOrder::Fifo => queue.pop_front(),
+#[cfg(test)]
+fn pop_queue(queue: &mut VecDeque<usize>, order: QueueOrder, rng: &mut u64) -> Option<usize> {
+    match order {
+        QueueOrder::Fifo | QueueOrder::FifoDedup => queue.pop_front(),
         QueueOrder::Lifo => queue.pop_back(),
         QueueOrder::Random(_) if !queue.is_empty() => {
             *rng ^= *rng << 13;
@@ -381,10 +516,8 @@ fn pop_queue(
             *rng ^= *rng << 17;
             queue.remove((*rng % queue.len() as u64) as usize)
         }
-        QueueOrder::Random(_) => None,
-    };
-    #[cfg(not(test))]
-    queue.pop_front()
+        QueueOrder::Random(_) | QueueOrder::Rpo | QueueOrder::RpoDedup => None,
+    }
 }
 
 /// Checks C1, C2, C3, and C4 from an immutable [`Solution`] and collects diagnostics (including addressed-capture
@@ -499,10 +632,36 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum QueueOrder {
-    #[default]
     Fifo,
+    FifoDedup,
+    Rpo,
+    #[default]
+    RpoDedup,
     Lifo,
     Random(u64),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct SolveStats {
+    pub(super) enqueues: usize,
+    pub(super) requeue_attempts: usize,
+    pub(super) dup_skips: usize,
+    pub(super) dequeues: usize,
+    pub(super) max_queue_len: usize,
+    pub(super) joins: usize,
+    pub(super) joins_changed: usize,
+    pub(super) edge_eq_skips: usize,
+}
+
+#[cfg(test)]
+pub(super) fn solve_stats_reset() {
+    SOLVE_STATS.with(|s| s.set(SolveStats::default()));
+}
+
+#[cfg(test)]
+pub(super) fn solve_stats() -> SolveStats {
+    SOLVE_STATS.with(std::cell::Cell::get)
 }
 
 #[cfg(test)]
@@ -533,7 +692,17 @@ pub(super) struct SolverFault {
 
 #[cfg(test)]
 thread_local! {
-    static TEST_ORDER: std::cell::Cell<QueueOrder> = const { std::cell::Cell::new(QueueOrder::Fifo) };
+    static TEST_ORDER: std::cell::Cell<QueueOrder> = const { std::cell::Cell::new(QueueOrder::RpoDedup) };
+    static SOLVE_STATS: std::cell::Cell<SolveStats> = const { std::cell::Cell::new(SolveStats {
+        enqueues: 0,
+        requeue_attempts: 0,
+        dup_skips: 0,
+        dequeues: 0,
+        max_queue_len: 0,
+        joins: 0,
+        joins_changed: 0,
+        edge_eq_skips: 0,
+    }) };
     static TEST_FAULT: std::cell::Cell<SolverFault> = const { std::cell::Cell::new(SolverFault {
         drop_requeue: false,
         skip_join: false,

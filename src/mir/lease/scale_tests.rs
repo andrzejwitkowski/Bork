@@ -526,3 +526,250 @@ fn envs_region_exit_three_axes_scaling() {
         eprintln!("ENV3AXIS\t{label}\tR={r}\tC={c}\tex_runs={ex_runs}\tscans={scans}\ttime={dt:?}");
     }
 }
+
+fn vm_hwm_kb() -> usize {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmHWM:")?.split_whitespace().next()?.parse().ok()))
+        .unwrap_or(0)
+}
+
+fn worklist_shape_source(shape: &str, n: usize) -> String {
+    match shape {
+        "both" => {
+            let mut s = "class N { id: i32 }\nfun main(): i32 {\n    var acc = 0\n".to_string();
+            for i in 0..n {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n    if (acc >= 0) {{\n        acc = acc + f{i}()\n"));
+            }
+            for _ in 0..n {
+                s.push_str("    }\n");
+            }
+            s.push_str("    return acc\n}\n");
+            s
+        }
+        "fixR" => {
+            let mut s = "class N { id: i32 }\nfun main(): i32 {\n    var acc = 0\n".to_string();
+            for i in 0..n {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n"));
+            }
+            for i in 0..10 {
+                s.push_str(&format!("    if (acc >= 0) {{\n        val n{i} = N({i})\n        acc = acc + n{i}.id + f0()\n"));
+            }
+            for _ in 0..10 {
+                s.push_str("    }\n");
+            }
+            for i in 0..n {
+                s.push_str(&format!("    acc = acc + f{i}()\n"));
+            }
+            s.push_str("    return acc\n}\n");
+            s
+        }
+        "varR" => {
+            let mut s = "class N { id: i32 }\nfun main(): i32 {\n    var acc = 0\n".to_string();
+            for i in 0..10 {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n"));
+            }
+            for i in 0..n {
+                s.push_str(&format!("    if (acc >= 0) {{\n        val n{i} = N({i})\n        acc = acc + n{i}.id + f0()\n"));
+            }
+            for _ in 0..n {
+                s.push_str("    }\n");
+            }
+            for i in 0..10 {
+                s.push_str(&format!("    acc = acc + f{i}()\n"));
+            }
+            s.push_str("    return acc\n}\n");
+            s
+        }
+        "branch_chain" => {
+            let mut s = "class N { id: i32 }\nfun main(): i32 {\n    var acc = 0\n".to_string();
+            for i in 0..n {
+                s.push_str(&format!(
+                    "    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n    if (acc >= {i}) {{\n        val a{i} = N({i})\n        acc = acc + a{i}.id + f{i}()\n    }} else if (acc >= 0) {{\n        val b{i} = N({i})\n        acc = acc + b{i}.id\n    }} else {{\n        acc = acc + 1\n    }}\n"
+                ));
+            }
+            s.push_str("    return acc\n}\n");
+            s
+        }
+        "nested_loops" => {
+            let s = "class N { id: i32 }\nfun main(): i32 {\n    var acc = 0\n    var i = 0\n    while (i < 3) {\n        var j = 0\n        val k = i\n        val f = move (k) { -> k }\n        while (j < 3) {\n            val n = N(j)\n            acc = acc + n.id + f()\n            j = j + 1\n        }\n        i = i + 1\n    }\n    return acc\n}\n".to_string();
+            let _ = n;
+            s
+        }
+        _ => unreachable!("{shape}"),
+    }
+}
+
+/// Runs one `(VARIANT, SHAPE, N)` case in its own process for clean per-case `VmHWM` and counters (#625).
+#[test]
+#[ignore = "driven by env vars VARIANT=A|B|C|D SHAPE=... N=..."]
+fn solve_worklist_bench_one() {
+    use super::certify::{order_guard, solve_stats, solve_stats_reset, QueueOrder};
+    let variant = std::env::var("VARIANT").unwrap_or_else(|_| "A".into());
+    let shape = std::env::var("SHAPE").unwrap_or_else(|_| "both".into());
+    let n: usize = std::env::var("N").unwrap_or_else(|_| "20".into()).parse().unwrap();
+    let order = match variant.as_str() {
+        "A" => QueueOrder::Fifo,
+        "B" => QueueOrder::FifoDedup,
+        "C" => QueueOrder::Rpo,
+        "D" => QueueOrder::RpoDedup,
+        other => panic!("unknown VARIANT={other}"),
+    };
+    let src = worklist_shape_source(&shape, n);
+    let mut c = crate::frontend::check(&src);
+    if !c.is_ok() {
+        eprintln!("WLBENCH\t{variant}\t{shape}\t{n}\tBLOCKED\tfrontend:{:?}", c.diagnostics.first());
+        return;
+    }
+    let (hir, report) = (c.hir.take().unwrap(), c.report.take().unwrap());
+    let mono = match crate::mono::monomorphize(&hir, &mut c.tcx, &report) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("WLBENCH\t{variant}\t{shape}\t{n}\tBLOCKED\tmono:{e:?}");
+            return;
+        }
+    };
+    let bodies = match crate::mir::build::build_program(&mono, &c.tcx) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("WLBENCH\t{variant}\t{shape}\t{n}\tBLOCKED\tbuild:{e:?}");
+            return;
+        }
+    };
+    let _g = order_guard(order);
+    solve_stats_reset();
+    super::envs::ENV_REGION_EXIT_RUNS.with(|x| x.set(0));
+    super::envs::ENV_REGION_SCANS.with(|x| x.set(0));
+    let t0 = std::time::Instant::now();
+    let _sums = Summaries::of(&bodies, &c.tcx);
+    let dt_ms = t0.elapsed().as_secs_f64() * 1e3;
+    let st = solve_stats();
+    let ex_runs = super::envs::ENV_REGION_EXIT_RUNS.with(std::cell::Cell::get);
+    let scans = super::envs::ENV_REGION_SCANS.with(std::cell::Cell::get);
+    let rss_kb = vm_hwm_kb();
+    eprintln!(
+        "WLBENCH\t{variant}\t{shape}\t{n}\tOK\ttime_ms={dt_ms:.3}\tenq={}\treq_att={}\tdup_skip={}\tdeq={}\tmax_q={}\tjoins={}\tj_chg={}\teq_skip={}\tex_runs={ex_runs}\tscans={scans}\trss_kb={rss_kb}",
+        st.enqueues,
+        st.requeue_attempts,
+        st.dup_skips,
+        st.dequeues,
+        st.max_queue_len,
+        st.joins,
+        st.joins_changed,
+        st.edge_eq_skips,
+    );
+}
+
+#[test]
+fn solve_worklist_variants_agree_and_handle_edge_cases() {
+    use super::certify::{order_guard, solve, solve_stats, solve_stats_reset, QueueOrder};
+    use super::Report;
+    use crate::mir::BlockId;
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    let orders = [
+        QueueOrder::Fifo,
+        QueueOrder::FifoDedup,
+        QueueOrder::Rpo,
+        QueueOrder::RpoDedup,
+        QueueOrder::Lifo,
+        QueueOrder::Random(1),
+        QueueOrder::Random(7),
+        QueueOrder::Random(42),
+    ];
+
+    // 1. Synthetic CFG with self-loop (bb0 -> bb0), multi-predecessor join (bb2), back-edge (bb2 -> bb9),
+    // non-sequential BlockIds (bb9, bb5), and unreachable bb4.
+    let succs = |bi: usize| match bi {
+        0 => vec![BlockId(0), BlockId(9), BlockId(5)],
+        9 => vec![BlockId(2)],
+        5 => vec![BlockId(2)],
+        2 => vec![BlockId(9)],
+        4 => vec![BlockId(2)], // unreachable
+        _ => vec![],
+    };
+    let step = |bi: usize, st: &mut u32, _: &mut Report| {
+        if bi == 0 && *st < 3 {
+            *st |= 1 << 0; // self-loop triggers second visit of bb0
+        }
+        if bi == 9 {
+            *st |= 1 << 1;
+        }
+        if bi == 5 {
+            *st |= 1 << 2;
+        }
+        if bi == 2 {
+            *st |= 1 << 3;
+        }
+    };
+    fn edges<'a>(bi: usize, st: &'a u32) -> Vec<Option<Cow<'a, u32>>> {
+        match bi {
+            0 => vec![Some(Cow::Owned(*st | (1 << 4))), Some(Cow::Borrowed(st)), Some(Cow::Borrowed(st))],
+            9 | 5 => vec![Some(Cow::Borrowed(st))],
+            2 => vec![Some(Cow::Owned(*st | (1 << 5)))],
+            _ => vec![],
+        }
+    }
+    let join = |a: &u32, b: &u32| *a | *b;
+    let mut base_sol = None;
+    for order in orders {
+        let _g = order_guard(order);
+        solve_stats_reset();
+        let sol = solve(0u32, &succs, &step, &edges, &join);
+        assert!(sol.get(4).is_none(), "{order:?}: unreachable block must never be solved");
+        let map: BTreeMap<usize, u32> = sol.iter().map(|(k, &v)| (k, v)).collect();
+        // Self-loop must re-enqueue bb0 after popping and propagate bit 4 into bb0, bb9, bb5, and bb2.
+        assert_eq!(map[&0] & (1 << 4), 1 << 4, "{order:?}: self-loop did not re-enqueue bb0");
+        assert_eq!(map[&2] & (1 << 4), 1 << 4, "{order:?}: self-loop bit missing at join bb2");
+        match &base_sol {
+            None => base_sol = Some(map),
+            Some(b) => assert_eq!(&map, b, "{order:?}: synthetic CFG fixpoint mismatch"),
+        }
+    }
+
+    // 2. Full Bork programs across all 8 orders (`both`, `branch_chain`, `nested_loops`).
+    for (shape, n) in [("both", 20usize), ("branch_chain", 15), ("nested_loops", 1)] {
+        let (tcx, bodies) = build(&worklist_shape_source(shape, n));
+        let mut baseline = None;
+        let mut fifo_deq = 0usize;
+        for order in orders {
+            let _g = order_guard(order);
+            solve_stats_reset();
+            let res = crate::mir::safepoint::verify_program(bodies.clone(), &tcx).map(|_| ()).map_err(|r| (r.function, r.errors));
+            assert!(res.is_ok(), "{shape} {order:?}: {res:?}");
+            let st = solve_stats();
+            if order == QueueOrder::Fifo {
+                fifo_deq = st.dequeues;
+            }
+            if matches!(order, QueueOrder::FifoDedup | QueueOrder::RpoDedup) {
+                assert_eq!(st.enqueues + st.dup_skips, st.requeue_attempts, "{shape} {order:?}: {st:?}");
+            }
+            if shape == "both" && order == QueueOrder::Rpo {
+                assert!(st.dequeues * 2 < fifo_deq, "{shape} Rpo did not halve dequeues: {} vs {fifo_deq}", st.dequeues);
+            }
+            if shape == "both" && order == QueueOrder::RpoDedup {
+                // On acyclic `both`, RPO + dedup visits each reachable block once per pass with zero wasted joins.
+                assert!(st.dequeues * 3 < fifo_deq, "{shape} RpoDedup did not cut dequeues by >3x: {} vs {fifo_deq}", st.dequeues);
+                assert_eq!(st.joins, st.joins_changed, "{shape} RpoDedup wasted joins: {st:?}");
+                assert!(st.dup_skips > 0, "{shape} RpoDedup must deduplicate merge blocks: {st:?}");
+            }
+            match &baseline {
+                None => baseline = Some(res),
+                Some(b) => assert_eq!(&res, b, "{shape} {order:?}"),
+            }
+        }
+    }
+
+    // 3. Permanent counter-based scaling bound for RPO + dedup on `both` (`N = 20, 60`).
+    let _g = order_guard(QueueOrder::RpoDedup);
+    for n in [20usize, 60] {
+        let (tcx, bodies) = build(&worklist_shape_source("both", n));
+        solve_stats_reset();
+        let _sums = Summaries::of(&bodies, &tcx);
+        let st = solve_stats();
+        assert!(st.dequeues <= 8 * n + 20, "both {n}: non-linear dequeues {st:?}");
+        assert_eq!(st.joins, st.joins_changed, "both {n}: wasted joins {st:?}");
+        assert_eq!(st.joins, 2 * n, "both {n}: expected 2*n joins, got {st:?}");
+    }
+}
