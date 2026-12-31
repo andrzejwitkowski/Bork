@@ -1,0 +1,15 @@
+// diag: `n` is freed before the value that stores it
+// at: p(&rw h, n)
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    val p: (&rw H, N) -> i32 = { q, o -> q.cb = move (o) { -> o.id }
+        0 }
+    if (true) {
+        val n = N(5)
+        val u = p(&rw h, n)
+    }
+    return h.cb()
+}

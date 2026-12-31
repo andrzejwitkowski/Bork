@@ -471,12 +471,21 @@ impl<'a> Cx<'a> {
                     let site = Set::from([Obj::Site(bi as u32, si as u32)]);
                     match does(&s.kind) {
                         Some(Does::Allocates { to, .. } | Does::Loads { to }) if self.made.contains_key(&Obj::Site(bi as u32, si as u32)) => f.may(to.local, &site),
-                        Some(Does::Closes { to, function, captures, .. }) => {
+                        Some(Does::Closes { to, function, captures, arena }) => {
                             f.may(to.local, &site);
                             let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
+                            let into_obj = match arena {
+                                ArenaTarget::ObjectArena(l) if !into_payload(self.body, bi, si, to.local) => Some(*l),
+                                _ => None,
+                            };
                             for p in caps.iter().flatten() {
                                 let v = self.val(&f, p);
                                 Facts::add(&mut f.env, Obj::Site(bi as u32, si as u32), &v, &mut f.grew);
+                                if let Some(l) = into_obj {
+                                    for o in f.of(l) {
+                                        f.holds(o, &v);
+                                    }
+                                }
                             }
                             if let Some(pairs) = self.stores.get(function) {
                                 self.apply(&mut f, pairs, &caps, &[], None);
@@ -1026,7 +1035,8 @@ impl Judge<'_, '_> {
                 continue;
             }
             if place_ty(self.cx.body, self.cx.tcx, src).is_some_and(|ty| self.cx.tcx.is_callable(ty)) {
-                if let (false, Some(in_loop)) = (matches!(d, Dst::Var(_)), self.known(dst.local, src.local)) {
+                let dies = violation(&self.of(&self.cx.val(&self.f, dst), true), &self.of(&self.cx.val(&self.f, src), false));
+                if let (false, Some(in_loop)) = (matches!(d, Dst::Var(_)), dies) {
                     out.push((src.local, in_loop));
                 }
                 continue;
@@ -1223,7 +1233,18 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         bad.push((src.local, in_loop));
                     }
                 }
-                Some(Does::Closes { function, captures, .. }) => {
+                Some(Does::Closes { to, function, captures, arena }) => {
+                    if matches!(arena, ArenaTarget::ObjectArena(_)) && !into_payload(body, id.0 as usize, si, to.local) {
+                        let env = judge.of(&Set::from([Obj::Site(id.0, si as u32)]), true);
+                        for p in captures.iter().filter_map(Operand::place).filter(|p| place_ty(body, tcx, p).is_some_and(|t| tcx.is_callable(t))) {
+                            if p.is_bare() && matches!(last_def(block, si, p.local).and_then(does), Some(Does::Hands { how: How::CopyInto, .. })) {
+                                continue;
+                            }
+                            if let Some(l) = violation(&env, &judge.of(&cx.val(&judge.f, p), false)) {
+                                bad.push((p.local, l));
+                            }
+                        }
+                    }
                     // A closure literal has no span of its own: point at the next statement that has one.
                     span = Some(located(block, si));
                     let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
@@ -1371,6 +1392,22 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
     let mut once = HashSet::new();
     found.retain(|(sp, m)| once.insert((sp.start, sp.end, m.clone())));
     found
+}
+
+/// Whether the closure made at `si` reaches the payload of an enum or `T?` (also through a constructor), whose copy keeps what it captured.
+fn into_payload(body: &Body, bi: usize, si: usize, l: Local) -> bool {
+    let mut held = HashSet::from([l]);
+    for s in &body.blocks[bi].stmts[si + 1..] {
+        if let Some(Does::Hands { to: d, from: p, how: How::Use | How::Move }) = does(&s.kind) {
+            if p.is_bare() && held.contains(&p.local) {
+                if d.proj.iter().any(|x| matches!(x, Proj::Variant(_) | Proj::Some)) {
+                    return true;
+                }
+                held.insert(d.local);
+            }
+        }
+    }
+    false
 }
 
 /// The last statement before `si` of `block` that writes the whole of `l`.

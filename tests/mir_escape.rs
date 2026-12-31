@@ -179,3 +179,29 @@ fn closure_environment_fixtures_are_refused_with_their_diagnostic() {
         assert!(found.iter().any(|(start, m)| m.contains(wanted) && source[*start..].starts_with(at)), "{}: {found:?}", file.display());
     }
 }
+
+/// #573 PR 1: valid closures (including payload `Some`/enum writes skipped by rules 1 and 3) stay accepted.
+#[test]
+fn closure_environment_controls_stay_accepted() {
+    let decls = "class N { id: i32 }\nclass Holder { n: N }\nclass H { cb: () -> i32 }\nclass Q { cb: (() -> i32)? }\nenum E { A(f: () -> i32), Z }\nclass EH { e: E }\nfun idN<T>(o: T?): T? { return o }\n";
+    let cases: &[(&str, &str)] = &[
+        ("null_fn", "fun put(q: &rw Q, o: N) { q.cb = Some(move (o) { -> o.id }) }\nfun main(): i32 {\n    var q = Q(None)\n    if (true) { val n = N(5)\n        put(&rw q, n) }\n    return if val g = (idN(q.cb)) { g() } else { 0 }\n}"),
+        ("null_fld_in", "fun main(): i32 {\n    var q = Q(None)\n    if (true) { val n = N(5)\n        val w = Holder(n)\n        val t: () -> i32 = move (w) { -> w.n.id }\n        q.cb = Some(move (t) { -> t() }) }\n    return if val g = (idN(q.cb)) { g() } else { 0 }\n}"),
+        ("null_fld_wr", "fun main(): i32 {\n    var q = Q(None)\n    val g = { -> val n = N(5)\n        val w = Holder(n)\n        val t: () -> i32 = move (w) { -> w.n.id }\n        q.cb = Some(move (t) { -> t() }) }\n    g()\n    return if val f = (idN(q.cb)) { f() } else { 0 }\n}"),
+        ("ef_in_t", "fun ide<T>(x: T): T { return x }\nfun main(): i32 {\n    var h = EH(E.Z)\n    if (true) { val n = N(5)\n        val w = Holder(n)\n        val t: () -> i32 = move (w) { -> w.n.id }\n        h.e = E.A(move (t) { -> t() }) }\n    return when (ide(h.e)) { E.A(f) => { f() }\n        E.Z => { 0 } }\n}"),
+        ("enum_in_t", "fun ide<T>(x: T): T { return x }\nfun main(): i32 {\n    var e = E.Z\n    if (true) { val n = N(5)\n        val w = Holder(n)\n        val t: () -> i32 = move (w) { -> w.n.id }\n        e = E.A(move (t) { -> t() }) }\n    return when (ide(move e)) { E.A(f) => { f() }\n        E.Z => { 0 } }\n}"),
+        ("push_i32", "fun main(): i32 {\n    var v = Vec::<() -> i32>()\n    val k = 5\n    val g = { -> v.push(move (k) { -> k }) }\n    g()\n    val c = v[0]\n    return c()\n}"),
+        ("block_push_t_w", "fun main(): i32 {\n    var v = Vec::<() -> i32>()\n    if (true) { val n = N(5)\n        val w = Holder(n)\n        val t: () -> i32 = move (w) { -> w.n.id }\n        v.push(move (t) { -> t() }) }\n    val c = v[0]\n    return c()\n}"),
+        ("ret_tt_w", "fun mk(): () -> i32 {\n    val n = N(5)\n    val w = Holder(n)\n    val t: () -> i32 = move (w) { -> w.n.id }\n    return move (t) { -> t() }\n}\nfun main(): i32 { val c = mk()\n    return c() }"),
+        ("ret_vec", "fun mk(): Vec<() -> i32> {\n    var v = Vec::<() -> i32>()\n    val n = N(5)\n    val w = Holder(n)\n    v.push(move (w) { -> w.n.id })\n    return v\n}\nfun main(): i32 { val v = mk()\n    val c = v[0]\n    return c() }"),
+        ("vec_cap_m2", "fun m1(o: N): () -> i32 { return move (o) { -> o.id } }\nfun m2(o: N): () -> i32 { return m1(o) }\nfun main(): i32 {\n    var v = Vec::<() -> i32>()\n    if (true) { val n = N(5)\n        val t: () -> i32 = m2(n)\n        v.push(move (t) { -> t() }) }\n    val c = v[0]\n    return c()\n}"),
+        ("union_ok", "fun main(): i32 {\n    var h = H({ -> 1 })\n    val p: (&rw H, N) -> i32 = { q, o -> q.cb = move (o) { -> o.id }\n        0 }\n    val rd: (&rw H, N) -> i32 = { q, o -> o.id }\n    val top = N(5)\n    val u = p(&rw h, top)\n    if (true) { val n = N(6)\n        val x = rd(&rw h, n) }\n    return h.cb()\n}"),
+        ("sig2_ok", "fun main(): i32 {\n    val top = N(5)\n    var h = H({ -> 1 })\n    val a: (N) -> H = { o -> H(move (o) { -> o.id }) }\n    val b: (N) -> H = { o -> H({ -> 7 }) }\n    val x = a(top)\n    h.cb = x.cb\n    if (true) { val n = N(6)\n        var y = b(n)\n        val z = y.cb() }\n    return h.cb()\n}"),
+        ("vb_pop", "fun main(): i32 {\n    var h = H({ -> 1 })\n    if (true) { val k = 5\n        var u = Vec::<() -> i32>()\n        u.push(move (k) { -> k })\n        val c = u.pop()\n        h.cb = if val f = (idN(c)) { f } else { { -> 1 } } }\n    return h.cb()\n}"),
+        ("fn_vec_o_top", "fun put(v: &rw Vec<() -> i32>, o: N) { v.push(move (o) { -> o.id }) }\nfun main(): i32 {\n    var v = Vec::<() -> i32>()\n    val o = N(5)\n    put(&rw v, move o)\n    val c = v[0]\n    return c()\n}"),
+        ("wr_fld_t_top", "fun main(): i32 {\n    var h = H({ -> 1 })\n    val k = 5\n    val t: () -> i32 = move (k) { -> k }\n    val g = { -> h.cb = move (t) { -> t() } }\n    g()\n    return h.cb()\n}"),
+    ];
+    for (name, body) in cases {
+        accepted(name, &format!("{decls}{body}\n"));
+    }
+}
