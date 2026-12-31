@@ -1,0 +1,17 @@
+// exit: 5
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+class Q { cb: (() -> i32)? }
+enum E { A(f: () -> i32), Z }
+class EH { e: E }
+fun idN<T>(o: T?): T? { return o }
+fun main(): i32 {
+    var v = Vec::<() -> i32>()
+    if (true) { val n = N(5)
+        val w = Holder(n)
+        val t: () -> i32 = move (w) { -> w.n.id }
+        v.push(move (t) { -> t() }) }
+    val c = v[0]
+    return c()
+}

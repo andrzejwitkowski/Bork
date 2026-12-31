@@ -1,0 +1,15 @@
+// diag: `t` is freed before the value that stores it
+// at: val g = { -> h.cb = move (t) { -> t() } }
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        val k = 5
+        val t: () -> i32 = move (k) { -> k }
+        val g = { -> h.cb = move (t) { -> t() } }
+        g()
+    }
+    return h.cb()
+}

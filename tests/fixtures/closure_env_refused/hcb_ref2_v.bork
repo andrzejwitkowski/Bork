@@ -1,0 +1,28 @@
+// diag: `t` is freed before the value that stores it
+// at: x.cb = move (t) { -> t() } }
+enum E { A(f: H), Z }
+enum EI { P(n: i32), Q }
+enum ES { P(n: String), Q }
+class H { cb: () -> i32 }
+class HH { h: H }
+class L { link: ArenaRef<N> }
+class M { n: N }
+class MM { m: M }
+class MS { s: String }
+class N { id: i32 }
+fun main(): i32 {
+    var q: () -> i32 = { -> 1 }
+    if (true) {
+        val k = 5
+        val t: () -> i32 = move (k) { -> k }
+        val h: ArenaRef<H> = H({ -> 1 })
+        val h2 = h
+        val c: () -> i32 = move (h) { -> if val x = h { x.cb() } else { 0 } }
+        if val x = h2 { x.cb = move (t) { -> t() } }
+        q = move c
+    }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+    return q()
+}

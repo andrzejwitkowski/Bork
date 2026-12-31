@@ -1,0 +1,27 @@
+// diag: `n` is freed before the value that stores it
+// at: hop(&rw v, n)
+enum E { A(f: H), Z }
+enum EI { P(n: i32), Q }
+enum ES { P(n: String), Q }
+class H { cb: () -> i32 }
+class HH { h: H }
+class L { link: ArenaRef<N> }
+class M { n: N }
+class MM { m: M }
+class MS { s: String }
+class N { id: i32 }
+fun putv(v: &rw Vec<() -> i32>, o: N) { v.push(move (o) { -> o.id }) }
+fun hop(v: &rw Vec<() -> i32>, o: N) { val q: () -> i32 = { -> 1 }
+    putv(&rw v, o) }
+fun main(): i32 {
+    var v = Vec::<() -> i32>()
+    if (true) {
+        val n = N(5)
+        hop(&rw v, n)
+    }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+    val c = v[0]
+    return c()
+}

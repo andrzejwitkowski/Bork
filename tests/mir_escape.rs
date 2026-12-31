@@ -179,3 +179,17 @@ fn closure_environment_fixtures_are_refused_with_their_diagnostic() {
         assert!(found.iter().any(|(start, m)| m.contains(wanted) && source[*start..].starts_with(at)), "{}: {found:?}", file.display());
     }
 }
+
+/// #573 PR 1: valid closures (including payload `Some`/enum writes skipped by rules 1 and 3) stay accepted.
+/// Sources live in `tests/fixtures/closure_writes/pr1_*.bork`, where `closure_writes` also runs them under all GC modes.
+#[test]
+fn closure_environment_controls_stay_accepted() {
+    let mut files = Vec::new();
+    collect(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closure_writes"), &mut files);
+    files.retain(|f| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("pr1_")));
+    files.sort();
+    assert_eq!(files.len(), 14, "{files:?}");
+    for file in files {
+        accepted(&file.file_stem().unwrap().to_string_lossy(), &fs::read_to_string(&file).unwrap());
+    }
+}

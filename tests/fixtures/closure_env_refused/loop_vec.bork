@@ -1,0 +1,17 @@
+// diag: `t` is declared inside a loop
+// at: val g = { -> v.push(move (t) { -> t() }) }
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var v = SegVec::<() -> i32>()
+    var i = 0
+    while (i < 3) {
+        val k = i + 5
+        val t: () -> i32 = move (k) { -> k }
+        val g = { -> v.push(move (t) { -> t() }) }
+        g()
+        i = i + 1 }
+    val c = v[0]
+    return c()
+}
