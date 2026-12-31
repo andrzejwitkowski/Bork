@@ -3,7 +3,7 @@ and must turn its named test FAILED (never a compile error or timeout).
 Run in the root of a worktree whose tracked files are committed, under scripts/guarded.sh:
   LD_LIBRARY_PATH=/home/enrju/llvm23-prefix/usr/lib/x86_64-linux-gnu scripts/guarded.sh python3 docs/mir/data/573/mutate_pr2.py
 Runs sequentially in target/mutate_pr2/0 reusing target/ci when present."""
-import os, pathlib, re, subprocess, sys
+import os, pathlib, re, signal, subprocess, sys
 
 ROOT, WORK, LIMIT = pathlib.Path.cwd(), pathlib.Path.cwd() / "target/mutate_pr2/0", 420
 ENVS = "src/mir/lease/envs.rs"
@@ -120,20 +120,50 @@ MUTATIONS = [
      "            refills: self.refills.clone(),",
      "            refills: BTreeMap::new(),",
      QUEUES),
+    ("read_out_place drops legacy flocal_env provenance", ENVS,
+     "        if self.has_local_env(st, p) {\n            e.legacy_local = true;\n        }",
+     "        if false && self.has_local_env(st, p) {\n            e.legacy_local = true;\n        }",
+     "mir::lease::envs_tests::holder_field_local_env_refused_on_return"),
+    ("memberless signature class treated as open bottom", ENVS,
+     "                            // A memberless class (or `!t.set`) can never gain members while open; treat it as unknown (`None`) in both phases.\n                            false,",
+     "                            t.open,",
+     "mir::lease::envs_tests::memberless_signature_class_open_and_frozen_agree"),
+    ("literals ignores Event::Expose", ENVS,
+     "            Event::Expose { capture, .. } => {\n                if let Some(p) = capture.place().filter(|p| p.is_bare()) {\n                    many_lit.insert(p.local);\n                    many.insert(p.local);\n                }\n            }",
+     "            Event::Expose { .. } => {}",
+     "mir::lease::envs_tests::literals_invalidates_exposed_local_and_copy_chains"),
+    ("literals copy_succ ignores exposed dst", ENVS,
+     "        if !one.contains_key(&d) && single(d) && single(p) && !many_lit.contains(&d) && !many_lit.contains(&p) {",
+     "        if !one.contains_key(&d) && single(d) && single(p) && !many_lit.contains(&p) {",
+     "mir::lease::envs_tests::literals_invalidates_exposed_local_and_copy_chains"),
 ]
 
 
 def run(test):
     env = dict(os.environ, CARGO_TARGET_DIR=str(WORK / "target"), CARGO_BUILD_JOBS="2")
     cmd = ["cargo", "test", "--profile", "ci", "--features", "codegen", "--lib", "--", "--exact", test]
+    proc = subprocess.Popen(cmd, cwd=WORK, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        r = subprocess.run(cmd, cwd=WORK, env=env, capture_output=True, text=True, timeout=LIMIT)
+        stdout, stderr = proc.communicate(timeout=LIMIT)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
         return "timeout", ""
-    said = re.search(rf"^test {re.escape(test)} \.\.\. (\w+)", r.stdout, re.M)
+    said = re.search(rf"^test {re.escape(test)} \.\.\. (\w+)", stdout, re.M)
     if said:
-        return said.group(1), r.stdout + r.stderr
-    return "no result: " + "\n".join(l for l in r.stderr.splitlines() if l.startswith("error"))[:300], ""
+        return said.group(1), stdout + stderr
+    return "no result: " + "\n".join(l for l in stderr.splitlines() if l.startswith("error"))[:300], ""
 
 
 def main():

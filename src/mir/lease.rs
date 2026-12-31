@@ -1403,7 +1403,7 @@ impl Summaries {
             &unique,
             all_names_unique,
             tcx,
-        );
+        )?;
         if all_names_unique {
             #[cfg(test)]
             let _phase = certify::phase_guard(certify::Phase::PhaseB);
@@ -6215,6 +6215,9 @@ impl Ctx<'_> {
             }
             if g.caps_param_opaque {
                 st.caps_param_opaque.insert(g.local);
+            }
+            if g.local_env {
+                envs::mark_legacy_local(st, g.local);
             }
             match g.buf {
                 Some(BufOp::Alloc(k)) => st.bufs.allocate(g.local, k),

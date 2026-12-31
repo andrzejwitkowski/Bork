@@ -65,10 +65,10 @@ fn envs_algebra_laws() {
     let k3 = Key::Rest(0);
     let samples = [
         Envs::default(),
-        Envs { moves: BTreeSet::from([k1]), stays: BTreeSet::new(), refills: false },
-        Envs { moves: BTreeSet::new(), stays: BTreeSet::from([k1]), refills: false },
-        Envs { moves: BTreeSet::from([k2]), stays: BTreeSet::from([k3]), refills: true },
-        Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::from([Key::Old]), refills: false },
+        Envs { moves: BTreeSet::from([k1]), stays: BTreeSet::new(), refills: false, legacy_local: false },
+        Envs { moves: BTreeSet::new(), stays: BTreeSet::from([k1]), refills: false, legacy_local: false },
+        Envs { moves: BTreeSet::from([k2]), stays: BTreeSet::from([k3]), refills: true, legacy_local: false },
+        Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::from([Key::Old]), refills: false, legacy_local: false },
     ];
     let join = |a: &Envs, b: &Envs| {
         let mut out = a.clone();
@@ -85,7 +85,7 @@ fn envs_algebra_laws() {
         }
     }
     // `Dead` never returns via `forget`.
-    let mut dead = Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::new(), refills: false };
+    let mut dead = Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::new(), refills: false, legacy_local: false };
     dead.forget(k1);
     assert!(dead.moves.contains(&Key::Dead));
     assert!(!dead.stays.contains(&Key::Old));
@@ -413,7 +413,8 @@ fun main(): i32 {\n\
         &unique,
         all_unique,
         &tcx,
-    );
+    )
+    .expect("fresh tab");
     let (fresh_sums, _) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &eff, &BTreeSet::new(), &BTreeSet::new(), &BTreeMap::new(), None).expect("fresh");
     envs::settle(&active, &tcx, &fresh_sums, None).expect("fresh settle");
     envs::close(&fresh_sums);
@@ -733,4 +734,283 @@ fn literals_worklist_scaling_and_conservatism() {
     });
     assert!(!envs::literals(&inv).contains_key(&Local(2)));
     assert!(!envs::literals(&inv).contains_key(&Local(3)));
+}
+
+#[test]
+fn holder_field_local_env_refused_on_return() {
+    let bad_src = "\
+class H { f: () -> i32 }\n\
+fun mk(h: H): () -> i32 {\n\
+    var i = 0\n\
+    while (i < 2) {\n\
+        val k = i\n\
+        val t = H(move (k) { -> k })\n\
+        h.f = t.f\n\
+        i = i + 1\n\
+    }\n\
+    return h.f\n\
+}\n\
+fun main(): i32 {\n\
+    val c = mk(H({ -> 0 }))\n\
+    return c()\n\
+}\n";
+    let (tcx, bodies) = build(bad_src);
+    let err = verify_program(bodies, &tcx).err().expect("mk must refuse returned local-env callable loaded from holder field");
+    assert!(
+        err.errors.iter().any(|e| e.message.contains("Conf: a closure environment from a local region is returned")),
+        "unexpected error for mk: {err:?}"
+    );
+
+    // Positive control: callable read from holder field with no local environment stays accepted.
+    let ok_src = "\
+class H { f: () -> i32 }\n\
+fun get(h: H): () -> i32 { return h.f }\n\
+fun main(): i32 {\n\
+    val k = 5\n\
+    val h = H(move (k) { -> k })\n\
+    val c = get(h)\n\
+    return c()\n\
+}\n";
+    let (tcx, bodies) = build(ok_src);
+    assert!(verify_program(bodies, &tcx).is_ok(), "non-local holder field callable must stay accepted");
+}
+
+#[test]
+fn memberless_signature_class_open_and_frozen_agree() {
+    let orders = [
+        QueueOrder::Fifo,
+        QueueOrder::Lifo,
+        QueueOrder::Random(1),
+        QueueOrder::Random(7),
+        QueueOrder::Random(42),
+        QueueOrder::Random(1337),
+        QueueOrder::Random(9999),
+    ];
+    let cases = [
+        // 0 members: no closure literal with signature `() -> i32` exists in the program.
+        (
+            "zero_members",
+            "\
+class H { f: () -> i32 }\n\
+fun apply(cb: () -> i32): i32 { return cb() }\n\
+fun go(o: H?): i32 {\n\
+    val x = o!!\n\
+    return apply(x.f)\n\
+}\n\
+fun main(): i32 { return go(None) }\n",
+            false,
+        ),
+        // 1 member: one closure literal of signature `() -> i32`.
+        (
+            "one_member",
+            "\
+fun apply(cb: () -> i32): i32 { return cb() }\n\
+fun main(): i32 {\n\
+    val k = 3\n\
+    return apply(move (k) { -> k })\n\
+}\n",
+            true,
+        ),
+        // Multi-member: two closure literals sharing the erased signature `() -> i32`.
+        (
+            "multi_member",
+            "\
+fun apply(cb: () -> i32): i32 { return cb() }\n\
+fun main(): i32 {\n\
+    val a = 2\n\
+    val b = 3\n\
+    val f = move (a) { -> a }\n\
+    val g = move (b) { -> b }\n\
+    return apply(f) + apply(g)\n\
+}\n",
+            true,
+        ),
+    ];
+    for (label, src, expect_has_member) in cases {
+        let (tcx, bodies) = build(src);
+        let mut baseline = None;
+        for order in orders {
+            let _g = order_guard(order);
+            let (sums, ev) = Summaries::of_checked(&bodies, &tcx).unwrap_or_else(|e| panic!("{label} {order:?}: {e:?}"));
+            assert!(certify::check_program_c5(&bodies, &tcx, &sums, ev.as_ref()).is_none(), "{label} {order:?} C5");
+            assert!(verify_with_contracts(bodies.clone(), &tcx, &sums, ev.as_ref()).is_ok(), "{label} {order:?} verify");
+            let snap = snapshot_tab(&sums.envs.borrow());
+            if !expect_has_member {
+                let any_member = sums.envs.borrow().class.iter().any(|(_, _, m)| *m);
+                assert!(!any_member, "{label}: expected zero member classes");
+                assert!(sums.envs.borrow().by["apply"].0.unmoved, "{label}: memberless call must be conservatively unmoved=true");
+            } else {
+                assert!(sums.envs.borrow().class.iter().any(|(_, _, m)| *m), "{label}: expected member class");
+            }
+            if let Some(b_snap) = &baseline {
+                assert_eq!(&snap, b_snap, "{label} {order:?}: contract mismatch");
+            } else {
+                baseline = Some(snap.clone());
+            }
+            if order == QueueOrder::Fifo {
+                let fresh = fresh_solve(&bodies, &tcx, &sums);
+                assert!(certify::check_program_c5(&bodies, &tcx, &fresh, ev.as_ref()).is_none(), "{label}: fresh C5");
+                assert_eq!(snapshot_tab(&fresh.envs.borrow()), snap, "{label}: fresh vs frozen");
+                let (fp, fe) = run_e2d(&bodies, &tcx, &fresh);
+                let (zp, ze) = run_e2d(&bodies, &tcx, &sums);
+                assert_eq!(fp, zp, "{label}: fresh vs frozen prod");
+                assert_eq!(fe.is_empty(), ze.is_empty(), "{label}: fresh vs frozen E2D verdict");
+            }
+        }
+    }
+
+    // Unknown callable in `zero_members` passing an argument must fail closed (`Anywhere`) under E2D.
+    let unk_src = "\
+class H { f: (() -> i32) -> i32 }\n\
+fun pass_local(cb: (() -> i32) -> i32): i32 {\n\
+    val k = 5\n\
+    return cb(move (k) { -> k })\n\
+}\n\
+fun go(o: H?): i32 {\n\
+    val x = o!!\n\
+    return pass_local(x.f)\n\
+}\n\
+fun main(): i32 { return go(None) }\n";
+    let (tcx, bodies) = build(unk_src);
+    let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("zero-member arg pass certifies");
+    assert!(certify::check_program_c5(&bodies, &tcx, &sums, ev.as_ref()).is_none());
+    assert!(sums.envs.borrow().by["pass_local"].0.unmoved, "unknown callable call must set unmoved=true");
+    let (_, e2d) = run_e2d(&bodies, &tcx, &sums);
+    assert!(e2d.iter().any(|(n, _, _, m)| n == "pass_local" && m.contains("E2D short")), "unknown callable must fail closed in E2D: {e2d:?}");
+
+    // Rollback check on memberless signature class.
+    let rb_src = "\
+class N { id: i32 }\n\
+class H { f: () -> i32 }\n\
+fun apply(cb: () -> i32): i32 { return cb() }\n\
+fun go(o: H?): i32 {\n\
+    val x = o!!\n\
+    return apply(x.f)\n\
+}\n\
+fun bad(): i32 {\n\
+    val a: ArenaRef<N> = N(1)\n\
+    return if val x = a { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 { return bad() + go(None) }\n";
+    let (tcx, mut bodies) = build(rb_src);
+    let bad_b = bodies.iter_mut().find(|b| b.name == "bad").unwrap();
+    let arena = bad_b
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .find_map(|s| match &s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { class }, arena: ArenaTarget::Fresh(n), .. } if class == "N" => Some(Local(*n)),
+            _ => None,
+        })
+        .expect("N arena");
+    for s in bad_b.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::ArenaCreateDynamic { dst, scoped, .. } = &mut s.kind {
+            if *dst == arena {
+                *scoped = true;
+            }
+        }
+        if let StmtKind::RegisterStrongRoot { arena: a, owner, .. } = &mut s.kind {
+            if *a == arena {
+                *owner = ArenaTarget::Root;
+            }
+        }
+    }
+    rollbacks_reset();
+    let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("rollback with memberless class certifies");
+    assert_eq!(rollbacks(), 1);
+    assert!(certify::check_program_c5(&bodies, &tcx, &sums, ev.as_ref()).is_none());
+    assert!(sums.envs.borrow().by["apply"].0.unmoved);
+}
+
+#[test]
+fn literals_invalidates_exposed_local_and_copy_chains() {
+    use crate::hir::CaptureMode;
+    use crate::mir::{ArenaTarget, LocalDecl, Statement, TermKind, Terminator};
+    // 1. Real Bork fixture: `cb` replaced through `ByAddress` must not stay in `literals(main)`.
+    let src = "\
+class H { v: i32 }\n\
+fun main(): i32 {\n\
+    val h = H(1)\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    val ro: () -> i32 = { -> h.v }\n\
+    val ind: () -> i32 = { -> 9 }\n\
+    val f = { ->\n\
+        cb = { -> 2 }\n\
+        ro()\n\
+    }\n\
+    f()\n\
+    return cb() + ind()\n\
+}\n";
+    let (mut tcx, bodies) = build(src);
+    let main = bodies.iter().find(|b| b.name == "main").unwrap();
+    let cb = main.locals.iter().enumerate().find_map(|(i, d)| (d.name.as_deref() == Some("cb")).then_some(Local(i as u32))).unwrap();
+    let ro = main.locals.iter().enumerate().find_map(|(i, d)| (d.name.as_deref() == Some("ro")).then_some(Local(i as u32))).unwrap();
+    let ind = main.locals.iter().enumerate().find_map(|(i, d)| (d.name.as_deref() == Some("ind")).then_some(Local(i as u32))).unwrap();
+    let lits = envs::literals(main);
+    assert!(!lits.contains_key(&cb), "exposed cb must be excluded from literals: {lits:?}");
+    // `Event::Expose` is emitted for every `ByAddress` capture, so `literals()` conservatively excludes `ro` too.
+    assert!(!lits.contains_key(&ro), "by-address captured ro must be conservatively excluded from literals: {lits:?}");
+    assert!(lits.contains_key(&ind), "unexposed independent ind must stay in literals: {lits:?}");
+
+    // 2. Copy chains both into and out of an exposed local must stay excluded, while unmodified source stays valid.
+    let i32_ty = tcx.i32();
+    let fn_ty = tcx.func(vec![], i32_ty);
+    let span = main.blocks[0].stmts.first().map_or(crate::span::Span::default(), |s| s.span);
+    let mut b = main.clone();
+    b.locals.truncate(1);
+    for _ in 0..5 {
+        // _1 = orig, _2 = cb (exposed), _3 = copy_of_cb, _4 = ind, _5 = copy_of_ind
+        b.locals.push(LocalDecl { ty: fn_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+    }
+    let st = |kind| Statement { span, node: None, kind, debug: None, region: RegionId(0) };
+    let mk_cl = |dst: u32, name: &str| {
+        st(StmtKind::Assign(
+            Place::local(Local(dst)),
+            Rvalue::Closure { function: name.into(), captures: vec![], modes: vec![], owned_refs: vec![], arena: ArenaTarget::Root },
+        ))
+    };
+    b.blocks.truncate(1);
+    b.blocks[0].stmts = vec![
+        mk_cl(1, "orig_fn"),
+        st(StmtKind::Move { dst: Place::local(Local(2)), src: Place::local(Local(1)) }),
+        st(StmtKind::Assign(
+            Place::local(Local(0)),
+            Rvalue::Closure {
+                function: "writer".into(),
+                captures: vec![Operand::Copy(Place::local(Local(2)))],
+                modes: vec![CaptureMode::ByAddress],
+                owned_refs: vec![false],
+                arena: ArenaTarget::Root,
+            },
+        )),
+        st(StmtKind::Move { dst: Place::local(Local(3)), src: Place::local(Local(2)) }),
+        mk_cl(4, "ind_fn"),
+        st(StmtKind::Move { dst: Place::local(Local(5)), src: Place::local(Local(4)) }),
+    ];
+    b.blocks[0].term = Some(Terminator {
+        span,
+        node: None,
+        kind: TermKind::CallClosure { callee: Operand::Copy(Place::local(Local(3))), args: vec![], hidden: vec![], dest: Place::local(Local(0)), target: None },
+        region: RegionId(0),
+    });
+    let got = envs::literals(&b);
+    assert_eq!(got.get(&Local(1)).map(String::as_str), Some("orig_fn"), "unmodified source must remain known: {got:?}");
+    assert!(!got.contains_key(&Local(2)), "exposed copy target must be dropped: {got:?}");
+    assert!(!got.contains_key(&Local(3)), "copy downstream of exposed local must be dropped: {got:?}");
+    assert_eq!(got.get(&Local(4)).map(String::as_str), Some("ind_fn"));
+    assert_eq!(got.get(&Local(5)).map(String::as_str), Some("ind_fn"));
+}
+
+#[test]
+fn malformed_env_modes_exceeding_params_rejected_without_panic() {
+    let src = "fun main(): i32 {\n    val k = 5\n    val f = move (k) { -> k }\n    return f()\n}\n";
+    let (tcx, mut bodies) = build(src);
+    let cl = bodies.iter_mut().find(|b| !b.env_modes.is_empty()).expect("closure body");
+    cl.env_modes.push(crate::hir::CaptureMode::ByValue);
+    cl.env_modes.push(crate::hir::CaptureMode::ByValue);
+    let err = verify_program(bodies, &tcx).err().expect("malformed env_modes must be rejected");
+    assert!(
+        err.errors.iter().any(|e| e.message.contains("env capture count")),
+        "expected env capture count error, got: {err:?}"
+    );
 }

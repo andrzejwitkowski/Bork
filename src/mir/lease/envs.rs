@@ -47,6 +47,9 @@ pub(super) struct Envs {
     pub(super) stays: BTreeSet<Key>,
     /// Body may place a new object into a `T?`/enum slot in the environment, where it lives at call time.
     pub(super) refills: bool,
+    /// PR 2 bridge for legacy `flocal_env*` provenance loaded from a holder field (fits in padding, 0 B growth).
+    /// Cleared before `EnvContract.result`, ignored by E2D/C5, and removed in PR 4 alongside `flocal_env*`.
+    pub(super) legacy_local: bool,
 }
 
 pub(super) type EnvCell = Rc<Envs>;
@@ -248,15 +251,16 @@ fn erase(tcx: &TyCtx, t: TyId, out: &mut String, depth: usize) {
 }
 
 /// Canonical erased signature class key for a closure body (`params[n..]` and `ret`).
-fn closure_class_key(tcx: &TyCtx, params: &[TyId], n: usize, ret: TyId) -> String {
+fn closure_class_key(tcx: &TyCtx, params: &[TyId], n: usize, ret: TyId) -> Option<String> {
+    let rest = params.get(n..)?;
     let mut k = String::from("F(");
-    for p in &params[n..] {
+    for p in rest {
         erase(tcx, *p, &mut k, 1);
         k.push(',');
     }
     k.push(')');
     erase(tcx, ret, &mut k, 1);
-    k
+    Some(k)
 }
 
 impl Tab {
@@ -268,10 +272,10 @@ impl Tab {
         unique: &BTreeMap<&str, &Body>,
         all_names_unique: bool,
         tcx: &TyCtx,
-    ) -> Tab {
+    ) -> Result<Tab, (String, certify::Uncertified)> {
         let mut t = Tab { open: true, set: all_names_unique, ..Tab::default() };
         if !all_names_unique {
-            return t;
+            return Ok(t);
         }
         let mut meta = BTreeMap::new();
         for &b in active_bodies {
@@ -283,7 +287,17 @@ impl Tab {
         }
         t.meta = meta;
         for (name, n, (params, ret)) in closures {
-            let k = closure_class_key(tcx, params, n, *ret);
+            let Some(k) = closure_class_key(tcx, params, n, *ret) else {
+                return Err((
+                    name.to_string(),
+                    certify::Uncertified {
+                        rule: certify::Rule::C5,
+                        at: BlockId(0),
+                        to: None,
+                        what: format!("env capture count {n} exceeds parameter count {} for `{name}`", params.len()),
+                    },
+                ));
+            };
             let c = t.class_id(k);
             t.class[c as usize].2 = true;
             t.class_of.insert(name.to_string(), (c, n));
@@ -306,7 +320,7 @@ impl Tab {
             t.stats.closures = t.class_of.len();
             t.stats.classes = t.class.len();
         }
-        t
+        Ok(t)
     }
 
     /// Returns a fresh open table keeping immutable program metadata (used on rollback).
@@ -437,7 +451,7 @@ pub(super) fn seen_from_outside(c: &EnvContract, n: usize) -> EnvContract {
         if moves.remove(&Key::Env) {
             stays.insert(Key::Env);
         }
-        Envs { moves, stays, refills: r.refills }
+        Envs { moves, stays, refills: r.refills, legacy_local: false }
     });
     EnvContract { keeps, result, unmoved: c.unmoved }
 }
@@ -687,7 +701,9 @@ pub(super) fn check_program_c5(
         if n > params.len() {
             return fail(name, format!("env capture count {n} exceeds parameter count for `{name}`"));
         }
-        let expected_key = closure_class_key(tcx, &params, n, ret);
+        let Some(expected_key) = closure_class_key(tcx, &params, n, ret) else {
+            return fail(name, format!("env capture count {n} exceeds parameter count for `{name}`"));
+        };
         if tab.keys.get(&expected_key) != Some(&c) {
             return fail(name, format!("env class index {c} for `{name}` does not match canonical signature"));
         }
@@ -726,6 +742,7 @@ impl Envs {
         self.moves.extend(o.moves.iter().copied());
         self.stays.extend(o.stays.iter().copied());
         self.refills |= o.refills;
+        self.legacy_local |= o.legacy_local;
     }
 
     /// Strict product order `(moves ⊆, stays ⊆, refills <=)` matching `add` (join semilattice).
@@ -733,7 +750,7 @@ impl Envs {
     /// (which could shift keys across `From::Whole`/`From::Rest` when another key stays in `moves`);
     /// semantically, moving a key into `stays` only adds refusals.
     fn covers(&self, o: &Envs) -> bool {
-        o.moves.is_subset(&self.moves) && o.stays.is_subset(&self.stays) && self.refills >= o.refills
+        o.moves.is_subset(&self.moves) && o.stays.is_subset(&self.stays) && self.refills >= o.refills && self.legacy_local >= o.legacy_local
     }
 
     pub(super) fn keys(&self) -> impl Iterator<Item = Key> + '_ {
@@ -760,7 +777,18 @@ impl Envs {
     }
 
     fn all_stay(&self) -> Self {
-        Envs { moves: BTreeSet::new(), stays: self.keys().collect(), refills: self.refills }
+        Envs { moves: BTreeSet::new(), stays: self.keys().collect(), refills: self.refills, legacy_local: self.legacy_local }
+    }
+}
+
+/// Propagates legacy `flocal_env*` provenance from `apply_gens` (removed in PR 4 alongside `flocal_env*`).
+pub(super) fn mark_legacy_local(st: &mut S, l: Local) {
+    if let Some(e) = st.envs.get_mut(&l) {
+        if !e.legacy_local {
+            Rc::make_mut(e).legacy_local = true;
+        }
+    } else {
+        st.envs.insert(l, Rc::new(Envs { legacy_local: true, ..Envs::unknown() }));
     }
 }
 
@@ -810,7 +838,7 @@ impl Ctx<'_> {
 
     /// PR 2 projection replacing `S::local_env` while `flocal_env*` and `EnvHomes` stay until PR 4.
     pub(super) fn is_local_env(&self, st: &S, l: Local) -> bool {
-        st.envs.get(&l).is_some_and(|e| e.keys().any(|k| self.is_body_local_key(k)))
+        st.envs.get(&l).is_some_and(|e| e.legacy_local || e.keys().any(|k| self.is_body_local_key(k)))
     }
 
     /// `a` does not end before `b`, whatever later prolongs `b` (Lemma 1).
@@ -921,12 +949,13 @@ impl Ctx<'_> {
                         moves: BTreeSet::from([k]),
                         stays: ends.into_iter().map(Key::At).collect(),
                         refills: false,
+                        legacy_local: false,
                     },
                     None => Envs::unknown(),
                 }
             }
             Some(k @ Key::At(Own::Param(p))) if self.arg_pos(p).is_some() && ty.is_some_and(|t| self.tcx.holds_object(t) && !self.tcx.is_vec(t)) => {
-                Envs { moves: BTreeSet::from([k]), stays: self.arg_pos(p).map(Key::Glue).into_iter().collect(), refills: false }
+                Envs { moves: BTreeSet::from([k]), stays: self.arg_pos(p).map(Key::Glue).into_iter().collect(), refills: false, legacy_local: false }
             }
             Some(k) => Envs::stay(k),
             None => Envs::unknown(),
@@ -1000,7 +1029,7 @@ impl Ctx<'_> {
             return match st.envs.get(&p.local) {
                 Some(e) if self.opt(p.local) => (**e).clone(),
                 Some(e) => e.all_stay(),
-                None => self.read_out(st, self.holder(st, p.local, region)),
+                None => self.read_out_place(st, p, region),
             };
         }
         if let Some(e) = st.envs.get(&p.local) {
@@ -1019,6 +1048,7 @@ impl Ctx<'_> {
                         moves: BTreeSet::from([Key::At(Own::Param(l))]),
                         stays: self.arg_pos(l).map(Key::Rest).into_iter().collect(),
                         refills: false,
+                        legacy_local: false,
                     }),
                 );
             }
@@ -1057,7 +1087,7 @@ impl Ctx<'_> {
             if x.refills {
                 stays.extend(x.moves.iter().copied());
             }
-            return Envs { moves: BTreeSet::new(), stays, refills: x.refills };
+            return Envs { moves: BTreeSet::new(), stays, refills: x.refills, legacy_local: false };
         }
         let mut stays: BTreeSet<Key> = x.keys().filter_map(|k| match k { Key::At(o) => self.pos_of(o), _ => None }).map(Key::Rest).collect();
         if st.unmoved {
@@ -1065,7 +1095,7 @@ impl Ctx<'_> {
         } else {
             stays.extend(x.stays.iter().copied().filter(|&k| is_rest(k) || k == Key::Old));
         }
-        Envs { moves: BTreeSet::new(), stays, refills: st.unmoved }
+        Envs { moves: BTreeSet::new(), stays, refills: st.unmoved, legacy_local: false }
     }
 
     /// A closure read out of a holder in `h` (Lemma 2).
@@ -1075,7 +1105,16 @@ impl Ctx<'_> {
         if st.unmoved {
             stays.insert(h);
         }
-        Envs { moves: BTreeSet::from([h]), stays, refills: st.unmoved }
+        Envs { moves: BTreeSet::from([h]), stays, refills: st.unmoved, legacy_local: false }
+    }
+
+    /// Reads a callable from holder place `p`, keeping legacy `flocal_env*` provenance until PR 4 enforces N12 at stores.
+    fn read_out_place(&self, st: &S, p: &Place, region: RegionId) -> Envs {
+        let mut e = self.read_out(st, self.holder(st, p.local, region));
+        if self.has_local_env(st, p) {
+            e.legacy_local = true;
+        }
+        e
     }
 
     fn env_op(&self, st: &S, o: &Operand, region: RegionId) -> Envs {
@@ -1248,7 +1287,7 @@ impl Ctx<'_> {
             let x = match f {
                 From::Whole(i) => args.get(i).map(|a| {
                     if a.2 || !a.0.moves.is_empty() {
-                        Envs { moves: a.0.moves.clone(), stays: BTreeSet::new(), refills: false }
+                        Envs { moves: a.0.moves.clone(), stays: BTreeSet::new(), refills: false, legacy_local: false }
                     } else {
                         a.0.clone()
                     }
@@ -1256,7 +1295,7 @@ impl Ctx<'_> {
                 From::Rest(i) => args.get(i).map(|a| a.1.clone()),
                 From::Glue(i) => args.get(i).map(|a| a.3.clone()),
                 From::Env => callee.map(Envs::all_stay),
-                From::EnvRest => callee.map(|c| Envs { moves: BTreeSet::new(), stays: c.stays.clone(), refills: false }),
+                From::EnvRest => callee.map(|c| Envs { moves: BTreeSet::new(), stays: c.stays.clone(), refills: false, legacy_local: false }),
             };
             let Some(x) = x else { continue };
             let what = || format!("{f:?} -> {t:?} of {name}");
@@ -1290,7 +1329,7 @@ impl Ctx<'_> {
                 let g = a
                     .place()
                     .filter(|p| self.place_ty(p).is_some_and(|t| self.tcx.holds_object(t) && !self.is_fun(t)))
-                    .map_or_else(Envs::default, |p| Envs { moves: BTreeSet::new(), stays: self.env_of(st, p, region).stays, refills: false });
+                    .map_or_else(Envs::default, |p| Envs { moves: BTreeSet::new(), stays: self.env_of(st, p, region).stays, refills: false, legacy_local: false });
                 let is_call = a.place().is_some_and(|p| self.place_ty(p).is_some_and(|t| self.is_fun(t)));
                 (x, r, is_call, g)
             })
@@ -1460,10 +1499,10 @@ impl Ctx<'_> {
                                 }
                             });
                             c = match f {
-                                From::Glue(_) => Envs { moves: BTreeSet::new(), stays: c.stays, refills: false },
+                                From::Glue(_) => Envs { moves: BTreeSet::new(), stays: c.stays, refills: false, legacy_local: false },
                                 From::Rest(_) => self.rest_of(st, &captures[i], &c),
                                 _ if modes[i] != CaptureMode::ByAddress && captures[i].place().is_some_and(fun) => {
-                                    Envs { moves: c.moves, stays: BTreeSet::new(), refills: false }
+                                    Envs { moves: c.moves, stays: BTreeSet::new(), refills: false, legacy_local: false }
                                 }
                                 _ => c,
                             };
@@ -1519,6 +1558,12 @@ impl Ctx<'_> {
             StmtKind::CopyInto { dst, src, arena } if fun(dst) => {
                 let mut e = self.env_of(st, src, region);
                 self.env_used(&e, "copied", rep, at);
+                let to_caller = *arena == ArenaTarget::ResultSink
+                    || (self.place_ty(src).is_some_and(|t| self.tcx.is_callable(t))
+                        && matches!(self.ident(arena, region, st), Ident::Cur(Own::SlotHome(_))));
+                if to_caller {
+                    e.legacy_local = false;
+                }
                 if e.keys().next().is_some() {
                     let is_fresh_slot = src.is_bare() && self.env_meta.as_ref().is_some_and(|m| m.slots.contains(&src.local));
                     if !is_fresh_slot {
@@ -1623,6 +1668,7 @@ impl Ctx<'_> {
                         moves: e.moves.iter().map(|&k| map_key(k, rep)).collect(),
                         stays: e.stays.iter().map(|&k| map_key(k, rep)).collect(),
                         refills: e.refills,
+                        legacy_local: false,
                     };
                     if r.moves.remove(&Key::Old) {
                         r.stays.insert(Key::Old);
@@ -1666,22 +1712,24 @@ impl Ctx<'_> {
                     .and_then(|p| self.env_meta.as_ref()?.lits.get(&p.local).cloned());
                 let (k, open) = {
                     let mut t = self.sums.envs.borrow_mut();
-                    let k = match known {
-                        Some(f) => t.get(&f).map(|e| Rc::new(seen_from_outside(&e, t.class_of.get(&f).map_or(0, |c| c.1)))),
-                        None => callee.place().and_then(|p| self.place_ty(p)).and_then(|ty| {
-                            if t.open {
-                                let ci = t.class_of_ty(self.tcx, ty);
-                                Some(t.class[ci as usize].0.clone())
-                            } else if !t.set {
-                                None
-                            } else {
+                    match known {
+                        Some(f) => (
+                            t.get(&f).map(|e| Rc::new(seen_from_outside(&e, t.class_of.get(&f).map_or(0, |c| c.1)))),
+                            t.open,
+                        ),
+                        None => (
+                            callee.place().and_then(|p| self.place_ty(p)).and_then(|ty| {
+                                if !t.set {
+                                    return None;
+                                }
                                 let ci = t.class_of_ty(self.tcx, ty);
                                 let (ref contract, _, has_member) = t.class[ci as usize];
                                 has_member.then(|| contract.clone())
-                            }
-                        }),
-                    };
-                    (k, t.open)
+                            }),
+                            // A memberless class (or `!t.set`) can never gain members while open; treat it as unknown (`None`) in both phases.
+                            false,
+                        ),
+                    }
                 };
                 let k = if open { Some(k.unwrap_or_default()) } else { k };
                 self.env_called(st, k.as_deref(), args, &envs, Some(&c), sink_of(st, hidden), "a closure", dest, region, rep)
@@ -1696,7 +1744,7 @@ impl Ctx<'_> {
                         match st.envs.get(&p.local) {
                             Some(e) if self.opt(p.local) => (**e).clone(),
                             Some(e) => e.all_stay(),
-                            None => self.read_out(st, self.holder(st, p.local, region)),
+                            None => self.read_out_place(st, p, region),
                         },
                     )
                 })
@@ -1728,7 +1776,7 @@ impl Ctx<'_> {
         let clos = fun || self.place_ty(dest).is_some_and(|t| reaches_callable(self.body, self.tcx, t));
         let mut e = self.result_of(k, args, callee, sink, leaf, clos);
         if self.place_ty(dest).is_some_and(|t| (self.tcx.is_vec(t) || self.tcx.is_nullable(t)) && self.tcx.data(t).children().into_iter().all(|c| self.is_plain(c))) {
-            e = Envs { moves: e.keys().collect(), stays: BTreeSet::new(), refills: false };
+            e = Envs { moves: e.keys().collect(), stays: BTreeSet::new(), refills: false, legacy_local: e.legacy_local };
         }
         if !dest.is_bare() {
             if fun {
@@ -1878,7 +1926,7 @@ pub(super) fn literals(body: &Body) -> BTreeMap<Local, String> {
     let (mut one, mut many): (BTreeMap<Local, String>, BTreeSet<Local>) = Default::default();
     let mut defs = vec![0usize; body.locals.len()];
     let mut copies: Vec<(Local, Local)> = Vec::new();
-    let many_lit: BTreeSet<Local> = body
+    let mut many_lit: BTreeSet<Local> = body
         .blocks
         .iter()
         .filter_map(|b| b.term.as_ref())
@@ -1898,8 +1946,8 @@ pub(super) fn literals(body: &Body) -> BTreeMap<Local, String> {
                 copies.push((d.local, p.local));
             }
         }
-        s.kind.events(&mut |e| {
-            if let Event::Write { to: Slot::Place(p), .. } = e {
+        s.kind.events(&mut |e| match e {
+            Event::Write { to: Slot::Place(p), .. } => {
                 if p.is_bare() {
                     defs[p.local.0 as usize] += 1;
                 }
@@ -1907,6 +1955,14 @@ pub(super) fn literals(body: &Body) -> BTreeMap<Local, String> {
                     many.insert(p.local);
                 }
             }
+            // A local captured by address may be replaced through the nested closure; drop it and copy chains through it.
+            Event::Expose { capture, .. } => {
+                if let Some(p) = capture.place().filter(|p| p.is_bare()) {
+                    many_lit.insert(p.local);
+                    many.insert(p.local);
+                }
+            }
+            _ => {}
         });
         if let Some((l, f)) = lit {
             if one.insert(l, f).is_some() {
@@ -1924,7 +1980,7 @@ pub(super) fn literals(body: &Body) -> BTreeMap<Local, String> {
     for (d, p) in copies {
         #[cfg(test)]
         ENV_LITERAL_OPS.with(|c| c.set(c.get() + 1));
-        if !one.contains_key(&d) && single(d) && single(p) && !many_lit.contains(&p) {
+        if !one.contains_key(&d) && single(d) && single(p) && !many_lit.contains(&d) && !many_lit.contains(&p) {
             copy_succ.entry(p).or_default().push(d);
         }
     }
@@ -1945,7 +2001,7 @@ pub(super) fn literals(body: &Body) -> BTreeMap<Local, String> {
             }
         }
     }
-    one.retain(|l, _| !many.contains(l) && body.local(*l).is_some_and(|d| d.kind != LocalKind::Arg));
+    one.retain(|l, _| !many.contains(l) && !many_lit.contains(l) && body.local(*l).is_some_and(|d| d.kind != LocalKind::Arg));
     one
 }
 
