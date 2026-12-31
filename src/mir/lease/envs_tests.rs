@@ -129,6 +129,7 @@ fn solver_queues_and_fresh_match_frozen() {
     ];
     let orders = [
         QueueOrder::Fifo,
+        QueueOrder::RpoDedup,
         QueueOrder::Lifo,
         QueueOrder::Random(1),
         QueueOrder::Random(7),
@@ -154,7 +155,7 @@ fn solver_queues_and_fresh_match_frozen() {
             } else {
                 baseline = Some((snap, prod_set, e2d_set));
             }
-            if order == QueueOrder::Fifo {
+            if matches!(order, QueueOrder::Fifo | QueueOrder::RpoDedup) {
                 let fresh = fresh_solve(&bodies, &tcx, &sums);
                 assert!(certify::check_program_c5(&bodies, &tcx, &fresh, ev.as_ref()).is_none(), "{name}: fresh C5");
                 let ft = fresh.envs.borrow();
@@ -779,6 +780,7 @@ fun main(): i32 {\n\
 fn memberless_signature_class_open_and_frozen_agree() {
     let orders = [
         QueueOrder::Fifo,
+        QueueOrder::RpoDedup,
         QueueOrder::Lifo,
         QueueOrder::Random(1),
         QueueOrder::Random(7),
@@ -847,7 +849,7 @@ fun main(): i32 {\n\
             } else {
                 baseline = Some(snap.clone());
             }
-            if order == QueueOrder::Fifo {
+            if matches!(order, QueueOrder::Fifo | QueueOrder::RpoDedup) {
                 let fresh = fresh_solve(&bodies, &tcx, &sums);
                 assert!(certify::check_program_c5(&bodies, &tcx, &fresh, ev.as_ref()).is_none(), "{label}: fresh C5");
                 assert_eq!(snapshot_tab(&fresh.envs.borrow()), snap, "{label}: fresh vs frozen");

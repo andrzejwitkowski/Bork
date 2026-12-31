@@ -167,7 +167,22 @@ fn the_production_fixpoint_ends_in_a_state_that_holds_every_edge() {
         replay(cx, &g, &entry(6, 7), &last);
         assert!(last.values().any(|st| st.pv.values().any(|v| matches!(v, Pv::Many { .. }))), "the graph no longer reaches `Many`");
         let (watched, at) = solve(cx, &g, entry(6, 7), Order::Fifo);
-        assert!((watched, &at) == (visits.get(), &last), "`solve` is the loop of the compiler");
+        let fifo_visits = std::cell::Cell::new(0);
+        let fifo_sol = {
+            let _g = certify::order_guard(certify::QueueOrder::Fifo);
+            certify::solve(
+                entry(6, 7),
+                &|bi| g[bi].1.iter().map(|n| BlockId(*n as u32)).collect(),
+                &|bi, st: &mut S, _| {
+                    fifo_visits.set(fifo_visits.get() + 1);
+                    copies(cx, &g[bi].0, st);
+                },
+                &|bi, st| vec![Some(Cow::Borrowed(st)); g[bi].1.len()],
+                &join,
+            )
+        };
+        let fifo_last: States = fifo_sol.iter().map(|(bi, st)| (bi, st.clone())).collect();
+        assert!((watched, &at) == (fifo_visits.get(), &fifo_last), "`solve` under FIFO matches the local FIFO model");
     });
 }
 
