@@ -1,9 +1,0 @@
-class N { id: i32 }
-class Holder { n: N }
-class H { cb: () -> i32 }
-fun mk(): () -> i32 { val k = 5
-    var u = Vec::<() -> i32>()
-    u.push(move (k) { -> k })
-    return u[0] }
-fun main(): i32 { val h = mk()
-    return h() }

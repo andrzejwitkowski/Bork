@@ -1,9 +1,0 @@
-class N { id: i32 }
-class Holder { n: N }
-class H { cb: () -> i32 }
-fun m1(o: N, d: i32): () -> i32 { if (d > 0) { return m1(o, d - 1) }
-    return move (o) { -> o.id } }
-fun mk(): () -> i32 { val n = N(5)
-    return m1(n, 3) }
-fun main(): i32 { val c = mk()
-    return c() }

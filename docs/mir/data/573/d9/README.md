@@ -10,7 +10,7 @@
 ## Contents
 
 - `sources/` — reproducible Family A, B, and C matrix programs (+ `P5_p0_ref_BAD.bork`, `A00_mkh_ret.bork`, `B00_mkq_opt.bork`).
-- `sources_573/` & `sources_573.tsv` — the 162 extracted `#573` revision 2 programs (`141` distinct UAFs + `21` controls incl. `ef_in_t`, `union_ok`, and `3` recursion controls; `pr5:p0_ref` is in `sources/P5_p0_ref_BAD.bork`).
+- `sources_573.json` & `sources_573.tsv` — the 162 extracted `#573` revision 2 programs (`141` distinct UAFs + `21` controls incl. `ef_in_t`, `union_ok`, and `3` recursion controls; `pr5:p0_ref` is in `sources/P5_p0_ref_BAD.bork`). Bundled as JSON (keeping `sources_573/r1_cb2.bork` standalone for `envs_tests.rs`) so the PR stays under CodeRabbit's 100-file review limit. Unpack with `python3 -c 'import json,pathlib; [pathlib.Path("sources_573",k).write_text(v) for k,v in json.load(open("sources_573.json")).items()]'`.
 - `expected.tsv` — baseline runtime oracle on `50badcd3` and approved PR 4 expected verdict per case.
 - `matrix.py` — runner verifying every case in `expected.tsv` (accepted cases exit 5 cleanly in release and `-g BORK_LEASE_AUDIT=1`; refused cases fail cleanly without `internal error`).
 - `d9_measurements.txt` — raw baseline/narrowing probe outputs and final D11 `cost.sh` numbers (populated during PR 4 benchmarking).
