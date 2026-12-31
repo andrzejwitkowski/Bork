@@ -326,7 +326,7 @@ fn check_body(
     is_closure: Option<bool>,
 ) -> (Vec<VerifyError>, Option<super::lease::Uncertified>) {
     let (mut errors, mistyped) = super::verify::check_structure(body, tcx, sums);
-    if errors.iter().any(|e| e.kind == VerifyKind::Internal) || !mistyped.is_empty() {
+    if errors.iter().any(|e| e.kind == VerifyKind::Internal) {
         errors.splice(0..0, mistyped);
         return (errors, None);
     }
