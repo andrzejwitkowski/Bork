@@ -87,8 +87,8 @@ MUTATIONS = [
      "llvm::emit_module_from_with_diag_source(context, &mono, &tcx, debug, debug.map(|(t, _)| t), bodies)",
      EMIT),
     (85, "lease::check_typed drops env_found in verify_with", LS,
-     "    Ok((found, env))",
-     "    Ok((found, Vec::new()))",
+     "pub(super) fn check_typed(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Result<(Found, EnvFound), certify::Uncertified> {\n    let (found, env, _) = run_certified(body, tcx, None, sums, sums.effects.contains_key(&body.name), false, false)?.into_typed_parts();\n    Ok((found, env))\n}",
+     "pub(super) fn check_typed(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Result<(Found, EnvFound), certify::Uncertified> {\n    let (found, _env, _) = run_certified(body, tcx, None, sums, sums.effects.contains_key(&body.name), false, false)?.into_typed_parts();\n    Ok((found, Vec::new()))\n}",
      VERIFY_WITH),
 ]
 
