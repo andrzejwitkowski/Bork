@@ -2357,10 +2357,19 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
         wh: Bits,
         bad: Bits,
         dyn_ok: Bits,
+        /// May `Ar::Dyn(d)` have been created or referenced on any path reaching this point (monotone `0 -> 1`).
+        seen_dyn: Bits,
     }
     impl WholeState {
         fn new(n: usize) -> Self {
-            WholeState { ar: vec![Ar::Unk; n], roots: BTreeMap::new(), wh: Bits::new(n), bad: Bits::new(n), dyn_ok: Bits::new(n) }
+            WholeState {
+                ar: vec![Ar::Unk; n],
+                roots: BTreeMap::new(),
+                wh: Bits::new(n),
+                bad: Bits::new(n),
+                dyn_ok: Bits::new(n),
+                seen_dyn: Bits::new(n),
+            }
         }
         fn ar_of(&self, l: Local) -> Ar {
             self.ar.get(l.0 as usize).copied().unwrap_or(Ar::Unk)
@@ -2369,6 +2378,9 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
             if let Some(slot) = self.ar.get_mut(l.0 as usize) {
                 *slot = a;
             }
+        }
+        fn may_have_dyn(&self, l: Local) -> bool {
+            (l.0 as usize) >= self.ar.len() || self.seen_dyn.has(l)
         }
     }
     fn outlives(a: &Ar, b: &Ar, roots: &BTreeMap<Local, Ar>) -> bool {
@@ -2389,10 +2401,14 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
         }
         false
     }
-    fn resolve_ar(t: &ArenaTarget, r: RegionId, la: &[Ar]) -> Ar {
+    fn resolve_ar(t: &ArenaTarget, r: RegionId, la: &[Ar], seen_dyn: &mut Bits) -> Ar {
         match t {
             ArenaTarget::ResultSink => Ar::Sink,
-            ArenaTarget::Fresh(n) => Ar::Dyn(Local(*n)),
+            ArenaTarget::Fresh(n) => {
+                let l = Local(*n);
+                seen_dyn.set(l);
+                Ar::Dyn(l)
+            }
             ArenaTarget::Region(rg) => Ar::Lex(*rg),
             ArenaTarget::Current => Ar::Lex(r),
             ArenaTarget::ObjectArena(l) => la.get(l.0 as usize).copied().unwrap_or(Ar::Unk),
@@ -2489,6 +2505,7 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
         changed |= dst.wh.and_with(&src.wh);
         changed |= dst.bad.or_with(&src.bad);
         changed |= dst.dyn_ok.and_with(&src.dyn_ok);
+        changed |= dst.seen_dyn.or_with(&src.seen_dyn);
         changed
     }
 
@@ -2511,10 +2528,17 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
             WHOLE_RET_STMTS.with(|c| c.set(c.get() + 1));
             match &s.kind {
                 StmtKind::ArenaCreateDynamic { dst, .. } => {
-                    invalidate_dyns(&mut st, [Ar::Dyn(*dst)], Some(*dst));
+                    if st.may_have_dyn(*dst) {
+                        invalidate_dyns(&mut st, [Ar::Dyn(*dst)], Some(*dst));
+                    } else {
+                        #[cfg(test)]
+                        WHOLE_RET_INV_FAST.with(|c| c.set(c.get() + 1));
+                        st.seen_dyn.set(*dst);
+                    }
                 }
                 StmtKind::RegisterStrongRoot { owner, arena } => {
-                    let oa = resolve_ar(owner, s.region, &st.ar);
+                    let oa = resolve_ar(owner, s.region, &st.ar, &mut st.seen_dyn);
+                    st.seen_dyn.set(*arena);
                     match st.roots.get(arena) {
                         None if oa != Ar::Unk => {
                             st.roots.insert(*arena, oa);
@@ -2529,7 +2553,7 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
                     invalidate_dyns(&mut st, [Ar::Lex(*r)], None);
                 }
                 StmtKind::Alloc { dst, arena, kind } if dst.is_bare() => {
-                    let a = resolve_ar(arena, s.region, &st.ar);
+                    let a = resolve_ar(arena, s.region, &st.ar, &mut st.seen_dyn);
                     let is_rootable = matches!(a, Ar::Dyn(_));
                     st.set_ar(dst.local, a);
                     if is_rootable {
@@ -2576,7 +2600,7 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
                     }
                 }
                 StmtKind::CopyInto { dst, src, arena } if dst.is_bare() => {
-                    let a = resolve_ar(arena, s.region, &st.ar);
+                    let a = resolve_ar(arena, s.region, &st.ar, &mut st.seen_dyn);
                     let is_rootable = matches!(a, Ar::Dyn(_));
                     st.set_ar(dst.local, a);
                     if is_rootable {
@@ -2659,7 +2683,7 @@ fn body_returns_whole(body: &Body, tcx: &TyCtx, callee_whole: &BTreeSet<String>)
                     taint_all(&mut st);
                 }
                 if dest.is_bare() {
-                    let sink = hidden.last().map_or(Ar::Unk, |h| resolve_ar(h, term.region, &st.ar));
+                    let sink = hidden.last().map_or(Ar::Unk, |h| resolve_ar(h, term.region, &st.ar, &mut st.seen_dyn));
                     call_res = Some((dest.local, sink, callee_whole.contains(callee), true));
                 } else {
                     taint_all(&mut st);
@@ -3752,6 +3776,7 @@ thread_local! {
     pub(super) static WHOLE_RET_STMTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static WHOLE_RET_INV_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static WHOLE_RET_INV_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static WHOLE_RET_INV_FAST: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static UNEXT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static UNEXT_BODY_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static UNEXT_CFG_BLOCKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -3767,6 +3792,7 @@ pub(super) struct D9Counters {
     pub(super) whole_stmts: usize,
     pub(super) whole_inv_passes: usize,
     pub(super) whole_inv_checks: usize,
+    pub(super) whole_inv_fast: usize,
     pub(super) unext_scans: usize,
     pub(super) unext_body_passes: usize,
     pub(super) unext_cfg_blocks: usize,
@@ -3791,6 +3817,7 @@ pub(super) fn reset_d9_counters() {
     WHOLE_RET_STMTS.with(|c| c.set(0));
     WHOLE_RET_INV_PASSES.with(|c| c.set(0));
     WHOLE_RET_INV_CHECKS.with(|c| c.set(0));
+    WHOLE_RET_INV_FAST.with(|c| c.set(0));
     UNEXT_SCANS.with(|c| c.set(0));
     UNEXT_BODY_PASSES.with(|c| c.set(0));
     UNEXT_CFG_BLOCKS.with(|c| c.set(0));
@@ -3806,6 +3833,7 @@ pub(super) fn get_d9_counters() -> D9Counters {
         whole_stmts: WHOLE_RET_STMTS.with(|c| c.get()),
         whole_inv_passes: WHOLE_RET_INV_PASSES.with(|c| c.get()),
         whole_inv_checks: WHOLE_RET_INV_CHECKS.with(|c| c.get()),
+        whole_inv_fast: WHOLE_RET_INV_FAST.with(|c| c.get()),
         unext_scans: UNEXT_SCANS.with(|c| c.get()),
         unext_body_passes: UNEXT_BODY_PASSES.with(|c| c.get()),
         unext_cfg_blocks: UNEXT_CFG_BLOCKS.with(|c| c.get()),

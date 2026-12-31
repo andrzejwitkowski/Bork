@@ -2178,9 +2178,59 @@ fn pr4_a2_b2_cfg_and_alias_scaling() {
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         let c = envs::get_d9_counters();
         assert!(!wr.contains("mkx"));
+        assert_eq!(c.whole_inv_fast, n, "all N first-time ArenaCreateDynamic calls must hit fast-path");
+        assert_eq!(c.whole_inv_passes, 2, "only the final RegionReset and RegionExit must run invalidate_dyns");
         eprintln!(
-            "SCALE b2_inv_chain N={n}: bodies={} stmts={} inv_passes={} inv_checks={} {ms:.2}ms hwm_kb={}",
-            c.whole_bodies, c.whole_stmts, c.whole_inv_passes, c.whole_inv_checks, vm_hwm_kb()
+            "SCALE b2_inv_chain N={n}: bodies={} stmts={} inv_passes={} inv_checks={} inv_fast={} {ms:.2}ms hwm_kb={}",
+            c.whole_bodies, c.whole_stmts, c.whole_inv_passes, c.whole_inv_checks, c.whole_inv_fast, vm_hwm_kb()
+        );
+    }
+
+    // 5b. B2 `invalidate_dyns` scaling with real bottom-up arena recreations (must stay on full path).
+    for &n in &ns {
+        if !should_run("b2_inv_recreate", n) {
+            continue;
+        }
+        let mut m = bodies_b2.iter().find(|b| b.name == "mkx").unwrap().clone();
+        let ret_ty = m.local(m.ret).unwrap().ty;
+        let tpl = m.blocks[0].stmts[0].clone();
+        let mk_s = |kind| Statement { kind, ..tpl.clone() };
+        let mut stmts = vec![mk_s(StmtKind::RegionEnter(RegionId(0)))];
+        let mut prev_owner = ArenaTarget::Region(RegionId(0));
+        let base_local = m.locals.len() as u32;
+        for _ in 0..n {
+            m.locals.push(LocalDecl { ty: unit_b2, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        }
+        for i in (0..n).rev() {
+            let d = Local(base_local + i as u32);
+            let o = Local(m.locals.len() as u32);
+            m.locals.push(LocalDecl { ty: ret_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+            stmts.push(mk_s(StmtKind::ArenaCreateDynamic { dst: d, parent: ArenaTarget::Root, scoped: false }));
+            stmts.push(mk_s(StmtKind::RegisterStrongRoot { owner: prev_owner, arena: d }));
+            stmts.push(mk_s(StmtKind::Alloc { dst: Place::local(o), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d.0) }));
+            prev_owner = ArenaTarget::Fresh(d.0);
+        }
+        for i in 0..n {
+            let d = Local(base_local + i as u32);
+            stmts.push(mk_s(StmtKind::ArenaCreateDynamic { dst: d, parent: ArenaTarget::Root, scoped: false }));
+        }
+        let dummy = Local(m.locals.len() as u32);
+        m.locals.push(LocalDecl { ty: unit_b2, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        stmts.push(mk_s(StmtKind::RegionReset { region: RegionId(0), dst: dummy }));
+        stmts.push(mk_s(StmtKind::RegionExit(RegionId(0))));
+        m.blocks = vec![Block { stmts, term: Some(Terminator { span: tpl.span, node: None, kind: TermKind::Return, region: RegionId(0) }) }];
+        let unique: BTreeMap<&str, &Body> = BTreeMap::from([("mkx", &m)]);
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let wr = envs::compute_whole_rets_for_test(&unique, &tcx_b2);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let c = envs::get_d9_counters();
+        assert!(!wr.contains("mkx"));
+        assert_eq!(c.whole_inv_fast, n, "only the first N creates hit fast-path");
+        assert_eq!(c.whole_inv_passes, n - 1, "first N-1 bottom-up recreates scan non-empty st.roots");
+        eprintln!(
+            "SCALE b2_inv_recreate N={n}: bodies={} stmts={} inv_passes={} inv_checks={} inv_fast={} {ms:.2}ms hwm_kb={}",
+            c.whole_bodies, c.whole_stmts, c.whole_inv_passes, c.whole_inv_checks, c.whole_inv_fast, vm_hwm_kb()
         );
     }
 
@@ -2272,5 +2322,271 @@ fn pr4_a2_b2_cfg_and_alias_scaling() {
         stmts.push(copy_ret);
         mb.blocks = vec![Block { stmts, term }];
         assert!(!envs::compute_whole_rets_for_test(&BTreeMap::from([("mkx", &mb)]), &tcx_b2).contains("mkx"), "RegionReset(r0) must cascade through 3-deep Dyn chain");
+    }
+}
+
+#[test]
+fn pr4_b2_first_create_fast_path() {
+    let (mut tcx, bodies) = build(
+        "class N { id: i32 }\n\
+         fun leaf(): N? {\n    return Some(N(1))\n}\n\
+         fun mkx(): N? {\n    val x = leaf()\n    return x\n}\n\
+         fun main(): i32 {\n    val y = mkx()\n    return if val z = y { z.id } else { 0 }\n}\n",
+    );
+    let unit = tcx.unit();
+    let leaf = bodies.iter().find(|b| b.name == "leaf").unwrap().clone();
+    let mkx_base = bodies.iter().find(|b| b.name == "mkx").unwrap().clone();
+    let ret_ty = mkx_base.local(mkx_base.ret).unwrap().ty;
+    let tpl = mkx_base.blocks[0].stmts[0].clone();
+    let mk_s = |kind| Statement { kind, ..tpl.clone() };
+    let mk_t = |kind| Terminator { span: tpl.span, node: None, kind, region: RegionId(0) };
+    let call_term = mkx_base
+        .blocks
+        .iter()
+        .filter_map(|b| b.term.as_ref())
+        .find(|t| matches!(t.kind, TermKind::Call { ref callee, .. } if callee == "leaf"))
+        .unwrap()
+        .clone();
+    let run_mkx = |m: &Body| {
+        let unique = BTreeMap::from([("leaf", &leaf), ("mkx", m)]);
+        envs::reset_d9_counters();
+        let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
+        (wr.contains("mkx"), envs::get_d9_counters())
+    };
+    let run_mkx_only = |m: &Body| {
+        let unique = BTreeMap::from([("mkx", m)]);
+        envs::reset_d9_counters();
+        let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
+        (wr.contains("mkx"), envs::get_d9_counters())
+    };
+    let push_dyn = |m: &mut Body| -> Local {
+        let l = Local(m.locals.len() as u32);
+        m.locals.push(LocalDecl { ty: unit, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+        l
+    };
+    let push_opt = |m: &mut Body| -> Local {
+        let l = Local(m.locals.len() as u32);
+        m.locals.push(LocalDecl { ty: ret_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        l
+    };
+
+    // 1. Multiple fresh, independent dynamic arenas skip invalidate_dyns completely.
+    {
+        let mut m = mkx_base.clone();
+        let mut stmts = vec![mk_s(StmtKind::RegionEnter(RegionId(0)))];
+        let mut last_opt = None;
+        for _ in 0..20 {
+            let d = push_dyn(&mut m);
+            let o = push_opt(&mut m);
+            stmts.push(mk_s(StmtKind::ArenaCreateDynamic { dst: d, parent: ArenaTarget::Root, scoped: false }));
+            stmts.push(mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d }));
+            stmts.push(mk_s(StmtKind::Alloc { dst: Place::local(o), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d.0) }));
+            last_opt = Some(o);
+        }
+        stmts.push(mk_s(StmtKind::CopyInto { dst: Place::local(m.ret), src: Place::local(last_opt.unwrap()), arena: ArenaTarget::ResultSink }));
+        m.blocks = vec![Block { stmts, term: Some(mk_t(TermKind::Return)) }];
+        let (is_whole, c) = run_mkx_only(&m);
+        assert!(is_whole, "independent fresh arenas rooted in r0 must prove whole_ret");
+        assert_eq!(c.whole_inv_fast, 20, "all 20 fresh creates must use fast-path");
+        assert_eq!(c.whole_inv_passes, 0, "fresh creates must not scan roots or locals");
+        assert_eq!(c.whole_inv_checks, 0, "fresh creates must perform zero invalidation checks");
+    }
+
+    // 2a. Recreating the same arena runs full invalidation and kills live objects in it.
+    {
+        let mut m = mkx_base.clone();
+        let d0 = push_dyn(&mut m);
+        let opt = push_opt(&mut m);
+        m.blocks = vec![Block {
+            stmts: vec![
+                mk_s(StmtKind::RegionEnter(RegionId(0))),
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d0 }),
+                mk_s(StmtKind::Alloc { dst: Place::local(opt), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::CopyInto { dst: Place::local(m.ret), src: Place::local(opt), arena: ArenaTarget::ResultSink }),
+            ],
+            term: Some(mk_t(TermKind::Return)),
+        }];
+        let (is_whole, c) = run_mkx_only(&m);
+        assert!(!is_whole, "recreating d0 must invalidate opt allocated in d0");
+        assert_eq!(c.whole_inv_fast, 1);
+        assert!(c.whole_inv_checks > 0, "recreating d0 must execute invalidate_dyns");
+    }
+
+    // 2b. Adversarial/malformed MIR referencing Fresh(d) or RegisterStrongRoot(arena: d) before ArenaCreateDynamic(d),
+    //     plus out-of-bounds Local(999), must never take the fast-path.
+    for case in ["alloc_fresh", "root_owner_fresh", "root_arena", "copy_fresh", "call_hidden_fresh", "oob_local"] {
+        let mut m = mkx_base.clone();
+        let d0 = if case == "oob_local" { Local(999) } else { push_dyn(&mut m) };
+        let d1 = push_dyn(&mut m);
+        let opt = push_opt(&mut m);
+        let seed = push_opt(&mut m);
+        let copy_ret = mk_s(StmtKind::CopyInto { dst: Place::local(m.ret), src: Place::local(opt), arena: ArenaTarget::ResultSink });
+        let create_d0 = mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false });
+        m.blocks = match case {
+            "alloc_fresh" | "oob_local" => vec![Block {
+                stmts: vec![
+                    mk_s(StmtKind::RegionEnter(RegionId(0))),
+                    mk_s(StmtKind::Alloc { dst: Place::local(opt), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+                    create_d0,
+                    copy_ret,
+                ],
+                term: Some(mk_t(TermKind::Return)),
+            }],
+            "root_owner_fresh" => vec![Block {
+                stmts: vec![
+                    mk_s(StmtKind::RegionEnter(RegionId(0))),
+                    mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Fresh(d0.0), arena: d1 }),
+                    mk_s(StmtKind::Alloc { dst: Place::local(opt), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d1.0) }),
+                    create_d0,
+                    copy_ret,
+                ],
+                term: Some(mk_t(TermKind::Return)),
+            }],
+            "root_arena" => vec![Block {
+                stmts: vec![
+                    mk_s(StmtKind::RegionEnter(RegionId(0))),
+                    mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d0 }),
+                    mk_s(StmtKind::Alloc { dst: Place::local(opt), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+                    create_d0,
+                    copy_ret,
+                ],
+                term: Some(mk_t(TermKind::Return)),
+            }],
+            "copy_fresh" => vec![Block {
+                stmts: vec![
+                    mk_s(StmtKind::RegionEnter(RegionId(0))),
+                    mk_s(StmtKind::Alloc { dst: Place::local(seed), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Region(RegionId(0)) }),
+                    mk_s(StmtKind::CopyInto { dst: Place::local(opt), src: Place::local(seed), arena: ArenaTarget::Fresh(d0.0) }),
+                    create_d0,
+                    copy_ret,
+                ],
+                term: Some(mk_t(TermKind::Return)),
+            }],
+            "call_hidden_fresh" => {
+                let mut call = call_term.clone();
+                if let TermKind::Call { hidden, dest, target, .. } = &mut call.kind {
+                    *hidden = vec![ArenaTarget::Fresh(d0.0)];
+                    *dest = Place::local(opt);
+                    *target = Some(BlockId(1));
+                }
+                vec![
+                    Block { stmts: vec![mk_s(StmtKind::RegionEnter(RegionId(0)))], term: Some(call) },
+                    Block { stmts: vec![create_d0, copy_ret], term: Some(mk_t(TermKind::Return)) },
+                ]
+            }
+            _ => unreachable!(),
+        };
+        let (is_whole, c) = if case == "call_hidden_fresh" { run_mkx(&m) } else { run_mkx_only(&m) };
+        assert!(!is_whole, "case {case}: ArenaCreateDynamic after prior reference must invalidate");
+        assert_eq!(c.whole_inv_fast, 0, "case {case}: must never take fast-path");
+        assert!(c.whole_inv_checks > 0, "case {case}: must run full invalidate_dyns");
+    }
+
+    // 3. Loop back-edge propagates seen_dyn so iteration 2 runs full invalidation.
+    //    `d_keep` stays in `st.roots` across `d0` recreate so `whole_inv_passes` counts the scan directly.
+    {
+        let mut m = mkx_base.clone();
+        let d_keep = push_dyn(&mut m);
+        let d0 = push_dyn(&mut m);
+        let opt = push_opt(&mut m);
+        m.blocks = vec![
+            Block {
+                stmts: vec![
+                    mk_s(StmtKind::RegionEnter(RegionId(0))),
+                    mk_s(StmtKind::ArenaCreateDynamic { dst: d_keep, parent: ArenaTarget::Root, scoped: false }),
+                    mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d_keep }),
+                ],
+                term: Some(mk_t(TermKind::Goto(BlockId(1)))),
+            },
+            Block {
+                stmts: vec![
+                    mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                    mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d0 }),
+                    mk_s(StmtKind::Alloc { dst: Place::local(opt), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+                ],
+                term: Some(mk_t(TermKind::Switch { value: Operand::Const(Const::Bool(false)), cases: vec![(1, BlockId(2))], otherwise: BlockId(3) })),
+            },
+            Block { stmts: vec![], term: Some(mk_t(TermKind::Goto(BlockId(1)))) },
+            Block {
+                stmts: vec![mk_s(StmtKind::CopyInto { dst: Place::local(m.ret), src: Place::local(opt), arena: ArenaTarget::ResultSink })],
+                term: Some(mk_t(TermKind::Return)),
+            },
+        ];
+        let (is_whole, c) = run_mkx_only(&m);
+        assert!(is_whole, "loop allocating fresh opt after recreate in d0 stays whole_ret");
+        assert_eq!(c.whole_inv_fast, 2, "first creation of d_keep and d0 each use fast-path once");
+        assert!(c.whole_inv_passes >= 1, "second iteration after back-edge must run full invalidate_dyns");
+    }
+
+    // 4. CFG join of paths with different creation history keeps seen_dyn in BOTH block orders.
+    //    A relay block on `b_with` ensures `bb_join` runs once with `seen_dyn[d0] == 0` before `b_with` arrives.
+    for without_first in [false, true] {
+        let mut m = mkx_base.clone();
+        let d_keep = push_dyn(&mut m);
+        let d0 = push_dyn(&mut m);
+        let opt = push_opt(&mut m);
+        let opt2 = push_opt(&mut m);
+        let b_with = Block {
+            stmts: vec![
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d0 }),
+                mk_s(StmtKind::Alloc { dst: Place::local(opt), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+            ],
+            term: Some(mk_t(TermKind::Goto(BlockId(3)))),
+        };
+        let b_without = Block { stmts: vec![], term: Some(mk_t(TermKind::Goto(BlockId(3)))) };
+        let b_join = Block {
+            stmts: vec![
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d0 }),
+                mk_s(StmtKind::Alloc { dst: Place::local(opt2), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d0.0) }),
+                mk_s(StmtKind::CopyInto { dst: Place::local(m.ret), src: Place::local(opt2), arena: ArenaTarget::ResultSink }),
+            ],
+            term: Some(mk_t(TermKind::Return)),
+        };
+        let entry = Block {
+            stmts: vec![
+                mk_s(StmtKind::RegionEnter(RegionId(0))),
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d_keep, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d_keep }),
+            ],
+            term: Some(mk_t(TermKind::Switch { value: Operand::Const(Const::Bool(false)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) })),
+        };
+        m.blocks = if without_first {
+            vec![entry, b_without, Block { stmts: vec![], term: Some(mk_t(TermKind::Goto(BlockId(4)))) }, b_join, b_with]
+        } else {
+            vec![entry, b_with, b_without, b_join]
+        };
+        let (is_whole, c) = run_mkx_only(&m);
+        assert!(is_whole, "without_first={without_first}: opt2 freshly allocated after recreate stays whole_ret");
+        assert!(c.whole_inv_passes >= 1, "without_first={without_first}: join must keep seen_dyn and run invalidate_dyns");
+    }
+
+    // 5. Recreating parent d0 cascades through d1 -> d2 and invalidates opt in d2.
+    {
+        let mut m = mkx_base.clone();
+        let (d0, d1, d2) = (push_dyn(&mut m), push_dyn(&mut m), push_dyn(&mut m));
+        let opt = push_opt(&mut m);
+        m.blocks = vec![Block {
+            stmts: vec![
+                mk_s(StmtKind::RegionEnter(RegionId(0))),
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d0 }),
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d1, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Fresh(d0.0), arena: d1 }),
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d2, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::RegisterStrongRoot { owner: ArenaTarget::Fresh(d1.0), arena: d2 }),
+                mk_s(StmtKind::Alloc { dst: Place::local(opt), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d2.0) }),
+                mk_s(StmtKind::ArenaCreateDynamic { dst: d0, parent: ArenaTarget::Root, scoped: false }),
+                mk_s(StmtKind::CopyInto { dst: Place::local(m.ret), src: Place::local(opt), arena: ArenaTarget::ResultSink }),
+            ],
+            term: Some(mk_t(TermKind::Return)),
+        }];
+        let (is_whole, c) = run_mkx_only(&m);
+        assert!(!is_whole, "recreating d0 must cascade through d1 -> d2 and invalidate opt");
+        assert_eq!(c.whole_inv_fast, 3, "only the 3 initial creates hit fast-path");
+        assert_eq!(c.whole_inv_passes, 1, "recreating d0 must run full cascading invalidation");
     }
 }

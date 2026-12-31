@@ -240,3 +240,69 @@ Per-round raw median ranges (`target/cost-d11-final.tsv`, 120 rows, 5 rounds × 
 - `docs/mir/data/533/corpus.py`: `1246 files, 777 with MIR` (0 diffs vs `f72036cd`; exact 2 intended diffs vs `50badcd3`: `ef_in_t` recovered, `ef_wr_t` refused by `EnvLifetime`).
 - E0 (`p`, `m`, `b`): `0` diffs vs `50badcd3`.
 - `docs/mir/data/573/mutate_pr4.py`: `SUMMARY (49): {'caught': 48, 'equivalent': 1}` (`#31–#50`, `#34` equiv; `#86–#114` all caught).
+
+## Post-`d6bd41a6` B2 first-create fast-path (`seen_dyn`) & final D11 run
+
+Struct sizes (verified by `state_layout_stays_within_baseline`): `size_of::<S>() = 1608 B` (`<= 1656 B`), `size_of::<BlockOut>() = 352 B` (`seen_dyn: Bits` lives only in `body_returns_whole::WholeState`, not in `S`).
+
+### `b2_inv_chain` before (`d6bd41a6`) vs after (`seen_dyn` fast-path, `--profile ci`)
+
+Before (`d6bd41a6`):
+```
+SCALE b2_inv_chain N=100:  bodies=1 stmts=303  inv_passes=101  inv_checks=26463   0.12ms hwm_kb=64080
+SCALE b2_inv_chain N=500:  bodies=1 stmts=1503 inv_passes=501  inv_checks=632263  1.32ms hwm_kb=64080
+SCALE b2_inv_chain N=1000: bodies=1 stmts=3003 inv_passes=1001 inv_checks=2514513 4.91ms hwm_kb=64972
+```
+
+After (`seen_dyn` fast-path; remaining `inv_passes=2` are the final `RegionReset(r0)` + `RegionExit(r0)`):
+```
+SCALE b2_inv_chain N=100:  bodies=1 stmts=303  inv_passes=2 inv_checks=813  inv_fast=100  0.04ms hwm_kb=61060
+SCALE b2_inv_chain N=500:  bodies=1 stmts=1503 inv_passes=2 inv_checks=4013 inv_fast=500  0.13ms hwm_kb=61164
+SCALE b2_inv_chain N=1000: bodies=1 stmts=3003 inv_passes=2 inv_checks=8013 inv_fast=1000 0.24ms hwm_kb=62084
+```
+
+### Real arena recreations (`b2_inv_recreate`, bottom-up `N` recreates after `N` fresh creates, `--profile ci`)
+```
+SCALE b2_inv_recreate N=100:  bodies=1 stmts=403  inv_passes=99  inv_checks=26064   inv_fast=100  0.07ms hwm_kb=61636
+SCALE b2_inv_recreate N=500:  bodies=1 stmts=2003 inv_passes=499 inv_checks=630264  inv_fast=500  1.26ms hwm_kb=61636
+SCALE b2_inv_recreate N=1000: bodies=1 stmts=4003 inv_passes=999 inv_checks=2510514 inv_fast=1000 4.91ms hwm_kb=62104
+```
+(Only the initial `N` creates hit the fast-path; the first `N - 1` bottom-up recreates scan non-empty `st.roots`, and the `N`-th removes the last root entry and scans `st.ar`. Real recreations, `RegionExit`/`RegionReset`, malformed prior `Fresh(d)`/`RegisterStrongRoot(arena: d)` references, and out-of-range locals remain on the full `invalidate_dyns` path.)
+
+### Final D11 `docs/mir/data/569/cost.py` (5 rounds, `base=09077342`, `r3=50badcd3`, `k=HEAD`, `COST_PY_EXIT=0`)
+
+Binary SHA-256 hashes (release, `--cfg e0_plain`, `docs/mir/data/569/cost-build.sh`):
+```
+b0b517bebb6e843a41c30299c4da4e6fba2d23ebe7f55ee102547facb0632931  cost-base (09077342)
+c6f95ec7fb944d8716aea795df7291360490927cb580747a85f7b9eb80bdfbc8  cost-r3   (50badcd3)
+f511c7312c415027d6bf44cb525aac4131f5080e76c610f54e1999b6086e9034  cost-k    (HEAD)
+```
+
+```
+input              base ms     A/A       r3        k     k/r3   peak MB base, r3, k
+corpus0            105.152   +0.1%    -2.1%    -1.9%    +0.2%   17, 18, 18  held
+chain4000          255.140   +0.0%    +0.1%    +0.4%    +0.3%   43, 44, 44  held
+self1000           116.243   +0.4%    +1.1%    -1.0%    -2.1%   21, 21, 21  held
+shared41            17.705   +0.5%    +5.5%    +5.9%    +0.4%   22, 22, 22  held (base: reported only)
+shared41-chain       9.254   +0.5%    +5.6%    +5.4%    -0.2%   12, 12, 13  held (base: reported only)
+captures            31.429   +0.7%    +2.0%    +4.5%    +2.5%   11, 11, 11  held (base: reported only)
+COST_PY_EXIT=0
+```
+
+Per-round raw median ranges (`target/cost-d11-fastpath.tsv`, 120 rows, 5 rounds × 6 inputs × 4 variants; `base` passed twice as `base`/`again`):
+- `corpus0`: `base` `105.074–106.040`, `again` `104.496–108.499`, `r3` `101.341–104.326`, `k` `102.950–103.173` (peak MB `16.9–17.6`)
+- `chain4000`: `base` `254.834–255.870`, `again` `251.213–257.000`, `r3` `253.925–261.958`, `k` `252.251–257.684` (peak MB `43.0–43.7`)
+- `self1000`: `base` `115.626–119.390`, `again` `115.438–117.750`, `r3` `116.755–120.052`, `k` `114.023–115.364` (peak MB `20.7–21.3`)
+- `shared41`: `base` `17.575–18.053`, `again` `17.605–18.001`, `r3` `18.515–21.721`, `k` `18.660–21.818` (peak MB `21.6–22.4`)
+- `shared41-chain`: `base` `9.197–9.267`, `again` `9.225–9.406`, `r3` `9.567–9.842`, `k` `9.643–9.833` (peak MB `12.0–12.8`)
+- `captures`: `base` `31.076–32.081`, `again` `31.527–32.161`, `r3` `31.603–32.216`, `k` `32.651–33.001` (peak MB `10.5–11.1`)
+
+### Final validation & mutations (fast-path)
+- `cargo check --workspace --no-default-features --all-targets`: OK.
+- `--lib mir::`: `638 passed, 0 failed, 5 ignored` (incl. `pr4_b2_first_create_fast_path` and `state_layout_stays_within_baseline`).
+- Integration: `closure_captures` `43/43`, `closure_writes` `3/3`, `build` `69/69`.
+- `docs/mir/data/573/d9/matrix.py --mode both`: `39/39`.
+- `docs/mir/data/573/d9/verify_573.py --mode both`: `UAFs=144/144 controls=21/21`.
+- `docs/mir/data/533/corpus.py`: `1246 files, 777 with MIR` (0 diffs vs `d6bd41a6`).
+- E0 (`p`, `m`, `b`): `0` diffs vs `d6bd41a6`.
+- `docs/mir/data/573/mutate_pr4.py 106 107 108 109 113 115 116 117`: `SUMMARY (8): {'caught': 8}`.

@@ -230,6 +230,18 @@ MUTATIONS = [
      "                                let own_env = p.is_bare()\n                                    && matches!(env_owner.get(&p.local), Some(EnvOwn::One(own)) if *own == dst.local)\n                                    && !exposed[dst.local.0 as usize]\n                                    && !exposed[p.local.0 as usize]\n                                    && defs[dst.local.0 as usize] <= max_defs;",
      "                                let own_env = p.is_bare()\n                                    && env_owner.get(&p.local).is_some();",
      lib_test("mir::lease::envs_tests::pr4_review_may_extend_hidden_slotview_and_unext_checks")),
+    (115, "B2 fast-path skips invalidate_dyns on ArenaCreateDynamic recreate", ENVS,
+     "                    if st.may_have_dyn(*dst) {",
+     "                    if false && st.may_have_dyn(*dst) {",
+     lib_test("mir::lease::envs_tests::pr4_b2_first_create_fast_path")),
+    (116, "B2 fast-path drops seen_dyn OR at CFG join", ENVS,
+     "        changed |= dst.seen_dyn.or_with(&src.seen_dyn);",
+     "        let _ = &src.seen_dyn;",
+     lib_test("mir::lease::envs_tests::pr4_b2_first_create_fast_path")),
+    (117, "B2 fast-path omits seen_dyn mark in resolve_ar Fresh", ENVS,
+     "                seen_dyn.set(l);\n                Ar::Dyn(l)",
+     "                Ar::Dyn(l)",
+     lib_test("mir::lease::envs_tests::pr4_b2_first_create_fast_path")),
 ]
 
 
