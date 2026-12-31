@@ -2,7 +2,7 @@
 Each breaks one worklist invariant and must turn its named test FAILED (never a compile error or timeout).
 Run in the root of a worktree whose tracked files are committed, under scripts/guarded.sh:
   LD_LIBRARY_PATH=/home/enrju/llvm23-prefix/usr/lib/x86_64-linux-gnu scripts/guarded.sh python3 docs/mir/data/625/mutate_worklist.py"""
-import os, pathlib, re, subprocess, sys
+import os, pathlib, re, signal, subprocess, sys
 
 ROOT, WORK, LIMIT = pathlib.Path.cwd(), pathlib.Path.cwd() / "target/mutate_worklist/0", 420
 CERT = "src/mir/lease/certify.rs"
@@ -35,14 +35,28 @@ MUTATIONS = [
 def run(test):
     env = dict(os.environ, CARGO_TARGET_DIR=str(WORK / "target"), CARGO_BUILD_JOBS="2")
     cmd = ["cargo", "test", "--profile", "ci", "--features", "codegen", "--lib", "--", "--exact", test]
+    proc = subprocess.Popen(cmd, cwd=WORK, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        r = subprocess.run(cmd, cwd=WORK, env=env, capture_output=True, text=True, timeout=LIMIT)
+        stdout, stderr = proc.communicate(timeout=LIMIT)
     except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
         return "timeout", ""
-    said = re.search(rf"^test {re.escape(test)} \.\.\. (\w+)", r.stdout, re.M)
+    said = re.search(rf"^test {re.escape(test)} \.\.\. (\w+)", stdout, re.M)
     if said:
-        return said.group(1), r.stdout + r.stderr
-    return "no result: " + "\n".join(l for l in r.stderr.splitlines() if l.startswith("error"))[:300], ""
+        return said.group(1), stdout + stderr
+    return "no result: " + "\n".join(l for l in stderr.splitlines() if l.startswith("error"))[:300], ""
 
 
 def main():
