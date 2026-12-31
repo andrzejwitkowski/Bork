@@ -83,6 +83,10 @@ pub(super) struct LocallyChecked {
 }
 
 impl LocallyChecked {
+    pub(super) fn outs(&self) -> &BTreeMap<usize, BlockOut> {
+        &self.outs
+    }
+
     pub(super) fn into_parts(self) -> (Found, BTreeMap<usize, BlockOut>) {
         (self.found, self.outs)
     }
@@ -122,6 +126,9 @@ pub(super) fn check_body_c5(
     outs: BTreeMap<usize, BlockOut>,
 ) -> Option<Uncertified> {
     let name = body.name.as_str();
+    if let Some(err) = super::envs::check_body_c5(body, sums, &outs) {
+        return Some(err);
+    }
     let (rets, refs, caps, fx, all_in_sink, writes, _) = fold_outs(outs, None);
     if let Some(exp) = sums.closure_writes.get(name) {
         if !is_closure || !calls::covers(exp, &writes) {
@@ -255,7 +262,7 @@ pub(in crate::mir) fn check_program_c5(
             return fail(first, "contained_fields is not supported by Phase B audits".into());
         }
     }
-    None
+    super::envs::check_program_c5(&unique, &closure_bodies, sums, all_names_unique, tcx)
 }
 
 /// `e <= x` in the argument order `join` promises to cover (the right operand is covered by the result).
@@ -485,6 +492,7 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
         found.push((at, None, cx.format_escape(l, t)));
     }
     found.sort_by_key(|d| d.0 .0);
+    super::envs::filter(cx, &mut found);
     Ok(LocallyChecked { found, outs })
 }
 

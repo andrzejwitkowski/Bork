@@ -1033,19 +1033,19 @@ fun main(): i32 {\n\
     assert!(st.closure_targets_incomplete.contains(&cb));
     assert!(st.closure_may_write.contains(&cb));
 
-    // Weak update in `addr_defined` (open state) must drop `closure_targets`, mark incomplete + may_write, and keep `local_env`.
+    // Weak update in `addr_defined` (open state) must drop `closure_targets`, mark incomplete + may_write, and keep `local_env` (via `envs`).
     let mut wk = S::default();
     wk.addr_open = true;
     wk.caps.insert(cb, same.tg.clone());
     wk.closure_targets.insert(cb, BTreeSet::from([7]));
-    wk.local_env.insert(cb);
+    wk.envs.insert(cb, std::rc::Rc::new(super::envs::Envs { stays: BTreeSet::from([super::envs::Key::At(Own::Lex(RegionId(0)))]), ..Default::default() }));
     let before = cx.addr_before(&wk, &[cb]);
-    wk.local_env.remove(&cb);
+    wk.envs.remove(&cb);
     cx.addr_defined(&mut wk, before, false, &mut |_, _| {}, None);
     assert!(!wk.closure_targets.contains_key(&cb));
     assert!(wk.closure_targets_incomplete.contains(&cb));
     assert!(wk.closure_may_write.contains(&cb));
-    assert!(wk.local_env.contains(&cb));
+    assert!(cx.is_local_env(&wk, cb));
 
     // Positive control: read-only captured callable keeps its exact targets, completeness, and read-only proof after `open_addr`.
     let mut ctrl = S::default();

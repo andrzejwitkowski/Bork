@@ -375,3 +375,154 @@ fn addressed_work_scales_and_is_zero_without_captures() {
 fn addressed_work_at_ten_thousand() {
     check_addr_scale(10_000);
 }
+
+/// #573 PR 2: signature-class contract scaling, inactive zero-cost check, and N-regions × N-closures measurement.
+fn env_contract_source(shape: &str, n: usize) -> String {
+    match shape {
+        "n_closures_one_sig" => {
+            let mut s = "fun main(): i32 {\n    var acc = 0\n".to_string();
+            for i in 0..n {
+                s.push_str(&format!("    val f{i} = {{ -> {i} }}\n"));
+            }
+            s.push_str("    val g: () -> i32 = f0\n    acc = g()\n    return acc\n}\n");
+            s
+        }
+        "n_funcs_with_closure" => {
+            let mut s = String::new();
+            for i in 0..n {
+                s.push_str(&format!("fun f{i}(k: i32): i32 {{ val c = move (k) {{ -> k + {i} }}\n return c() }}\n"));
+            }
+            s.push_str("fun main(): i32 {\n    var acc = 0\n");
+            for i in 0..n {
+                s.push_str(&format!("    acc = acc + f{i}(1)\n"));
+            }
+            s.push_str("    return acc\n}\n");
+            s
+        }
+        "chain_returned_closures" => {
+            let mut s = "fun c0(k: i32): () -> i32 { return move (k) { -> k } }\n".to_string();
+            for i in 1..n {
+                s.push_str(&format!("fun c{i}(k: i32): () -> i32 {{ return c{}(k) }}\n", i - 1));
+            }
+            s.push_str(&format!("fun main(): i32 {{ val f = c{}(5)\n return f() }}\n", n - 1));
+            s
+        }
+        "class_cycle" => {
+            let mut s = "fun apply(cb: () -> i32): i32 { return cb() }\n".to_string();
+            for i in 0..n {
+                s.push_str(&format!("fun r{i}(k: i32): () -> i32 {{ return move (k) {{ -> apply(move (k) {{ -> k + {i} }}) }} }}\n"));
+            }
+            s.push_str("fun main(): i32 {\n    var acc = 0\n");
+            for i in 0..n {
+                s.push_str(&format!("    val f{i} = r{i}(5)\n    acc = acc + f{i}()\n"));
+            }
+            s.push_str("    return acc\n}\n");
+            s
+        }
+        "inactive" => {
+            let mut s = String::new();
+            for i in 0..n {
+                s.push_str(&format!("fun p{i}(x: i32): i32 {{ return x + {i} }}\n"));
+            }
+            s.push_str("fun main(): i32 { return p0(1) }\n");
+            s
+        }
+        "n_regions_n_closures" => {
+            let mut s = "fun main(): i32 {\n    var acc = 0\n".to_string();
+            for i in 0..n {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n    if (acc >= 0) {{\n        acc = acc + f{i}()\n"));
+            }
+            for _ in 0..n {
+                s.push_str("    }\n");
+            }
+            s.push_str("    return acc\n}\n");
+            s
+        }
+        _ => unreachable!("{shape}"),
+    }
+}
+
+#[test]
+fn envs_contract_and_region_scaling() {
+    for (shape, sizes) in [
+        ("inactive", [100usize, 1000].as_slice()),
+        ("n_funcs_with_closure", [100, 1000].as_slice()),
+        ("chain_returned_closures", [100, 1000].as_slice()),
+        ("class_cycle", [100, 300].as_slice()),
+        ("n_regions_n_closures", [20, 60].as_slice()),
+    ] {
+        for &n in sizes {
+            let (tcx, bodies) = build(&env_contract_source(shape, n));
+            super::envs::ENV_REGION_SCANS.with(|c| c.set(0));
+            let t0 = std::time::Instant::now();
+            let sums = Summaries::of(&bodies, &tcx);
+            let dt = t0.elapsed();
+            let st = sums.envs.borrow().stats;
+            let scans = super::envs::ENV_REGION_SCANS.with(std::cell::Cell::get);
+            eprintln!("ENVSCALE\t{shape}\t{n}\tactive={}\tclosures={}\tclasses={}\tcommits={}\treruns={}\trounds={}\tmeta_builds={}\tregion_scans={scans}\ttime={dt:?}",
+                st.active, st.closures, st.classes, st.commits, st.reruns, st.rounds, st.meta_builds);
+            if shape == "inactive" {
+                assert_eq!((st.active, st.meta_builds, scans), (0, 0, 0));
+            }
+            if matches!(shape, "n_funcs_with_closure" | "chain_returned_closures") {
+                assert_eq!(st.reruns, 0, "{shape} {n}: {st:?}");
+                assert_eq!(st.classes, 1, "{shape} {n}: {st:?}");
+            }
+            if shape == "class_cycle" {
+                assert!(st.reruns <= 4 * n, "{shape} {n}: {st:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn envs_region_exit_three_axes_scaling() {
+    let gen = |r: usize, c: usize, interleaved: bool| {
+        let mut s = "class N { id: i32 }\nfun main(): i32 {\n    var acc = 0\n".to_string();
+        if interleaved {
+            for i in 0..r {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n    if (acc >= 0) {{\n        acc = acc + f{i}()\n"));
+            }
+            for _ in 0..r {
+                s.push_str("    }\n");
+            }
+        } else {
+            for i in 0..c {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n"));
+            }
+            for i in 0..r {
+                s.push_str(&format!("    if (acc >= 0) {{\n        val n{i} = N({i})\n        acc = acc + n{i}.id + f0()\n"));
+            }
+            for _ in 0..r {
+                s.push_str("    }\n");
+            }
+            for i in 0..c {
+                s.push_str(&format!("    acc = acc + f{i}()\n"));
+            }
+        }
+        s.push_str("    return acc\n}\n");
+        s
+    };
+    for (label, r, c, inter) in [
+        ("both_20", 20, 20, true),
+        ("both_40", 40, 40, true),
+        ("fixR10_C10", 10, 10, false),
+        ("fixR10_C30", 10, 30, false),
+        ("varR10_C10", 10, 10, false),
+        ("varR30_C10", 30, 10, false),
+    ] {
+        let (tcx, bodies) = build(&gen(r, c, inter));
+        super::envs::ENV_REGION_SCANS.with(|x| x.set(0));
+        super::envs::ENV_REGION_EXIT_RUNS.with(|x| x.set(0));
+        let t0 = std::time::Instant::now();
+        let _sums = Summaries::of(&bodies, &tcx);
+        let dt = t0.elapsed();
+        let scans = super::envs::ENV_REGION_SCANS.with(std::cell::Cell::get);
+        let ex_runs = super::envs::ENV_REGION_EXIT_RUNS.with(std::cell::Cell::get);
+        // `Envs::RegionExit` itself is strictly O(V * D) per visit (here V <= 2*C, D <= 3);
+        // the extra O(R) factor on nested `if`s comes from pre-existing FIFO `certify::solve` waves.
+        assert!(ex_runs > 0);
+        assert!(scans <= 4 * ex_runs * (2 * c), "{label}: scans={scans} ex_runs={ex_runs} c={c}");
+        eprintln!("ENV3AXIS\t{label}\tR={r}\tC={c}\tex_runs={ex_runs}\tscans={scans}\ttime={dt:?}");
+    }
+}
