@@ -68,7 +68,7 @@ pub(super) struct BeforeFact {
     carrier: Option<Ends>,
     pv: Option<Pv>,
     caps_param_opaque: bool,
-    local_env: bool,
+    env: Option<super::envs::EnvCell>,
     pts: Option<BTreeSet<u32>>,
     has_home: bool,
 }
@@ -734,7 +734,7 @@ impl Ctx<'_> {
                         carrier: st.carrier.get(&d).cloned(),
                         pv: st.pv.get(&d).cloned(),
                         caps_param_opaque: false,
-                        local_env: false,
+                        env: None,
                         pts: None,
                         has_home: false,
                     },
@@ -749,7 +749,7 @@ impl Ctx<'_> {
                             carrier: None,
                             pv: None,
                             caps_param_opaque: st.caps_param_opaque.contains(&d),
-                            local_env: st.local_env.contains(&d),
+                            env: st.envs.get(&d).cloned(),
                             pts: None,
                             has_home: false,
                         }
@@ -760,7 +760,7 @@ impl Ctx<'_> {
                         carrier: None,
                         pv: None,
                         caps_param_opaque: false,
-                        local_env: false,
+                        env: None,
                         pts: st.pts.get(&d).cloned(),
                         has_home: Self::home_of(st, d).is_some()
                             || (self.is_param(d)
@@ -773,7 +773,7 @@ impl Ctx<'_> {
                         carrier: None,
                         pv: None,
                         caps_param_opaque: false,
-                        local_env: false,
+                        env: None,
                         pts: None,
                         has_home: false,
                     },
@@ -995,7 +995,7 @@ impl Ctx<'_> {
                     self.note_write(l, &direct_tg, &mut cur.writes);
                     self.check_store(l, &direct_tg, &mut cur.escapes, &mut cur.adaptive);
                 }
-                if st.local_env.contains(&l) {
+                if self.is_local_env(st, l) {
                     rep(si, format!("Conf: a closure environment from a local region is stored in `_{}`, a variable of the caller", l.0));
                 }
             }
@@ -1042,8 +1042,11 @@ impl Ctx<'_> {
                         if was.caps_param_opaque {
                             st.caps_param_opaque.insert(l);
                         }
-                        if was.local_env {
-                            st.local_env.insert(l);
+                        if let Some(was_env) = was.env {
+                            let entry = st.envs.entry(l).or_insert_with(|| was_env.clone());
+                            if !std::rc::Rc::ptr_eq(entry, &was_env) && *entry != was_env {
+                                std::rc::Rc::make_mut(entry).add(&was_env);
+                            }
                         }
                         if !tg.is_empty() {
                             st.caps.insert(l, tg);
