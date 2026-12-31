@@ -247,6 +247,18 @@ fn erase(tcx: &TyCtx, t: TyId, out: &mut String, depth: usize) {
     }
 }
 
+/// Canonical erased signature class key for a closure body (`params[n..]` and `ret`).
+fn closure_class_key(tcx: &TyCtx, params: &[TyId], n: usize, ret: TyId) -> String {
+    let mut k = String::from("F(");
+    for p in &params[n..] {
+        erase(tcx, *p, &mut k, 1);
+        k.push(',');
+    }
+    k.push(')');
+    erase(tcx, ret, &mut k, 1);
+    k
+}
+
 impl Tab {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new<'a>(
@@ -271,13 +283,7 @@ impl Tab {
         }
         t.meta = meta;
         for (name, n, (params, ret)) in closures {
-            let mut k = String::from("F(");
-            for p in &params[n..] {
-                erase(tcx, *p, &mut k, 1);
-                k.push(',');
-            }
-            k.push(')');
-            erase(tcx, *ret, &mut k, 1);
+            let k = closure_class_key(tcx, params, n, *ret);
             let c = t.class_id(k);
             t.class[c as usize].2 = true;
             t.class_of.insert(name.to_string(), (c, n));
@@ -592,12 +598,14 @@ pub(super) fn check_body_c5(body: &Body, sums: &Summaries, outs: &BTreeMap<usize
     None
 }
 
-/// C5 program-level check for `Summaries::envs`: keys, `refills`, and recomputed signature classes.
+/// C5 program-level check for `Summaries::envs`: independently recomputes active bodies, closure membership,
+/// capture counts, canonical signature classes, `tys`, `nothing`, `refills`, and class contract coverage.
 pub(super) fn check_program_c5(
     unique: &BTreeMap<&str, &Body>,
     closure_bodies: &BTreeSet<&str>,
     sums: &Summaries,
     all_names_unique: bool,
+    tcx: &TyCtx,
 ) -> Option<(String, certify::Uncertified)> {
     let fail = |name: &str, what: String| {
         Some((name.to_string(), certify::Uncertified { rule: certify::Rule::C5, at: BlockId(0), to: None, what }))
@@ -616,6 +624,47 @@ pub(super) fn check_program_c5(
     if !tab.set || tab.open {
         return fail(first, "env contracts must be initialized and frozen".into());
     }
+    let inert = EnvContract::inert();
+    if tab.nothing.as_ref() != &inert {
+        return fail(first, "env inert contract does not match canonical inert contract".into());
+    }
+    let mut rc_memo = HashMap::new();
+    let expected_active: BTreeSet<&str> = unique
+        .iter()
+        .filter(|(_, b)| active_memo(b, tcx, &mut rc_memo))
+        .map(|(&n, _)| n)
+        .collect();
+    if tab.meta.len() != expected_active.len() || !tab.meta.keys().all(|k| expected_active.contains(k.as_str())) {
+        return fail(first, "env active body metadata set does not match MIR".into());
+    }
+    if let Some(k) = tab.by.keys().find(|k| !expected_active.contains(k.as_str())) {
+        return fail(k, format!("env contract present for inert body `{k}`"));
+    }
+    if let Some(&n) = expected_active.iter().find(|&&n| !tab.by.contains_key(n)) {
+        return fail(n, format!("env contract missing for active body `{n}`"));
+    }
+    if tab.class_of.len() != closure_bodies.len() || !tab.class_of.keys().all(|k| closure_bodies.contains(k.as_str())) {
+        return fail(first, "env class_of does not match closure bodies".into());
+    }
+    if tab.keys.len() != tab.class.len() {
+        return fail(first, "env class keys length does not match class table".into());
+    }
+    let mut key_seen = vec![false; tab.class.len()];
+    for (k, &c) in &tab.keys {
+        let Some(slot) = key_seen.get_mut(c as usize) else {
+            return fail(first, format!("env key `{k}` maps to out-of-range class index {c}"));
+        };
+        if std::mem::replace(slot, true) {
+            return fail(first, format!("env key `{k}` shares duplicate class index {c}"));
+        }
+    }
+    for (&ty, &c) in &tab.tys {
+        let mut k = String::new();
+        erase(tcx, ty, &mut k, 0);
+        if tab.keys.get(&k) != Some(&c) {
+            return fail(first, format!("env type mapping for {ty:?} does not match canonical class key"));
+        }
+    }
     let expected_refills: BTreeMap<String, BTreeSet<usize>> = closure_bodies
         .iter()
         .filter_map(|&n| {
@@ -628,19 +677,33 @@ pub(super) fn check_program_c5(
     }
     let mut recomputed: Vec<(EnvContract, bool)> = vec![(EnvContract::default(), false); tab.class.len()];
     for (name, &(c, n)) in &tab.class_of {
+        let b = unique[name.as_str()];
+        if n != b.env_modes.len() {
+            return fail(name, format!("env capture count {n} for `{name}` does not match env_modes"));
+        }
+        let Some((params, ret)) = sig_of(b) else {
+            return fail(name, format!("env closure `{name}` has no signature"));
+        };
+        if n > params.len() {
+            return fail(name, format!("env capture count {n} exceeds parameter count for `{name}`"));
+        }
+        let expected_key = closure_class_key(tcx, &params, n, ret);
+        if tab.keys.get(&expected_key) != Some(&c) {
+            return fail(name, format!("env class index {c} for `{name}` does not match canonical signature"));
+        }
         let Some(slot) = recomputed.get_mut(c as usize) else {
             return fail(name, format!("env class index {c} out of range"));
         };
         slot.1 = true;
-        let body_contract = if !tab.meta.contains_key(name) {
-            tab.nothing.clone()
+        let body_contract = if !expected_active.contains(name.as_str()) {
+            &inert
         } else {
             match tab.by.get(name) {
-                Some((e, _)) => e.clone(),
+                Some((e, _)) => e.as_ref(),
                 None => return fail(name, format!("active closure `{name}` has no env contract")),
             }
         };
-        slot.0.add(&seen_from_outside(&body_contract, n));
+        slot.0.add(&seen_from_outside(body_contract, n));
     }
     for (i, ((exp, _, has_member), (got, got_member))) in tab.class.iter().zip(recomputed.iter()).enumerate() {
         if has_member != got_member || !exp.covers(got) {
@@ -665,6 +728,10 @@ impl Envs {
         self.refills |= o.refills;
     }
 
+    /// Strict product order `(moves ⊆, stays ⊆, refills <=)` matching `add` (join semilattice).
+    /// Stronger than `moves ⊑ stays` so C5 forbids moving a key from `moves` to `stays` in `result`
+    /// (which could shift keys across `From::Whole`/`From::Rest` when another key stays in `moves`);
+    /// semantically, moving a key into `stays` only adds refusals.
     fn covers(&self, o: &Envs) -> bool {
         o.moves.is_subset(&self.moves) && o.stays.is_subset(&self.stays) && self.refills >= o.refills
     }
@@ -1261,6 +1328,8 @@ impl Ctx<'_> {
                 if st.envs.is_empty() {
                     return None;
                 }
+                #[cfg(test)]
+                ENV_REGION_EXIT_RUNS.with(|c| c.set(c.get() + 1));
                 let dies = |k: Key| -> bool {
                     match k {
                         Key::Old | Key::Of(_) => true,
@@ -1682,30 +1751,112 @@ impl Ctx<'_> {
     }
 }
 
-/// A callable anywhere below `t`, including as an element of a buffer or `Vec`.
-pub(super) fn reaches_callable(body: &Body, tcx: &TyCtx, t: TyId) -> bool {
-    may_hold(body, tcx, t, |c, t| {
-        c.is_callable(t)
-            || [c.any_buf_elem(t), c.vec_elem(t)]
-                .into_iter()
-                .flatten()
-                .any(|e| e != t && reaches_callable(body, c, e))
-    })
+/// Outgoing type edges for [`reaches_callable_memo`]; `Err(())` means `t` itself reaches a callable or is unknown.
+fn callable_edges(body: &Body, tcx: &TyCtx, t: TyId) -> Result<Vec<TyId>, ()> {
+    count!(types, 1);
+    if tcx.is_callable(t) {
+        return Err(());
+    }
+    let mut edges = Vec::new();
+    for e in [tcx.any_buf_elem(t), tcx.vec_elem(t)].into_iter().flatten() {
+        if e != t {
+            edges.push(e);
+        }
+    }
+    match tcx.data(t) {
+        TyData::Closure { .. } | TyData::Func { .. } => return Err(()),
+        TyData::Ref(inner, _) => {
+            edges.push(*inner);
+            return Ok(edges);
+        }
+        TyData::Array { elem, .. } => {
+            edges.push(*elem);
+            return Ok(edges);
+        }
+        TyData::Param(_) | TyData::Projection(..) | TyData::Infer(_) | TyData::Error => return Err(()),
+        _ => {}
+    }
+    let name = crate::mono::class_instance_name(tcx, t).or_else(|| crate::mono::enum_instance_name(tcx, t));
+    match name.map(|n| body.classes.get(&n)) {
+        Some(Some(fs)) => edges.extend(fs.iter().copied()),
+        Some(None) => return Err(()),
+        None => {}
+    }
+    Ok(edges)
 }
 
-pub(super) fn reaches_callable_memo(body: &Body, tcx: &TyCtx, t: TyId, memo: &mut HashMap<TyId, bool>) -> bool {
-    if let Some(&res) = memo.get(&t) {
+/// A callable (or unknown/generic type) anywhere below `t`, including as an element of a buffer or `Vec`.
+pub(super) fn reaches_callable(body: &Body, tcx: &TyCtx, t: TyId) -> bool {
+    let mut memo = HashMap::new();
+    reaches_callable_memo(body, tcx, t, &mut memo)
+}
+
+/// Iterative Tarjan SCC over the type graph (including `Buf`/`Vec` elements): terminates on cycles,
+/// is order-independent, and runs in O(V + E) amortized across calls sharing `memo`.
+pub(super) fn reaches_callable_memo(body: &Body, tcx: &TyCtx, root: TyId, memo: &mut HashMap<TyId, bool>) -> bool {
+    if let Some(&res) = memo.get(&root) {
         return res;
     }
-    let res = may_hold(body, tcx, t, |c, u| {
-        c.is_callable(u)
-            || [c.any_buf_elem(u), c.vec_elem(u)]
-                .into_iter()
-                .flatten()
-                .any(|e| e != u && reaches_callable_memo(body, c, e, memo))
-    });
-    memo.insert(t, res);
-    res
+    struct Frame {
+        ty: TyId,
+        idx: usize,
+        low: usize,
+        hit: bool,
+        edges: Vec<TyId>,
+        next: usize,
+    }
+    let root_edges = match callable_edges(body, tcx, root) {
+        Ok(edges) => edges,
+        Err(()) => {
+            memo.insert(root, true);
+            return true;
+        }
+    };
+    let mut next_idx = 1usize;
+    let mut on_stack: HashMap<TyId, usize> = HashMap::from([(root, 0)]);
+    let mut scc_stack: Vec<TyId> = vec![root];
+    let mut call_stack: Vec<Frame> = vec![Frame { ty: root, idx: 0, low: 0, hit: false, edges: root_edges, next: 0 }];
+    while let Some(top) = call_stack.last_mut() {
+        if top.next < top.edges.len() {
+            let v = top.edges[top.next];
+            top.next += 1;
+            if let Some(&res) = memo.get(&v) {
+                top.hit |= res;
+            } else if let Some(&v_idx) = on_stack.get(&v) {
+                top.low = top.low.min(v_idx);
+            } else {
+                match callable_edges(body, tcx, v) {
+                    Err(()) => {
+                        memo.insert(v, true);
+                        top.hit = true;
+                    }
+                    Ok(edges) => {
+                        let idx = next_idx;
+                        next_idx += 1;
+                        on_stack.insert(v, idx);
+                        scc_stack.push(v);
+                        call_stack.push(Frame { ty: v, idx, low: idx, hit: false, edges, next: 0 });
+                    }
+                }
+            }
+            continue;
+        }
+        let f = call_stack.pop().expect("non-empty");
+        if let Some(parent) = call_stack.last_mut() {
+            parent.low = parent.low.min(f.low);
+            parent.hit |= f.hit;
+        }
+        if f.low == f.idx {
+            while let Some(u) = scc_stack.pop() {
+                on_stack.remove(&u);
+                memo.insert(u, f.hit);
+                if u == f.ty {
+                    break;
+                }
+            }
+        }
+    }
+    memo[&root]
 }
 
 pub(super) fn active(b: &Body, tcx: &TyCtx) -> bool {
@@ -1718,12 +1869,13 @@ pub(super) fn active_memo(b: &Body, tcx: &TyCtx, memo: &mut HashMap<TyId, bool>)
 }
 
 /// Locals that only ever receive one closure literal: the target of a call through them is known.
-fn literals(body: &Body) -> BTreeMap<Local, String> {
+pub(super) fn literals(body: &Body) -> BTreeMap<Local, String> {
     if !body.blocks.iter().any(|b| matches!(b.term.as_ref().map(|t| &t.kind), Some(TermKind::CallClosure { .. }))) {
         return BTreeMap::new();
     }
     let (mut one, mut many): (BTreeMap<Local, String>, BTreeSet<Local>) = Default::default();
-    let mut defs: BTreeMap<Local, usize> = BTreeMap::new();
+    let mut defs = vec![0usize; body.locals.len()];
+    let mut copies: Vec<(Local, Local)> = Vec::new();
     let many_lit: BTreeSet<Local> = body
         .blocks
         .iter()
@@ -1732,15 +1884,22 @@ fn literals(body: &Body) -> BTreeMap<Local, String> {
         .map(|c| c.dest.local)
         .collect();
     for s in body.blocks.iter().flat_map(|b| &b.stmts) {
+        #[cfg(test)]
+        ENV_LITERAL_OPS.with(|c| c.set(c.get() + 1));
         let lit = if let StmtKind::Assign(d, Rvalue::Closure { function, .. }) = &s.kind {
             d.is_bare().then_some((d.local, function.clone()))
         } else {
             None
         };
+        if let StmtKind::Assign(d, Rvalue::Use(Operand::Copy(p) | Operand::Move(p))) | StmtKind::Move { dst: d, src: p } = &s.kind {
+            if d.is_bare() && p.is_bare() {
+                copies.push((d.local, p.local));
+            }
+        }
         s.kind.events(&mut |e| {
             if let Event::Write { to: Slot::Place(p), .. } = e {
                 if p.is_bare() {
-                    *defs.entry(p.local).or_insert(0) += 1;
+                    defs[p.local.0 as usize] += 1;
                 }
                 if p.is_bare() && lit.as_ref().is_none_or(|l| l.0 != p.local) {
                     many.insert(p.local);
@@ -1758,30 +1917,30 @@ fn literals(body: &Body) -> BTreeMap<Local, String> {
             many.insert(c.dest.local);
         }
     }
-    loop {
-        let more: Vec<(Local, String)> = body
-            .blocks
-            .iter()
-            .flat_map(|b| &b.stmts)
-            .filter_map(|s| match &s.kind {
-                StmtKind::Assign(d, Rvalue::Use(Operand::Copy(p) | Operand::Move(p))) | StmtKind::Move { dst: d, src: p }
-                    if d.is_bare()
-                        && p.is_bare()
-                        && !one.contains_key(&d.local)
-                        && defs.get(&d.local) == Some(&1)
-                        && !many_lit.contains(&p.local) =>
-                {
-                    Some((d.local, one.get(&p.local).filter(|_| defs.get(&p.local) == Some(&1))?.clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        if more.is_empty() {
-            break;
+    let single = |l: Local| defs.get(l.0 as usize) == Some(&1);
+    let mut copy_succ: HashMap<Local, Vec<Local>> = HashMap::new();
+    for (d, p) in copies {
+        #[cfg(test)]
+        ENV_LITERAL_OPS.with(|c| c.set(c.get() + 1));
+        if !one.contains_key(&d) && single(d) && single(p) && !many_lit.contains(&p) {
+            copy_succ.entry(p).or_default().push(d);
         }
-        for (l, f) in more {
-            many.remove(&l);
-            one.insert(l, f);
+    }
+    let mut work: Vec<Local> = one.keys().copied().filter(|&p| single(p) && !many_lit.contains(&p)).collect();
+    while let Some(p) = work.pop() {
+        #[cfg(test)]
+        ENV_LITERAL_OPS.with(|c| c.set(c.get() + 1));
+        let Some(f) = one.get(&p).cloned() else { continue };
+        if let Some(succs) = copy_succ.remove(&p) {
+            for d in succs {
+                #[cfg(test)]
+                ENV_LITERAL_OPS.with(|c| c.set(c.get() + 1));
+                if !one.contains_key(&d) {
+                    many.remove(&d);
+                    one.insert(d, f.clone());
+                    work.push(d);
+                }
+            }
         }
     }
     one.retain(|l, _| !many.contains(l) && body.local(*l).is_some_and(|d| d.kind != LocalKind::Arg));
@@ -1950,12 +2109,43 @@ impl Tab {
             self.set = false;
         }
     }
+
+    /// Moves every key in `result.moves` into `result.stays` (for semantic monotonicity tests).
+    pub(super) fn move_results_to_stays(&mut self) {
+        for c in self.by.values_mut().map(|e| &mut e.0).chain(self.class.iter_mut().map(|e| &mut e.0)) {
+            if let Some(res) = &mut Rc::make_mut(c).result {
+                let moved = std::mem::take(&mut res.moves);
+                res.stays.extend(moved);
+            }
+        }
+    }
+
+    /// Exposes internal metadata tampering hooks exclusively for C5 independence tests.
+    pub(super) fn tamper_meta_remove(&mut self, name: &str) {
+        self.meta.remove(name);
+    }
+    pub(super) fn tamper_meta_insert(&mut self, name: String) {
+        self.meta.insert(name, Rc::new(BodyMeta { lits: BTreeMap::new(), views: BTreeMap::new(), slots: BTreeSet::new() }));
+    }
+    pub(super) fn tamper_keys_corrupt(&mut self) {
+        if let Some((_, v)) = self.keys.iter_mut().next() {
+            *v = self.class.len() as u32;
+        }
+    }
+    pub(super) fn tamper_tys_insert(&mut self, ty: TyId, cls: u32) {
+        self.tys.insert(ty, cls);
+    }
+    pub(super) fn tamper_nothing(&mut self) {
+        self.nothing = Rc::new(EnvContract::default());
+    }
 }
 
 #[cfg(test)]
 thread_local! {
     static E2D_COLLECT: RefCell<Option<Vec<(String, BlockId, Option<usize>, String)>>> = const { RefCell::new(None) };
     pub(super) static ENV_REGION_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static ENV_REGION_EXIT_RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static ENV_LITERAL_OPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

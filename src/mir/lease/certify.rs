@@ -262,7 +262,7 @@ pub(in crate::mir) fn check_program_c5(
             return fail(first, "contained_fields is not supported by Phase B audits".into());
         }
     }
-    super::envs::check_program_c5(&unique, &closure_bodies, sums, all_names_unique)
+    super::envs::check_program_c5(&unique, &closure_bodies, sums, all_names_unique, tcx)
 }
 
 /// `e <= x` in the argument order `join` promises to cover (the right operand is covered by the result).

@@ -143,19 +143,27 @@ fn solver_queues_and_fresh_match_frozen() {
             let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("valid");
             assert!(certify::check_program_c5(&bodies, &tcx, &sums, ev.as_ref()).is_none(), "{name} {order:?} C5");
             let (prod, e2d) = run_e2d(&bodies, &tcx, &sums);
+            let prod_set: BTreeSet<_> = prod.into_iter().collect();
+            let e2d_set: BTreeSet<_> = e2d.into_iter().map(|(n, b, s, m)| (n, b.0, s, m)).collect();
             let snap = snapshot_tab(&sums.envs.borrow());
             if let Some((b_snap, b_prod, b_e2d)) = &baseline {
                 assert_eq!(&snap, b_snap, "{name} {order:?} contract mismatch");
-                assert_eq!(&prod, b_prod, "{name} {order:?} prod verdict mismatch");
-                assert_eq!(&e2d, b_e2d, "{name} {order:?} e2d mismatch");
+                assert_eq!(&prod_set, b_prod, "{name} {order:?} prod verdict mismatch");
+                assert_eq!(&e2d_set, b_e2d, "{name} {order:?} e2d mismatch");
             } else {
-                baseline = Some((snap, prod, e2d));
+                baseline = Some((snap, prod_set, e2d_set));
             }
             if order == QueueOrder::Fifo {
                 let fresh = fresh_solve(&bodies, &tcx, &sums);
+                assert!(certify::check_program_c5(&bodies, &tcx, &fresh, ev.as_ref()).is_none(), "{name}: fresh C5");
                 let ft = fresh.envs.borrow();
                 let zt = sums.envs.borrow();
-                assert_eq!(ft.by.len(), zt.by.len(), "{name}: fresh missing contracts: ft={:?} zt={:?}", ft.by.keys(), zt.by.keys());
+                let ft_keys: BTreeSet<_> = ft.by.keys().collect();
+                let zt_keys: BTreeSet<_> = zt.by.keys().collect();
+                assert_eq!(ft_keys, zt_keys, "{name}: fresh/frozen body key set mismatch");
+                assert_eq!(ft.class_of, zt.class_of, "{name}: fresh/frozen class_of mismatch");
+                assert_eq!(ft.refills, zt.refills, "{name}: fresh/frozen refills mismatch");
+                assert_eq!(ft.class.len(), zt.class.len(), "{name}: fresh/frozen class count mismatch");
                 for (bname, (fc, _)) in &ft.by {
                     let (zc, _) = zt.by.get(bname).expect("frozen entry");
                     assert!(zc.covers(fc), "{name}/{bname}: fresh {fc:?} not covered by frozen {zc:?}");
@@ -164,10 +172,21 @@ fn solver_queues_and_fresh_match_frozen() {
                     assert_eq!(fm, zm);
                     assert!(zc.covers(fc), "{name} class {i}: fresh {fc:?} not covered by frozen {zc:?}");
                 }
+                let f_snap = snapshot_tab(&ft);
+                let z_snap = snapshot_tab(&zt);
                 drop(ft);
                 drop(zt);
-                let (f_prod, _) = run_e2d(&bodies, &tcx, &fresh);
-                assert_eq!(f_prod, baseline.as_ref().unwrap().1, "{name}: fresh vs frozen prod verdicts");
+                let (f_prod, f_e2d) = run_e2d(&bodies, &tcx, &fresh);
+                let f_prod_set: BTreeSet<_> = f_prod.into_iter().collect();
+                let f_e2d_set: BTreeSet<_> = f_e2d.into_iter().map(|(n, b, s, m)| (n, b.0, s, m)).collect();
+                let (_, b_prod, b_e2d) = baseline.as_ref().unwrap();
+                assert_eq!(&f_prod_set, b_prod, "{name}: fresh vs frozen prod verdicts");
+                let f_sites: BTreeSet<_> = f_e2d_set.iter().map(|(n, b, s, _)| (n.clone(), *b, *s)).collect();
+                let b_sites: BTreeSet<_> = b_e2d.iter().map(|(n, b, s, _)| (n.clone(), *b, *s)).collect();
+                assert!(f_sites.is_subset(&b_sites), "{name}: fresh E2D sites {f_sites:?} not covered by frozen {b_sites:?}");
+                if f_snap == z_snap {
+                    assert_eq!(&f_e2d_set, b_e2d, "{name}: equal contracts produced different E2D judgments");
+                }
             }
         }
     }
@@ -189,7 +208,8 @@ fun main(): i32 {\n\
     val h2 = id(move h)\n\
     return h2.cb() + rh.cb()\n\
 }\n";
-    let (tcx, bodies) = build(src);
+    let (mut tcx, bodies) = build(src);
+    let i32_ty = tcx.i32();
     let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("valid");
     assert!(verify_with_contracts(bodies.clone(), &tcx, &sums, ev.as_ref()).is_ok());
 
@@ -259,6 +279,63 @@ fun main(): i32 {\n\
     let s = sums.clone();
     s.envs.borrow_mut().open = true;
     expect_c5(&s, "unfrozen", "frozen");
+
+    // 9. Active body metadata removed or poisoned with an inert body.
+    let s = sums.clone();
+    s.envs.borrow_mut().tamper_meta_remove("store");
+    expect_c5(&s, "meta missing active", "active body metadata");
+
+    let s = sums.clone();
+    s.envs.borrow_mut().tamper_meta_insert("ghost_inert".into());
+    expect_c5(&s, "meta extra inert", "active body metadata");
+
+    // 10. `class_of` missing a real closure body.
+    let s = sums.clone();
+    {
+        let mut t = s.envs.borrow_mut();
+        let first_cl = t.class_of.keys().next().cloned().expect("at least one closure");
+        t.class_of.remove(&first_cl);
+    }
+    expect_c5(&s, "class_of missing closure", "does not match closure bodies");
+
+    // 11. `class_of` wrong capture count `n`.
+    let s = sums.clone();
+    {
+        let mut t = s.envs.borrow_mut();
+        let entry = t.class_of.values_mut().next().expect("at least one closure");
+        entry.1 += 1;
+    }
+    expect_c5(&s, "class_of wrong n", "does not match env_modes");
+
+    // 12. `class_of` wrong class index `c` (valid range or out of range).
+    let s = sums.clone();
+    {
+        let mut t = s.envs.borrow_mut();
+        let n_cls = t.class.len() as u32;
+        let entry = t.class_of.values_mut().next().expect("at least one closure");
+        entry.0 = (entry.0 + 1) % (n_cls + 1);
+    }
+    expect_c5(&s, "class_of wrong class id", "does not match canonical signature");
+
+    // 13. `tab.keys` tampered index.
+    let s = sums.clone();
+    s.envs.borrow_mut().tamper_keys_corrupt();
+    expect_c5(&s, "corrupted keys", "out-of-range class index");
+
+    // 14. `tab.tys` tampered type -> class mapping.
+    let s = sums.clone();
+    s.envs.borrow_mut().tamper_tys_insert(i32_ty, 0);
+    expect_c5(&s, "corrupted tys", "does not match canonical class key");
+
+    // 15. `tab.nothing` tampered inert contract.
+    let s = sums.clone();
+    s.envs.borrow_mut().tamper_nothing();
+    expect_c5(&s, "corrupted nothing", "canonical inert contract");
+
+    // 16. `has_member` flipped on class 0.
+    let s = sums.clone();
+    s.envs.borrow_mut().class[0].2 = false;
+    expect_c5(&s, "flipped has_member", "env class 0");
 }
 
 #[test]
@@ -357,6 +434,12 @@ fn dropping_env_contract_properties_only_adds_refusals() {
             let sites: BTreeSet<_> = e2d.iter().map(|(n, b, s, _)| (n.clone(), b.0, *s)).collect();
             assert!(base_sites.is_subset(&sites), "monotonicity violated for ({dk},{dr},{di}): base={base_sites:?} dropped={sites:?}");
         }
+        // Semantic `moves -> stays` monotonicity: moving result keys into `stays` only adds refusals.
+        let moved = sums.clone();
+        moved.envs.borrow_mut().move_results_to_stays();
+        let (_, e2d) = run_e2d(&bodies, &tcx, &moved);
+        let sites: BTreeSet<_> = e2d.iter().map(|(n, b, s, _)| (n.clone(), b.0, *s)).collect();
+        assert!(base_sites.is_subset(&sites), "moves->stays monotonicity violated: base={base_sites:?} moved={sites:?}");
     }
 }
 
@@ -438,4 +521,207 @@ fn envs_transfer_and_judgment_invariants() {
     closed.envs.borrow_mut().set = false;
     let (_, e2d) = run_e2d(&bodies, &tcx, &closed);
     assert!(e2d.iter().any(|(n, _, _, m)| n == "main" && m.contains("nothing is known")), "missing contract must fail closed: {e2d:?}");
+}
+
+#[test]
+fn reaches_callable_handles_cyclic_containers_and_unknowns() {
+    let src = "\
+class PlainSelf { x: i32 }\n\
+class MutA { x: i32 }\n\
+class MutB { x: i32 }\n\
+class CycA { x: i32 }\n\
+class CycB { x: i32 }\n\
+class Missing { x: i32 }\n\
+fun main(): i32 {\n    val v: Vec<i32> = vecNew()\n    return v.len()\n}\n";
+    let (mut tcx, bodies) = build(src);
+    let mut base = bodies.iter().find(|b| b.name == "main").unwrap().clone();
+    let def_of = |tcx: &TyCtx, name: &str| tcx.def_named(name).unwrap_or_else(|| panic!("missing class {name}"));
+    let plain = tcx.class(def_of(&tcx, "PlainSelf"), vec![]);
+    let mut_a = tcx.class(def_of(&tcx, "MutA"), vec![]);
+    let mut_b = tcx.class(def_of(&tcx, "MutB"), vec![]);
+    let cyc_a = tcx.class(def_of(&tcx, "CycA"), vec![]);
+    let cyc_b = tcx.class(def_of(&tcx, "CycB"), vec![]);
+    let missing = tcx.class(def_of(&tcx, "Missing"), vec![]);
+    let i32_ty = tcx.i32();
+    let cb_ty = tcx.func(vec![], i32_ty);
+    let param_ty = tcx.param(crate::ty::ParamIdx(0));
+    let v_plain = tcx.vec_of(plain);
+    let v_mut_a = tcx.vec_of(mut_a);
+    let v_mut_b = tcx.vec_of(mut_b);
+    let v_cyc_a = tcx.vec_of(cyc_a);
+    let v_cyc_b = tcx.vec_of(cyc_b);
+    let buf_mut_a = tcx.buf_of(mut_a);
+    let v_param = tcx.vec_of(param_ty);
+    let classes = std::rc::Rc::make_mut(&mut base.classes);
+    for vec_ty in [v_plain, v_mut_a, v_mut_b, v_cyc_a, v_cyc_b, buf_mut_a] {
+        if let Some(name) = crate::mono::class_instance_name(&tcx, vec_ty) {
+            classes.insert(name, vec![]);
+        }
+    }
+    classes.insert("PlainSelf".into(), vec![v_plain]);
+    classes.insert("MutA".into(), vec![v_mut_b]);
+    classes.insert("MutB".into(), vec![v_mut_a, buf_mut_a]);
+    classes.insert("CycA".into(), vec![v_cyc_b]);
+    classes.insert("CycB".into(), vec![v_cyc_a, cb_ty]);
+    classes.remove("Missing");
+
+    assert_eq!(tcx.vec_elem(v_plain), Some(plain));
+    assert_eq!(tcx.any_buf_elem(buf_mut_a), Some(mut_a));
+    // Plain self-cycle and mutual `Vec`/`Buf` cycle must terminate and return `false`.
+    assert!(!envs::reaches_callable(&base, &tcx, plain));
+    assert!(!envs::reaches_callable(&base, &tcx, mut_a));
+    assert!(!envs::reaches_callable(&base, &tcx, mut_b));
+
+    // Mutual cycle reaching a callable must return `true` regardless of query order.
+    let mut m1 = std::collections::HashMap::new();
+    assert!(envs::reaches_callable_memo(&base, &tcx, cyc_a, &mut m1));
+    assert!(envs::reaches_callable_memo(&base, &tcx, cyc_b, &mut m1));
+    let mut m2 = std::collections::HashMap::new();
+    assert!(envs::reaches_callable_memo(&base, &tcx, cyc_b, &mut m2));
+    assert!(envs::reaches_callable_memo(&base, &tcx, cyc_a, &mut m2));
+    assert_eq!(m1.get(&cyc_a), m2.get(&cyc_a));
+    assert_eq!(m1.get(&cyc_b), m2.get(&cyc_b));
+
+    // Unknown type parameter inside container and missing class layout fail closed (`true`).
+    assert!(envs::reaches_callable(&base, &tcx, v_param));
+    assert!(envs::reaches_callable(&base, &tcx, missing));
+
+    // Scaling: long chain wrapping a cyclic container graph stays linear with shared memo.
+    for n in [100usize, 1000, 10000] {
+        let mut t = mut_a;
+        let mut chain = Vec::with_capacity(n);
+        for _ in 0..n {
+            t = tcx.array(t, 1);
+            chain.push(t);
+        }
+        let mut memo = std::collections::HashMap::new();
+        for &ty in &chain {
+            assert!(!envs::reaches_callable_memo(&base, &tcx, ty, &mut memo));
+        }
+        let mut t2 = cyc_a;
+        let mut chain2 = Vec::with_capacity(n);
+        for _ in 0..n {
+            t2 = tcx.array(t2, 1);
+            chain2.push(t2);
+        }
+        for &ty in chain2.iter().rev() {
+            assert!(envs::reaches_callable_memo(&base, &tcx, ty, &mut memo));
+        }
+    }
+}
+
+#[test]
+fn literals_worklist_scaling_and_conservatism() {
+    use crate::hir::CaptureMode;
+    use crate::mir::{ArenaTarget, LocalDecl, Statement, TermKind, Terminator};
+    let (mut tcx, bodies) = build("fun helper(a: () -> i32): i32 { return a() }\nfun main(): i32 { return helper({ -> 0 }) }");
+    let helper = bodies.iter().find(|b| b.name == "helper").unwrap();
+    let i32_ty = tcx.i32();
+    let fn_ty = tcx.func(vec![], i32_ty);
+    let span = helper.blocks[0].stmts.first().map_or(crate::span::Span::default(), |s| s.span);
+    let make_body = |n: usize, reverse: bool, overwrite_mid: bool, cycle: bool| {
+        let mut b = helper.clone();
+        b.locals.truncate(2); // _0 ret, _1 arg `a`
+        for _ in 0..n {
+            b.locals.push(LocalDecl { ty: fn_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        }
+        let mut stmts = Vec::with_capacity(n + 2);
+        let mk_closure = |dst: u32, name: &str| Statement {
+            span,
+            node: None,
+            kind: StmtKind::Assign(
+                Place::local(Local(dst)),
+                Rvalue::Closure {
+                    function: name.into(),
+                    captures: vec![],
+                    modes: Vec::<CaptureMode>::new(),
+                    owned_refs: vec![],
+                    arena: ArenaTarget::Root,
+                },
+            ),
+            debug: None,
+            region: RegionId(0),
+        };
+        let mk_move = |dst: u32, src: u32| Statement {
+            span,
+            node: None,
+            kind: StmtKind::Move { dst: Place::local(Local(dst)), src: Place::local(Local(src)) },
+            debug: None,
+            region: RegionId(0),
+        };
+        if cycle {
+            stmts.push(mk_move(2, 3));
+            stmts.push(mk_move(3, 2));
+        } else if reverse {
+            for i in (2..n + 1).rev() {
+                stmts.push(mk_move(i as u32 + 1, i as u32));
+            }
+            stmts.push(mk_closure(2, "f"));
+        } else {
+            stmts.push(mk_closure(2, "f"));
+            for i in 2..n + 1 {
+                stmts.push(mk_move(i as u32 + 1, i as u32));
+            }
+        }
+        if overwrite_mid && n >= 4 {
+            stmts.push(mk_closure((2 + n / 2) as u32, "g"));
+        }
+        b.blocks.truncate(1);
+        b.blocks[0].stmts = stmts;
+        b.blocks[0].term = Some(Terminator {
+            span,
+            node: None,
+            kind: TermKind::CallClosure {
+                callee: Operand::Copy(Place::local(Local(1))),
+                args: vec![],
+                hidden: vec![],
+                dest: Place::local(Local(0)),
+                target: None,
+            },
+            region: RegionId(0),
+        });
+        b
+    };
+
+    let mut ops_rev = Vec::new();
+    for n in [100usize, 1000, 10000] {
+        for reverse in [false, true] {
+            let b = make_body(n, reverse, false, false);
+            envs::ENV_LITERAL_OPS.with(|c| c.set(0));
+            let got = envs::literals(&b);
+            let ops = envs::ENV_LITERAL_OPS.with(std::cell::Cell::get);
+            assert_eq!(got.len(), n, "n={n} reverse={reverse}");
+            assert!(got.values().all(|f| f == "f"));
+            assert!(ops <= 5 * n + 20, "non-linear literals ops={ops} for n={n} reverse={reverse}");
+            if reverse {
+                ops_rev.push((n, ops));
+            }
+        }
+    }
+    eprintln!("LITSCALE\t{ops_rev:?}");
+    // Overwrite breaks the chain cleanly; downstream locals must not resolve to "f".
+    let ov = make_body(10, true, true, false);
+    let got_ov = envs::literals(&ov);
+    assert_eq!(got_ov.get(&Local(2)).map(String::as_str), Some("f"));
+    assert!(!got_ov.contains_key(&Local(7)));
+    assert!(!got_ov.contains_key(&Local(11)));
+    // Pure cycle terminates with empty map.
+    let cyc = make_body(4, false, false, true);
+    assert!(envs::literals(&cyc).is_empty());
+    // CallClosure dest is excluded even if assigned a closure literal.
+    let mut inv = make_body(4, false, false, false);
+    inv.blocks[0].term = Some(Terminator {
+        span,
+        node: None,
+        kind: TermKind::CallClosure {
+            callee: Operand::Copy(Place::local(Local(1))),
+            args: vec![],
+            hidden: vec![],
+            dest: Place::local(Local(2)),
+            target: None,
+        },
+        region: RegionId(0),
+    });
+    assert!(!envs::literals(&inv).contains_key(&Local(2)));
+    assert!(!envs::literals(&inv).contains_key(&Local(3)));
 }

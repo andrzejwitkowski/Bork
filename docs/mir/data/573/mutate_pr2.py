@@ -16,6 +16,9 @@ ROLLBACK = "mir::lease::envs_tests::forced_rollback_matches_fresh_without_premis
 MONO = "mir::lease::envs_tests::dropping_env_contract_properties_only_adds_refusals"
 TRANSFER = "mir::lease::envs_tests::envs_transfer_and_judgment_invariants"
 
+CYCLES = "mir::lease::envs_tests::reaches_callable_handles_cyclic_containers_and_unknowns"
+LITERALS = "mir::lease::envs_tests::literals_worklist_scaling_and_conservatism"
+
 MUTATIONS = [
     ("join_envs drops Key::Old for missing branch", ENVS,
      "        if !b.contains_key(l) && !e.is_unknown() {\n            Rc::make_mut(e).stays.insert(Key::Old);\n        }",
@@ -81,6 +84,38 @@ MUTATIONS = [
      "fn stale(tab: &mut Tab, body: &Body, tcx: &TyCtx) -> bool {\n    let Some(&ran) = tab.ran.get(&body.name) else {",
      "fn stale(tab: &mut Tab, body: &Body, tcx: &TyCtx) -> bool {\n    if true { return false; }\n    let Some(&ran) = tab.ran.get(&body.name) else {",
      QUEUES),
+    ("reaches_callable_memo skips cycle hit propagation", ENVS,
+     "            parent.hit |= f.hit;",
+     "            let _ = f.hit;",
+     CYCLES),
+    ("check_program_c5 skips active meta check", ENVS,
+     "    if tab.meta.len() != expected_active.len() || !tab.meta.keys().all(|k| expected_active.contains(k.as_str())) {",
+     "    if false && (tab.meta.len() != expected_active.len() || !tab.meta.keys().all(|k| expected_active.contains(k.as_str()))) {",
+     C5),
+    ("check_program_c5 skips class_of completeness", ENVS,
+     "    if tab.class_of.len() != closure_bodies.len() || !tab.class_of.keys().all(|k| closure_bodies.contains(k.as_str())) {",
+     "    if false && (tab.class_of.len() != closure_bodies.len() || !tab.class_of.keys().all(|k| closure_bodies.contains(k.as_str()))) {",
+     C5),
+    ("check_program_c5 skips capture count check", ENVS,
+     "        if n != b.env_modes.len() {",
+     "        if false && n != b.env_modes.len() {",
+     C5),
+    ("check_program_c5 skips canonical class key check", ENVS,
+     "        if tab.keys.get(&expected_key) != Some(&c) {",
+     "        if false && tab.keys.get(&expected_key) != Some(&c) {",
+     C5),
+    ("check_program_c5 skips tys mapping check", ENVS,
+     "        if tab.keys.get(&k) != Some(&c) {",
+     "        if false && tab.keys.get(&k) != Some(&c) {",
+     C5),
+    ("check_program_c5 skips nothing inert check", ENVS,
+     "    if tab.nothing.as_ref() != &inert {",
+     "    if false && tab.nothing.as_ref() != &inert {",
+     C5),
+    ("literals skips worklist propagation", ENVS,
+     "                    work.push(d);",
+     "                    let _ = d;",
+     LITERALS),
 ]
 
 

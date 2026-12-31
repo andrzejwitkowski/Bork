@@ -474,3 +474,55 @@ fn envs_contract_and_region_scaling() {
         }
     }
 }
+
+#[test]
+fn envs_region_exit_three_axes_scaling() {
+    let gen = |r: usize, c: usize, interleaved: bool| {
+        let mut s = "class N { id: i32 }\nfun main(): i32 {\n    var acc = 0\n".to_string();
+        if interleaved {
+            for i in 0..r {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n    if (acc >= 0) {{\n        acc = acc + f{i}()\n"));
+            }
+            for _ in 0..r {
+                s.push_str("    }\n");
+            }
+        } else {
+            for i in 0..c {
+                s.push_str(&format!("    val k{i} = {i}\n    val f{i} = move (k{i}) {{ -> k{i} }}\n"));
+            }
+            for i in 0..r {
+                s.push_str(&format!("    if (acc >= 0) {{\n        val n{i} = N({i})\n        acc = acc + n{i}.id + f0()\n"));
+            }
+            for _ in 0..r {
+                s.push_str("    }\n");
+            }
+            for i in 0..c {
+                s.push_str(&format!("    acc = acc + f{i}()\n"));
+            }
+        }
+        s.push_str("    return acc\n}\n");
+        s
+    };
+    for (label, r, c, inter) in [
+        ("both_20", 20, 20, true),
+        ("both_40", 40, 40, true),
+        ("fixR10_C10", 10, 10, false),
+        ("fixR10_C30", 10, 30, false),
+        ("varR10_C10", 10, 10, false),
+        ("varR30_C10", 30, 10, false),
+    ] {
+        let (tcx, bodies) = build(&gen(r, c, inter));
+        super::envs::ENV_REGION_SCANS.with(|x| x.set(0));
+        super::envs::ENV_REGION_EXIT_RUNS.with(|x| x.set(0));
+        let t0 = std::time::Instant::now();
+        let _sums = Summaries::of(&bodies, &tcx);
+        let dt = t0.elapsed();
+        let scans = super::envs::ENV_REGION_SCANS.with(std::cell::Cell::get);
+        let ex_runs = super::envs::ENV_REGION_EXIT_RUNS.with(std::cell::Cell::get);
+        // `Envs::RegionExit` itself is strictly O(V * D) per visit (here V <= 2*C, D <= 3);
+        // the extra O(R) factor on nested `if`s comes from pre-existing FIFO `certify::solve` waves.
+        assert!(ex_runs > 0);
+        assert!(scans <= 4 * ex_runs * (2 * c), "{label}: scans={scans} ex_runs={ex_runs} c={c}");
+        eprintln!("ENV3AXIS\t{label}\tR={r}\tC={c}\tex_runs={ex_runs}\tscans={scans}\ttime={dt:?}");
+    }
+}
