@@ -1,0 +1,17 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun m1(o: N): () -> i32 { return move (o) { -> o.id } }
+fun m2(o: N): () -> i32 { return m1(o) }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    var s = 0
+    var i = 0
+    while (i < 3) {
+        val n = N(i)
+        val t = m2(n)
+        val g = { -> h.cb = m2(n) }
+        g()
+        i = i + 1 }
+    return h.cb()
+}

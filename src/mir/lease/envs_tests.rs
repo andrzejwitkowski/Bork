@@ -22,8 +22,9 @@ fn run_e2d(bodies: &[Body], tcx: &TyCtx, sums: &Summaries) -> (Vec<(String, Stri
     let mut prod = Vec::new();
     for b in bodies {
         for msg in verify_executable_with(b, tcx, sums) {
-            assert!(!msg.message.starts_with("E2D"), "production leaked E2D diagnostic: {msg}");
-            prod.push((b.name.clone(), msg.message));
+            if msg.kind != crate::mir::verify::VerifyKind::EnvLifetime {
+                prod.push((b.name.clone(), msg.message));
+            }
         }
     }
     let e2d = guard.take();
@@ -53,9 +54,9 @@ fn state_layout_stays_within_baseline() {
     let s_size = std::mem::size_of::<S>();
     let bo_size = std::mem::size_of::<BlockOut>();
     eprintln!("size_of::<S>() = {s_size}, size_of::<BlockOut>() = {bo_size}");
-    // 16 existing bools fill 16 bytes exactly; the 17th bool (`unmoved`) pads to 24 bytes (+8 B).
-    // `envs` (24 B) replaces `local_env` (24 B) with zero net growth. PR 4 drops `flocal_env*` (-48 B, -2 bools -> <= 1656 B).
-    assert_eq!(s_size, 1664, "unexpected S size: {s_size}");
+    // PR 4 drops `flocal_env*` (-48 B, -2 bools -> 1608 B, well within the 1656 B ceiling).
+    assert!(s_size <= 1656, "unexpected S size exceeding 1656 B: {s_size}");
+    assert_eq!(s_size, 1608, "unexpected S size: {s_size}");
 }
 
 #[test]
@@ -65,10 +66,10 @@ fn envs_algebra_laws() {
     let k3 = Key::Rest(0);
     let samples = [
         Envs::default(),
-        Envs { moves: BTreeSet::from([k1]), stays: BTreeSet::new(), refills: false, legacy_local: false },
-        Envs { moves: BTreeSet::new(), stays: BTreeSet::from([k1]), refills: false, legacy_local: false },
-        Envs { moves: BTreeSet::from([k2]), stays: BTreeSet::from([k3]), refills: true, legacy_local: false },
-        Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::from([Key::Old]), refills: false, legacy_local: false },
+        Envs { moves: BTreeSet::from([k1]), stays: BTreeSet::new(), refills: false },
+        Envs { moves: BTreeSet::new(), stays: BTreeSet::from([k1]), refills: false },
+        Envs { moves: BTreeSet::from([k2]), stays: BTreeSet::from([k3]), refills: true },
+        Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::from([Key::Old]), refills: false },
     ];
     let join = |a: &Envs, b: &Envs| {
         let mut out = a.clone();
@@ -85,25 +86,25 @@ fn envs_algebra_laws() {
         }
     }
     // `Dead` never returns via `forget`.
-    let mut dead = Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::new(), refills: false, legacy_local: false };
+    let mut dead = Envs { moves: BTreeSet::from([Key::Dead]), stays: BTreeSet::new(), refills: false };
     dead.forget(k1);
     assert!(dead.moves.contains(&Key::Dead));
     assert!(!dead.stays.contains(&Key::Old));
     dead.forget(Key::Dead);
     assert!(dead.stays.contains(&Key::Old));
 
-    // `EnvContract` lattice laws: `Some ⊑ None`, `false ⊑ true`, subset ordering.
+    // `EnvContract` lattice laws: `Some ⊑ None`, `false ⊑ true`, `whole_ret: true ⊑ false`, subset ordering.
     let c_empty = EnvContract::default();
-    let c_pair = EnvContract { keeps: Some(BTreeSet::from([(EFrom::Whole(0), EInto::Arg(1))])), result: Some(samples[1].clone()), unmoved: false };
-    let c_unk = EnvContract { keeps: None, result: None, unmoved: true };
+    let c_pair = EnvContract { keeps: Some(BTreeSet::from([(EFrom::Whole(0), EInto::Arg(1))])), result: Some(samples[1].clone()), may_extend: Some(BTreeSet::from([envs::ExtArg::Arg(0)])), unmoved: false, whole_ret: false };
+    let c_unk = EnvContract { keeps: None, result: None, may_extend: None, unmoved: true, whole_ret: false };
     assert!(c_pair.covers(&c_empty));
     assert!(!c_empty.covers(&c_pair));
     assert!(c_unk.covers(&c_pair));
     assert!(!c_pair.covers(&c_unk));
     assert!(c_unk.covers(&c_empty));
     let mut j = c_pair.clone();
-    j.add(&EnvContract { keeps: Some(BTreeSet::new()), result: None, unmoved: false });
-    assert!(j.keeps.is_some() && j.result.is_none());
+    j.add(&EnvContract { keeps: Some(BTreeSet::new()), result: None, may_extend: Some(BTreeSet::new()), unmoved: false, whole_ret: true });
+    assert!(j.keeps.is_some() && j.result.is_none() && j.may_extend.is_some() && !j.whole_ret);
     assert!(j.covers(&c_pair));
     assert!(!c_pair.covers(&j));
 
@@ -758,7 +759,7 @@ fun main(): i32 {\n\
     let (tcx, bodies) = build(bad_src);
     let err = verify_program(bodies, &tcx).err().expect("mk must refuse returned local-env callable loaded from holder field");
     assert!(
-        err.errors.iter().any(|e| e.message.contains("Conf: a closure environment from a local region is returned")),
+        err.errors.iter().any(|e| e.kind == crate::mir::verify::VerifyKind::EnvLifetime && e.message.contains("E2D short: field store")),
         "unexpected error for mk: {err:?}"
     );
 
@@ -1015,4 +1016,415 @@ fn malformed_env_modes_exceeding_params_rejected_without_panic() {
         err.errors.iter().any(|e| e.message.contains("env capture count")),
         "expected env capture count error, got: {err:?}"
     );
+}
+
+#[test]
+fn pr4_activates_env_lifetime_and_size_budget() {
+    assert!(std::mem::size_of::<S>() <= 1656, "S must be <= 1656 B after removing flocal_env*: {}", std::mem::size_of::<S>());
+    let viafn = "class N { id: i32 }\nfun main(): i32 {\n\
+    var s: N? = None\n\
+    var f: FnMut() -> i32 = { -> 0 }\n\
+    if (true) {\n\
+        val g = move (s) { ->\n\
+            s = Some(N(5))\n\
+            5\n\
+        }\n\
+        f = move g\n\
+    }\n\
+    return f()\n}\n";
+    let (tcx, bodies) = build(viafn);
+    let err = verify_program(bodies, &tcx).err().expect("PR 4 must refuse viafn in production verify_program");
+    assert!(err.is_env_lifetime_only(), "viafn must be EnvLifetime-only: {err:?}");
+}
+
+#[test]
+fn d9_a2_may_extend_and_borrow_views_in_production() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/mir/data/573/d9/sources");
+    for name in ["A01_union_ok", "A02_union_ok_no_rd", "A03_union_ok_in_if_no_ref", "A21_union_ok_captured_ref_helper"] {
+        let src = std::fs::read_to_string(dir.join(format!("{name}.bork"))).unwrap();
+        let (tcx, bodies) = build(&src);
+        assert!(verify_program(bodies, &tcx).is_ok(), "{name} must be accepted by D9 A2");
+    }
+    let build_no_escape = |src: &str| {
+        let mut c = crate::frontend::check_with(src, false);
+        assert!(c.is_ok(), "{:?}", c.diagnostics);
+        let (hir, report) = (c.hir.take().unwrap(), c.report.take().unwrap());
+        let mono = crate::mono::monomorphize_unchecked(&hir, &mut c.tcx, &report).unwrap();
+        let bodies = crate::mir::build::build_program(&mono, &c.tcx).unwrap();
+        (c.tcx, bodies)
+    };
+    for name in [
+        "A07_union_keep_BAD",
+        "A08_union_keep_branch_BAD",
+        "A09_union_keep_before_put_BAD",
+        "A10_union_keep_alias_BAD",
+        "A11_union_keep_fn_ref_BAD",
+        "A15_union_mkh_if_ref_BAD",
+        "A16_union_mkh_obj_if_ref_BAD",
+    ] {
+        let src = std::fs::read_to_string(dir.join(format!("{name}.bork"))).unwrap();
+        let (tcx, bodies) = build_no_escape(&src);
+        let err = verify_program(bodies, &tcx).err().unwrap_or_else(|| panic!("{name} must be refused"));
+        assert!(err.is_env_lifetime_only(), "{name} must be EnvLifetime-only: {err:?}");
+    }
+    // `r1_cb2.bork` (mutation 93): even when `h`'s dynamic arena is unextendable, `source` in `r1` does not outlive fixed root `r0`.
+    let cb2_src = std::fs::read_to_string(dir.parent().unwrap().join("sources_573/r1_cb2.bork")).unwrap();
+    let (tcx_cb2, bodies_cb2) = build_no_escape(&cb2_src);
+    let err_cb2 = verify_program(bodies_cb2, &tcx_cb2).err().expect("r1_cb2 must be refused");
+    assert!(err_cb2.is_env_lifetime_only(), "r1_cb2: {err_cb2:?}");
+    assert!(err_cb2.errors.iter().any(|e| e.message.contains("E2D short")), "r1_cb2 must fail E2D short: {err_cb2:?}");
+    // `Key::Of` as source (mutation 87) and incomparable `Dyn` arenas (mutation 88).
+    let (tcx_of, bodies_of) = build("fun main(): i32 { return 0 }");
+    let sums_of = Summaries::of(&bodies_of, &tcx_of);
+    let main_of = bodies_of.iter().find(|b| b.name == "main").unwrap();
+    let cx_of = make_ctx(main_of, &tcx_of, None, &sums_of);
+    assert!(!cx_of.env_outlives(&S::default(), Key::Of(Local(0)), Key::At(Own::Lex(RegionId(0)))), "Key::Of must never outlive Lex");
+    assert!(!cx_of.env_outlives(&S::default(), Key::At(Own::Dyn(Local(10))), Key::At(Own::Dyn(Local(11)))), "incomparable Dyn arenas must not outlive");
+    // Unextendable arena must refuse when passed to a `may_extend` callee with no other escape in `main` (mutation 94).
+    let ext_call_src = "class N { id: i32 }\nclass H { cb: () -> i32 }\nfun keep(q: &rw H): i32 {\n\
+    val f = { -> q.cb() }\n\
+    return 0\n\
+}\n\
+fun main(): i32 {\n\
+    var h = H({ -> 1 })\n\
+    val p: (&rw H, N) -> i32 = { q, o -> q.cb = move (o) { -> o.id }\n 0 }\n\
+    val top = N(5)\n\
+    val u = p(&rw h, top)\n\
+    val k = keep(&rw h)\n\
+    return h.cb() + k\n}\n";
+    let (tcx_ec, bodies_ec) = build_no_escape(ext_call_src);
+    let err_ec = verify_program(bodies_ec, &tcx_ec).err().expect("may_extend callee must block unextendable_root_region");
+    assert!(err_ec.is_env_lifetime_only(), "ext_call: {err_ec:?}");
+    // Object allocated in `ObjectArena(h)` (same dynamic arena as `h`) and passed to a `may_extend` callee must also block `unextendable_root_region`.
+    let child_ext_src = "class N { id: i32 }\nclass Child { x: i32 }\nclass H { cb: () -> i32 }\nfun keep(q: Child): i32 {\n\
+    val r: ArenaRef<Child> = q\n\
+    return 0\n\
+}\n\
+fun main(): i32 {\n\
+    var h = H({ -> 1 })\n\
+    val p: (&rw H, N) -> i32 = { q, o -> q.cb = move (o) { -> o.id }\n 0 }\n\
+    val top = N(5)\n\
+    val u = p(&rw h, top)\n\
+    val c = Child(7)\n\
+    val k = keep(c)\n\
+    return h.cb() + k\n}\n";
+    let (tcx_ce, mut bodies_ce) = build_no_escape(child_ext_src);
+    let h_local = {
+        let m = bodies_ce.iter().find(|b| b.name == "main").unwrap();
+        m.locals.iter().enumerate().find(|(_, d)| d.name.as_deref() == Some("h")).map(|(i, _)| Local(i as u32)).unwrap()
+    };
+    let mut patched = false;
+    let m = bodies_ce.iter_mut().find(|b| b.name == "main").unwrap();
+    for s in m.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::Alloc { kind: AllocKind::Object { class }, arena, .. } = &mut s.kind {
+            if class == "Child" {
+                *arena = ArenaTarget::ObjectArena(h_local);
+                patched = true;
+            }
+        }
+    }
+    assert!(patched, "must patch Child alloc to ObjectArena(h)");
+    let err_ce = verify_program(bodies_ce, &tcx_ce).err().expect("ObjectArena(h) child passed to may_extend callee must block unextendable_root_region");
+    assert!(err_ce.is_env_lifetime_only(), "child_ext: {err_ce:?}");
+    // Direct check of incomparable Dyn arenas (mutations 88 & 94): `A07_union_keep_BAD` must report E2D short at `p(&rw h, top)`.
+    let a07_src = std::fs::read_to_string(dir.join("A07_union_keep_BAD.bork")).unwrap();
+    let (tcx_a07, bodies_a07) = build_no_escape(&a07_src);
+    let (sums_a07, _) = Summaries::of_checked(&bodies_a07, &tcx_a07).expect("A07 certifies");
+    let (_, e2d_a07) = run_e2d(&bodies_a07, &tcx_a07, &sums_a07);
+    assert!(e2d_a07.iter().any(|(n, _, _, m)| n == "main" && m.contains("E2D short")), "A07 must fail E2D short in main: {e2d_a07:?}");
+    // Unextendable arena must refuse when passed to a `may_extend` callee (mutation 94): `A11_union_keep_fn_ref_BAD`.
+    let a11_src = std::fs::read_to_string(dir.join("A11_union_keep_fn_ref_BAD.bork")).unwrap();
+    let (tcx_a11, bodies_a11) = build_no_escape(&a11_src);
+    let (sums_a11, _) = Summaries::of_checked(&bodies_a11, &tcx_a11).expect("A11 certifies");
+    let (_, e2d_a11) = run_e2d(&bodies_a11, &tcx_a11, &sums_a11);
+    assert!(e2d_a11.iter().any(|(n, _, _, m)| n == "main" && m.contains("E2D short")), "A11 must fail E2D short in main: {e2d_a11:?}");
+    // Borrow table premise: `views()` keeps single-def unexposed sources and drops multi-def / exposed / invoked-dest sources.
+    let single_src = "class N { id: i32 }\nclass H { cb: () -> i32 }\nfun put(q: &rw H, o: N): i32 {\n\
+    q.cb = move (o) { -> o.id }\n\
+    return 0\n\
+}\n\
+fun main(): i32 {\n\
+    var h = H({ -> 1 })\n\
+    val top = N(5)\n\
+    val u = put(&rw h, top)\n\
+    return h.cb()\n}\n";
+    let (_, single_bodies) = build(single_src);
+    let single_main = single_bodies.iter().find(|b| b.name == "main").unwrap();
+    assert!(!envs::views(single_main).is_empty(), "single-def unexposed borrow must stay in views");
+
+    let multi_src = "class N { id: i32 }\nclass H { cb: () -> i32 }\nfun mkh(): H { return H({ -> 1 }) }\nfun put(q: &rw H, o: N): i32 {\n\
+    q.cb = move (o) { -> o.id }\n\
+    return 0\n\
+}\n\
+fun main(): i32 {\n\
+    var h = mkh()\n\
+    val top = N(5)\n\
+    val u = put(&rw h, top)\n\
+    if (true) { h = mkh() }\n\
+    return h.cb()\n}\n";
+    let (_, multi_bodies) = build(multi_src);
+    let multi_main = multi_bodies.iter().find(|b| b.name == "main").unwrap();
+    assert!(envs::views(multi_main).is_empty(), "multi-def borrow source must be omitted from views");
+
+    let exposed_src = "class N { id: i32 }\nclass H { cb: () -> i32 }\nfun put(q: &rw H, o: N): i32 {\n\
+    q.cb = move (o) { -> o.id }\n\
+    return 0\n\
+}\n\
+fun main(): i32 {\n\
+    var h = H({ -> 1 })\n\
+    val g = { -> h = H({ -> 2 }) }\n\
+    val u = put(&rw h, N(5))\n\
+    g()\n\
+    return h.cb()\n}\n";
+    let (_, exp_bodies) = build(exposed_src);
+    let exp_main = exp_bodies.iter().find(|b| b.name == "main").unwrap();
+    assert!(envs::views(exp_main).is_empty(), "by-address exposed borrow source must be omitted from views");
+}
+
+#[test]
+fn d9_b2_whole_ret_and_family_c_in_production() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/mir/data/573/d9/sources");
+    for name in [
+        "B00_mkq_opt",
+        "B01_opt_leaf_inert",
+        "B02_opt_nested_inert",
+        "B03_opt_deep_nested_inert",
+        "B08_opt_obj_with_opt_field",
+        "B09_opt_obj_with_nested_opt",
+        "B12_opt_in_fn_param_direct",
+        "B15_enum_leaf_with_ref",
+        "B16_enum_cb_variant_read",
+        "B18_opt_obj_nested_BAD_two_steps",
+    ] {
+        let src = std::fs::read_to_string(dir.join(format!("{name}.bork"))).unwrap();
+        let (tcx, bodies) = build(&src);
+        if let Err(err) = verify_program(bodies, &tcx) {
+            panic!("{name} must be accepted by D9 B2: {err:?}");
+        }
+    }
+    for name in [
+        "B04_opt_leaf_active",
+        "B05_opt_nested_active",
+        "B10_opt_obj_with_cb",
+        "B06_opt_from_if_block_leaf",
+        "B07_opt_from_if_block_nested",
+        "B17_enum_Z_only_with_cb",
+        "B13_enum_leaf_no_ref_BAD",
+        "B14_enum_nested_ref_BAD",
+        "C01_nocall",
+        "C02_init_nocall",
+        "C03_viafn_BAD",
+        "C04_init_viafn_BAD",
+    ] {
+        let src = std::fs::read_to_string(dir.join(format!("{name}.bork"))).unwrap();
+        let (tcx, bodies) = build(&src);
+        let err = verify_program(bodies, &tcx).err().unwrap_or_else(|| panic!("{name} must stay refused"));
+        assert!(err.is_env_lifetime_only(), "{name} must be EnvLifetime-only: {err:?}");
+    }
+}
+
+#[test]
+fn d9_a2_may_extend_c5_recursion_rollback_and_monotonicity() {
+    // 1. Mixed signature class: safe + extending closure => class contract marks Arg(0) may extend.
+    let mixed_src = "\
+class H { cb: () -> i32 }\n\
+fun go(f: (H) -> i32, h: H): i32 { return f(h) }\n\
+fun main(): i32 {\n\
+    val h = H({ -> 1 })\n\
+    val safe: (H) -> i32 = { q -> 1 }\n\
+    val ext: (H) -> i32 = { q ->\n\
+        val r: ArenaRef<H> = q\n\
+        0\n\
+    }\n\
+    return go(safe, h) + go(ext, h)\n\
+}\n";
+    let (tcx, bodies) = build(mixed_src);
+    let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("mixed certifies");
+    assert!(certify::check_program_c5(&bodies, &tcx, &sums, ev.as_ref()).is_none());
+    let (ci, _) = {
+        let t = sums.envs.borrow();
+        assert!(t.by.iter().any(|(n, (c, _))| n.contains("closure") && c.may_extend.as_ref().is_some_and(|s| s.is_empty())), "expected safe closure: {:?}", t.by);
+        let ext_name = t.by.iter().find(|(n, (c, _))| n.contains("closure") && c.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(0)))).map(|(n, _)| n.clone()).expect("expected extending closure");
+        t.class_of[&ext_name]
+    };
+    assert!(sums.envs.borrow().class[ci as usize].0.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(0))));
+    // C5 catches tampered class `may_extend`.
+    let bad_cls = sums.clone();
+    bad_cls.envs.borrow_mut().tamper_class_may_extend_clear(ci as usize);
+    assert!(certify::check_program_c5(&bodies, &tcx, &bad_cls, ev.as_ref()).is_some(), "C5 must reject cleared class may_extend");
+    // C5 rejects tampered body `may_extend` (checked per body by `verify_with_contracts`).
+    let ext_body = sums.envs.borrow().by.iter().find(|(n, (c, _))| n.contains("closure") && c.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(0)))).map(|(n, _)| n.clone()).unwrap();
+    let bad_body = sums.clone();
+    bad_body.envs.borrow_mut().tamper_may_extend_clear(&ext_body);
+    assert!(verify_with_contracts(bodies.clone(), &tcx, &bad_body, ev.as_ref()).is_err(), "C5 must reject cleared body may_extend");
+
+    // 2. Recursive `may_extend`: safe recursion stays empty; extending recursion propagates Arg(0).
+    let rec_src = "\
+class H { cb: () -> i32 }\n\
+fun r_safe(h: H, n: i32): i32 {\n\
+    if (n <= 0) { return h.cb() }\n\
+    return r_safe(h, n - 1)\n\
+}\n\
+fun r_ext(h: H, n: i32): i32 {\n\
+    if (n <= 0) {\n\
+        val r: ArenaRef<H> = h\n\
+        return 0\n\
+    }\n\
+    return r_ext(h, n - 1)\n\
+}\n\
+fun main(): i32 {\n\
+    val h = H({ -> 5 })\n\
+    return r_safe(h, 2) + r_ext(h, 2)\n\
+}\n";
+    let (tcx_r, bodies_r) = build(rec_src);
+    let (sums_r, ev_r) = Summaries::of_checked(&bodies_r, &tcx_r).expect("rec certifies");
+    assert!(certify::check_program_c5(&bodies_r, &tcx_r, &sums_r, ev_r.as_ref()).is_none());
+    assert!(sums_r.envs.borrow().by["r_safe"].0.may_extend.as_ref().is_some_and(|s| s.is_empty()), "r_safe must not extend: {:?}", sums_r.envs.borrow().by["r_safe"].0);
+    assert!(sums_r.envs.borrow().by["r_ext"].0.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(0))), "r_ext must extend Arg(0): {:?}", sums_r.envs.borrow().by["r_ext"].0);
+
+    // 2b. Unknown callee (memberless signature class, mutation 95) marks passed arg in `may_extend`.
+    let unk_ext_src = "\
+class H { cb: () -> i32 }\n\
+class BoxF { f: (H) -> i32 }\n\
+fun call_unk(b: BoxF?, h: H): i32 {\n\
+    val x = b!!\n\
+    return x.f(h)\n\
+}\n\
+fun main(): i32 {\n\
+    val h = H({ -> 1 })\n\
+    return call_unk(None, h)\n\
+}\n";
+    let (tcx_u, bodies_u) = build(unk_ext_src);
+    let (sums_u, _) = Summaries::of_checked(&bodies_u, &tcx_u).expect("unk certifies");
+    assert!(
+        sums_u.envs.borrow().by["call_unk"].0.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(1))),
+        "unknown callee must mark Arg(1) may_extend: {:?}",
+        sums_u.envs.borrow().by["call_unk"].0
+    );
+
+    // 3. Monotonicity: dropping `may_extend` (`None`) on `A01_union_ok` only adds refusals.
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/mir/data/573/d9/sources");
+    let src_a01 = std::fs::read_to_string(dir.join("A01_union_ok.bork")).unwrap();
+    let (tcx_a, bodies_a) = build(&src_a01);
+    let (sums_a, _) = Summaries::of_checked(&bodies_a, &tcx_a).expect("A01 certifies");
+    let (_, base_e2d) = run_e2d(&bodies_a, &tcx_a, &sums_a);
+    assert!(base_e2d.is_empty(), "A01 must pass with may_extend: {base_e2d:?}");
+    let dropped = sums_a.clone();
+    dropped.envs.borrow_mut().drop_d9_props(true, false);
+    let (_, drop_e2d) = run_e2d(&bodies_a, &tcx_a, &dropped);
+    assert!(!drop_e2d.is_empty(), "dropping may_extend must refuse A01");
+}
+
+#[test]
+fn d9_b2_whole_ret_c5_active_contract_and_monotonicity() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/mir/data/573/d9/sources");
+    // 1. B04/B05/B10 prove `whole_ret == true` on `mkx` while the program itself remains refused (D9 B2 decision).
+    for name in ["B04_opt_leaf_active", "B05_opt_nested_active", "B10_opt_obj_with_cb"] {
+        let src = std::fs::read_to_string(dir.join(format!("{name}.bork"))).unwrap();
+        let (tcx, bodies) = build(&src);
+        let (sums, ev) = Summaries::of_checked(&bodies, &tcx).expect("certifies");
+        assert!(certify::check_program_c5(&bodies, &tcx, &sums, ev.as_ref()).is_none());
+        assert!(sums.envs.borrow().whole_rets.contains("mkx"), "{name}: mkx must prove whole_ret; whole_rets={:?}; mkx={:?}", sums.envs.borrow().whole_rets, bodies.iter().find(|b| b.name == "mkx"));
+        assert!(sums.envs.borrow().by["mkx"].0.whole_ret, "{name}: mkx EnvContract.whole_ret must be true");
+        // Mutation 100: `B04`/`B05`/`B10` have `Key::Old` in `mkx.result.stays`, so `mkq` must keep `Sink` in `stays`.
+        if let Some((mkq_c, _)) = sums.envs.borrow().by.get("mkq") {
+            let res = mkq_c.result.as_ref().expect("mkq result");
+            assert!(res.stays.contains(&Key::At(Own::Sink)), "{name}: mkq must keep Sink in stays while mkx has Key::Old: {res:?}");
+        }
+        let err = verify_program(bodies, &tcx).err().unwrap_or_else(|| panic!("{name} must stay refused"));
+        assert!(err.is_env_lifetime_only(), "{name}: {err:?}");
+    }
+    // Mutation 97: plain enum (`!enum_holds_ref`) must remain `whole_ret == false` even when payload is in `Fresh` (`Ar::Dyn`).
+    let b13 = std::fs::read_to_string(dir.join("B13_enum_leaf_no_ref_BAD.bork")).unwrap();
+    let (mut tcx_b13, mut bodies_b13) = build(&b13);
+    let mkx_b13 = bodies_b13.iter_mut().find(|b| b.name == "mkx").unwrap();
+    let dyn_l = Local(mkx_b13.locals.len() as u32);
+    let unit_ty = tcx_b13.unit();
+    mkx_b13.locals.push(LocalDecl { ty: unit_ty, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+    let tpl = mkx_b13.blocks[0].stmts.iter().find(|s| matches!(s.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. })).unwrap().clone();
+    let create = Statement { kind: StmtKind::ArenaCreateDynamic { dst: dyn_l, parent: ArenaTarget::Root, scoped: false }, ..tpl.clone() };
+    let root = Statement { kind: StmtKind::RegisterStrongRoot { owner: ArenaTarget::ResultSink, arena: dyn_l }, ..tpl };
+    for s in &mut mkx_b13.blocks[0].stmts {
+        if let StmtKind::Alloc { kind: AllocKind::Object { class }, arena, .. } = &mut s.kind {
+            if class == "N" {
+                *arena = ArenaTarget::Fresh(dyn_l.0);
+            }
+        }
+    }
+    let pos = mkx_b13.blocks[0].stmts.iter().position(|s| matches!(s.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. })).unwrap();
+    mkx_b13.blocks[0].stmts.splice(pos..pos, [create, root]);
+    let (sums_b13, _) = Summaries::of_checked(&bodies_b13, &tcx_b13).expect("edited B13 certifies");
+    assert!(!sums_b13.envs.borrow().whole_rets.contains("mkx"), "plain enum with Dyn payload must still have whole_ret=false");
+    // Mutation 100: `result_of` must NOT promote `Sink` from `stays` to `moves` when `res.stays` contains `Key::Old`.
+    let (tcx_old, bodies_old) = build("fun main(): i32 { return 0 }");
+    let sums_old = Summaries::of(&bodies_old, &tcx_old);
+    let cx_old = make_ctx(bodies_old.iter().find(|b| b.name == "main").unwrap(), &tcx_old, None, &sums_old);
+    assert!(!cx_old.env_outlives(&S::default(), Key::Old, Key::At(Own::Lex(RegionId(0)))), "Key::Old must never outlive Lex");
+    assert!(!cx_old.env_outlives(&S::default(), Key::Old, Key::At(Own::Sink)), "Key::Old must never outlive Sink");
+    let c_old = EnvContract {
+        result: Some(Envs { moves: BTreeSet::new(), stays: BTreeSet::from([Key::At(Own::Sink), Key::Old]), refills: false }),
+        whole_ret: true,
+        ..EnvContract::default()
+    };
+    let r_old = cx_old.result_of(Some(&c_old), &[], None, Some(Key::At(Own::Dyn(Local(1)))), false, false);
+    assert!(!r_old.moves.contains(&Key::At(Own::Dyn(Local(1)))), "must not promote Sink when res has Key::Old: {r_old:?}");
+
+    // 2. Edited MIR: `Some(N(5))` with `N` allocated in `ResultSink` (not `Dyn`) must NOT prove `whole_ret`.
+    let b01 = std::fs::read_to_string(dir.join("B01_opt_leaf_inert.bork")).unwrap();
+    let (tcx_e, mut bodies_e) = build(&b01);
+    let mkx_e = bodies_e.iter_mut().find(|b| b.name == "mkx").unwrap();
+    let mut edited = false;
+    for s in mkx_e.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::Alloc { kind: AllocKind::Object { class }, arena, .. } = &mut s.kind {
+            if class == "N" {
+                *arena = ArenaTarget::ResultSink;
+                edited = true;
+            }
+        }
+    }
+    assert!(edited, "expected N allocation in B01::mkx");
+    let (sums_e, _) = Summaries::of_checked(&bodies_e, &tcx_e).expect("edited B01 certifies");
+    assert!(!sums_e.envs.borrow().whole_rets.contains("mkx"), "ResultSink payload must not prove whole_ret");
+
+    // 3. C5 rejects tampered `whole_rets` and tampered class `whole_ret`.
+    let bad_wr = sums_e.clone();
+    bad_wr.envs.borrow_mut().tamper_whole_rets_insert("mkx".into());
+    assert!(certify::check_program_c5(&bodies_e, &tcx_e, &bad_wr, None).is_some(), "C5 must reject tampered whole_rets");
+
+    let cls_src = "\
+class N { id: i32 }\n\
+fun make_n(f: () -> N?): N? { return f() }\n\
+fun main(): i32 {\n\
+    val bad: () -> N? = { -> Some(N(5)) }\n\
+    val x = make_n(bad)\n\
+    return if val y = x { y.id } else { 0 }\n\
+}\n";
+    let (tcx_c, mut bodies_c) = build(cls_src);
+    let mut edited_c = false;
+    for s in bodies_c.iter_mut().filter(|b| b.name.contains("closure")).flat_map(|b| &mut b.blocks).flat_map(|b| &mut b.stmts) {
+        if let StmtKind::Alloc { kind: AllocKind::Object { class }, arena, .. } = &mut s.kind {
+            if class == "N" {
+                *arena = ArenaTarget::ResultSink;
+                edited_c = true;
+            }
+        }
+    }
+    assert!(edited_c, "expected N allocation in closure");
+    let (sums_c, _) = Summaries::of_checked(&bodies_c, &tcx_c).expect("cls_src certifies");
+    let (ci, _) = *sums_c.envs.borrow().class_of.values().next().expect("closure class");
+    assert!(!sums_c.envs.borrow().class[ci as usize].0.whole_ret, "class contract must have whole_ret=false");
+    let bad_cls = sums_c.clone();
+    bad_cls.envs.borrow_mut().tamper_class_whole_ret_true(ci as usize);
+    assert!(certify::check_program_c5(&bodies_c, &tcx_c, &bad_cls, None).is_some(), "C5 must reject tampered class whole_ret");
+
+    // 4. Monotonicity: dropping `whole_ret` on `B12_opt_in_fn_param_direct` (where `main` calls `mkx` directly) only adds refusals.
+    let b12 = std::fs::read_to_string(dir.join("B12_opt_in_fn_param_direct.bork")).unwrap();
+    let (tcx_b, bodies_b) = build(&b12);
+    let (sums_b, _) = Summaries::of_checked(&bodies_b, &tcx_b).expect("B12 certifies");
+    let (_, base_e2d) = run_e2d(&bodies_b, &tcx_b, &sums_b);
+    assert!(base_e2d.is_empty(), "B12 must pass with whole_ret: {base_e2d:?}");
+    let dropped_b = sums_b.clone();
+    dropped_b.envs.borrow_mut().drop_d9_props(false, true);
+    let (_, drop_e2d) = run_e2d(&bodies_b, &tcx_b, &dropped_b);
+    assert!(!drop_e2d.is_empty(), "dropping whole_ret must refuse B12");
 }

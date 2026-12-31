@@ -1,0 +1,16 @@
+class N { id: i32 }
+enum EF { A(f: () -> i32), Z }
+fun ide<T>(x: T): T { return x }
+fun mkx(k: i32): EF { return EF.A(move (k) { -> k }) }
+fun mkq(): () -> i32 {
+ val x = mkx(5)
+ return move (x) { -> when (ide(x)) { EF.A(f) => { f() }
+ EF.Z => { 0 } } } }
+fun main(): i32 {
+ var q: () -> i32 = { -> 1 }
+ if (true) { val g = mkq()
+ q = move g }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+ return q() }

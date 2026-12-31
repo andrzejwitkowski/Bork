@@ -1,6 +1,3 @@
-// diag: `t` is freed before the value that stores it
-// at: E.A(move (t) { -> t() })
-// #573 PR 1 (Option A): TEMPORARY precision loss (tracked in #566 as separate PR 1 entry; PR 4 must restore acceptance with exit 5).
 class N { id: i32 }
 class Holder { n: N }
 class H { cb: () -> i32 }

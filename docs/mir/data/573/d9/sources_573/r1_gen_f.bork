@@ -1,0 +1,12 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun gm<T>(o: N, t: T): () -> i32 { return move (o) { -> o.id } }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        val n = N(5)
+        h.cb = gm(n, 1)
+    }
+    return h.cb()
+}

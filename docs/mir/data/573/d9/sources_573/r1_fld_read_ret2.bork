@@ -1,0 +1,13 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun get(u: H): () -> i32 { return u.cb }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        val k = 5
+        val u = H(move (k) { -> k })
+        h.cb = get(u)
+    }
+    return h.cb()
+}

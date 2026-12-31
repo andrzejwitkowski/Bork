@@ -1,0 +1,7 @@
+class N { id: i32 }
+class H { cb: () -> i32 }
+fun mk(k: i32): () -> i32 { return move (k) { -> k } }
+fun mkh(k: i32): H { return H(mk(k)) }
+fun main(): i32 {
+ val h = mkh(5)
+ return h.cb() }

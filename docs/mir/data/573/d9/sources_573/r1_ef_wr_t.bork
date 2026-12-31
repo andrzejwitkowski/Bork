@@ -1,6 +1,3 @@
-// diag: `t` is freed before the value that stores it
-// at: E.A(move (t) { -> t() })
-// #573 PR 1 (Option A): confirmed UAF (-6, UnusedInPool) closed early by copied_payload_sites; PR 4 must keep this safe.
 class N { id: i32 }
 class Holder { n: N }
 class H { cb: () -> i32 }

@@ -1,0 +1,16 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+enum E { A(f: () -> i32), Z }
+fun ide<T>(x: T): T { return x }
+fun m1(o: N): () -> i32 { return move (o) { -> o.id } }
+fun m2(o: N): () -> i32 { return m1(o) }
+fun main(): i32 {
+    var e = E.Z
+    if (true) {
+        val n = N(5)
+        e = E.A(m2(n))
+    }
+    return when (ide(move e)) { E.A(f) => { f() }
+        E.Z => { 0 } }
+}

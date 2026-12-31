@@ -1,0 +1,10 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun mk(): H { val n = N(5)
+    val w = Holder(n)
+    return mk2(w) }
+fun mk2(w: Holder): H { return H(m(w)) }
+fun m(w: Holder): () -> i32 { return move (w) { -> w.n.id } }
+fun main(): i32 { val h = mk()
+    return h.cb() }

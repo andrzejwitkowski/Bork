@@ -1550,6 +1550,22 @@ fn copied_payload_sites(body: &Body, tcx: &TyCtx, oa_blocks: &[usize]) -> HashSe
                         continue;
                     }
                 }
+                // In neutral MIR, non-nullable user enum payloads lack `CopyInto` until `mir::plan` runs;
+                // defer clean non-`ByAddress` stores into `owner.field` to executable-MIR `Envs` (`#573` `ef_in_t`/`ef_wr_t`).
+                Some(Does::Hands { to: d, from: p, how: How::Use | How::Move })
+                    if !d.is_bare()
+                        && p.is_bare()
+                        && st.slots.contains_key(&p.local)
+                        && !body.local(p.local).is_some_and(|l| tcx.is_nullable(l.ty)) =>
+                {
+                    let id = st.slots[&p.local];
+                    if d.local == st.cands[id].owner && st.cands[id].alive {
+                        st.cands[id].copied = true;
+                    } else {
+                        st.cands[id].alive = false;
+                    }
+                    continue;
+                }
                 _ => {}
             }
             // Capture copyability before `def` clears `d.local` (handles self-copy `x = copy x`).
@@ -2171,6 +2187,21 @@ mod tests {
         let cross_use = vec![clos(Local(2), vec![CaptureMode::InPlace], base_cap, Local(1)), alloc_opt(Local(3)), store_opt(Local(3), Local(2)), copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1)))];
         let bb1 = Block { stmts: vec![st(StmtKind::Assign(Place::local(Local(6)), Rvalue::Use(Operand::Copy(Place::local(Local(2))))))], term: Some(Terminator { span: Span::default(), node: None, kind: TermKind::Return, region: RegionId(0) }) };
         assert!(!run(cross_use, vec![bb1], (0, 0)), "cross-block alias use");
+        // 11. Non-nullable user enum stored directly into a DIFFERENT owner's field: NOT accepted.
+        let wrong_owner_body = payload_fixture(
+            unit_ty,
+            fn_ty,
+            obj_ty, // non-nullable placeholder slot type for `!tcx.is_nullable`
+            obj_ty,
+            vec![
+                clos(Local(2), vec![CaptureMode::InPlace], vec![Operand::Move(Place::local(Local(5)))], Local(1)),
+                StmtKind::Alloc { dst: Place::local(Local(3)), kind: AllocKind::EnumSlot { enum_name: "E".into(), variant: 0 }, arena: ArenaTarget::ObjectArena(Local(1)) },
+                store_opt(Local(3), Local(2)),
+                StmtKind::Assign(Place { local: Local(5), proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(Local(3))))),
+            ],
+            vec![],
+        );
+        assert!(!copied_payload_sites(&wrong_owner_body, &tcx, &[0]).contains(&(0, 0)), "wrong owner direct enum store");
     }
 
     /// Invariant: removing the blanket `CopyInto` skip in Rule 3 refuses both a `ByAddress` closure (whose

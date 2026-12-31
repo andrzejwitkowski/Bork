@@ -1,0 +1,9 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun a(k: i32, d: i32): () -> i32 { if (d > 0) { return a(k, d - 1) }
+    return move (k) { -> k } }
+fun main(): i32 {
+    val c = a(5, 2)
+    return c()
+}

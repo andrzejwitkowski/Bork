@@ -1,0 +1,12 @@
+class N { id: i32 }
+class M { n: N }
+fun main(): i32 {
+ var q: () -> i32 = { -> 1 }
+ val x: M? = if (true) { Some(M(N(5))) } else { None }
+ if (true) {
+ val g = move (x) { -> if val y = x { y.n.id } else { 0 } }
+ q = move g }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+ return q() }

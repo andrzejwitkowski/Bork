@@ -1,0 +1,14 @@
+class N { id: i32 }
+class H { cb: () -> i32 }
+fun mk(o: N): () -> i32 { return move (o) { -> o.id } }
+fun mkh(o: N): H { return H(mk(o)) }
+fun main(): i32 {
+ var q: ArenaRef<H> = None
+ if (true) {
+ val n = N(5)
+ val h = mkh(n)
+ q = h }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+ return if val x = q { x.cb() } else { 0 } }

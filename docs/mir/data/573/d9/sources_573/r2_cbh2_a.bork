@@ -1,0 +1,25 @@
+enum E { A(f: H), Z }
+enum EI { P(n: i32), Q }
+enum ES { P(n: String), Q }
+class H { cb: () -> i32 }
+class HH { h: H }
+class L { link: ArenaRef<N> }
+class M { n: N }
+class MM { m: M }
+class MS { s: String }
+class N { id: i32 }
+fun mk(): FnMut(i32) -> i32 {
+    var h = H({ -> 1 })
+    return move (h) { i -> val r = h.cb()
+        val t: () -> i32 = move (i) { -> i }
+        h.cb = move (t) { -> t() }
+        r }
+}
+fun main(): i32 {
+    var q = mk()
+    val a = q(5)
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+    return q(3)
+}

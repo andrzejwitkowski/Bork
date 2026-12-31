@@ -1,0 +1,84 @@
+# D9 / D11 Measurements (#573 PR 4/5)
+
+Base (historical cumulative): `09077342` (after #620)
+Previous stage (`r3`): `50badcd3` (after #628, PR 3/5)
+Variant `noa2`: PR 4 with `may_extend` / `unextendable_root_region` disabled
+Variant `nob2`: PR 4 with `compute_whole_rets` disabled (always empty)
+Variant `nob2i`: PR 4 with `compute_whole_rets` restricted to active bodies only (no inert bodies)
+Variant `k`: final PR 4 (E2D + N12 + D9 A2 + D9 B2 + `unextendable_root_region` `ObjectArena`/`Home`/`Fresh` fix + `ef_in_t` recovery, legacy removed)
+
+Struct sizes (release, `--cfg e0_plain`):
+- `size_of::<S>()`: `1608 B` (down from `1664 B` on `50badcd3`; budget `<= 1656 B`)
+- `size_of::<Envs>()`: `56 B` (unchanged)
+- `size_of::<EnvContract>()`: `128 B` (up from `96 B` on `50badcd3`, adds `may_extend` + `whole_ret`)
+- `size_of::<BlockOut>()`: `352 B` (unchanged)
+
+## Binary SHA-256 hashes (release, `--cfg e0_plain`, `docs/mir/data/569/cost-build.sh`)
+
+```
+4fc0c5e75e52a8cc089397a051ef25fe09abc4347211d565cc68ba0d594f8029  cost-base
+4fc0c5e75e52a8cc089397a051ef25fe09abc4347211d565cc68ba0d594f8029  cost-again
+34f7762dec5a1fce2a45f67c68b8bb4dcbd1c60f6824506d3d0226865a3d1185  cost-r3
+4b9b1427b8ec5ad4a3c62cdfd4dedd51394d225e8de663aba9c1b1b4641ef7f1  cost-noa2
+b99857f98a67c3694e761c66c6e53c2bf71187a04ad44bce99ccbb5a7c013337  cost-nob2
+17a991a4708a0c86efdf0720c3d4c24d40197f1184799ecdde93f5186dbd56a8  cost-nob2i
+312a80121b0607491a9e7c6782d6c3aad1178844992a684302bdc4380986a907  cost-k
+```
+
+## Final `docs/mir/data/569/cost.py` (5 rounds, `E0=docs/mir/data/569`, `scripts/guarded.sh bench`)
+
+```
+input              base ms     A/A       r3        k     k/r3   peak MB base, r3, k
+corpus0            104.308   +0.4%    -1.1%    -2.9%    -1.8%   17, 17, 18  held
+chain4000          253.541   -2.0%    +3.5%    -0.1%    -3.5%   43, 44, 44  held
+self1000           111.866   -1.2%    +4.2%    +0.7%    -3.4%   21, 21, 21  held
+shared41            17.470   +0.1%    +4.2%    +4.4%    +0.2%   22, 22, 22  held (base: reported only)
+shared41-chain       9.193   +0.4%    +4.2%    +4.0%    -0.2%   12, 13, 13  held (base: reported only)
+captures            31.449   -1.4%    +1.0%    +0.8%    -0.2%   10, 11, 11  held (base: reported only)
+COST_PY_EXIT=0
+```
+
+## Separate A2 (`may_extend`) and B2 (`whole_ret`, active vs inert) cost breakdown (same 5-round run)
+
+```
+input                base       r3     noa2     nob2    nob2i        k   k/noa2   b2a/b2    k/b2a   k/nob2  peak(nob2,nob2i,k)
+corpus0           104.308  103.152  103.056  101.117  102.975  101.305   -1.70%   +1.84%   -1.62%   +0.19%  17.5,17.5,17.5
+chain4000         253.541  262.491  259.591  253.835  254.743  253.341   -2.41%   +0.36%   -0.55%   -0.19%  43.4,43.6,43.6
+self1000          111.866  116.616  117.565  113.092  115.053  112.674   -4.16%   +1.73%   -2.07%   -0.37%  21.2,21.2,21.2
+shared41           17.470   18.201   18.356   18.300   18.252   18.247   -0.60%   -0.26%   -0.03%   -0.29%  22.2,22.3,22.3
+shared41-chain      9.193    9.578    9.675    9.604    9.653    9.563   -1.15%   +0.51%   -0.93%   -0.42%  12.7,12.7,12.8
+captures           31.449   31.750   31.788   32.053   31.873   31.687   -0.32%   -0.56%   -0.58%   -1.14%  11.0,11.1,11.1
+```
+
+Earlier A2 isolation run (prior to the cold-path `unextendable_root_region` fix, 5 rounds, `COST_PY_EXIT=0`):
+```
+input                base       r3     noa2        k   k/noa2  peak MB (noa2, k)
+corpus0           104.475  101.499  101.582  101.742   +0.16%  17.6, 17.5
+chain4000         252.922  261.349  252.324  254.869   +1.01%  43.6, 43.6
+self1000          113.890  118.217  113.550  112.994   -0.49%  21.1, 21.2
+shared41           17.391   18.482   18.453   18.267   -1.01%  22.2, 22.4
+shared41-chain      9.169    9.714    9.636    9.629   -0.08%  12.8, 12.8
+captures           31.335   31.844   31.635   31.625   -0.03%  11.0, 11.1
+```
+
+Note: `cost-noa2` was built before the cold-path `unextendable_root_region` edit (which runs only on frozen E2D failures, never on passing benchmark programs).
+
+## Solver activity per single pass (release `cost-stats` instrumentation)
+
+```
+input            bodies  active  inert  reruns  rounds  whole_rets (inert)
+corpus0             410      84    326       0       0          22 (17)
+chain4000          4000       0   4000       0       0           0 (0)
+self1000           1000       0   1000       0       0           0 (0)
+shared41             43       1     42       0       0           0 (0)
+shared41-chain       42       1     41       0       0           0 (0)
+captures             92      39     53       0       0           0 (0)
+```
+
+## Corpus diff (`docs/mir/data/533/corpus.py`, 1246 files)
+
+- `50badcd3`: 1246 files, 776 with MIR
+- `pr4`:      1246 files, 777 with MIR
+- Diffs (2):
+  - `tests/fixtures/closure_writes/ef_in_t.bork`: `rc=1` (FE `ownership`) -> `rc=0` (valid MIR, exit 5, clean audit across all 4 GC modes)
+  - `tests/fixtures/closure_writes_refused/ef_wr_t.bork`: `rc=1` (FE `ownership`) -> `rc=1` (`codegen` `EnvLifetime`, `note: the closure environment cannot outlive \`h\``)

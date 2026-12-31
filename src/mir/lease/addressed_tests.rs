@@ -1091,6 +1091,7 @@ fun main(): i32 { return writer() }\n";
         read_only_captures: base.read_only_captures.clone(),
         views: base.views.clone(),
         sigs: base.sigs.clone(),
+        envs: std::cell::RefCell::new(base.envs.borrow().reset()),
         ..Summaries::default()
     };
     effect_only.adapts.insert(cl.as_str(), BTreeSet::new());
@@ -1104,6 +1105,7 @@ fun main(): i32 { return writer() }\n";
     assert!(!ok_recomp, "uncovered writes on recomputed path must trigger rollback");
 
     // 2. Reused path (`phase_b` carries `Targets({})` with empty `found`/`adapts` so `can_reuse` returns true).
+    *effect_only.envs.borrow_mut() = base.envs.borrow().reset();
     let cl_run = run_with(cl_body, &tcx, None, &effect_only, false).expect("certifies");
     assert_eq!(cl_run.5.get(&0), Some(&CaptureWrite::Targets(BTreeSet::new())));
     let pb = BTreeMap::from([(cl.clone(), (cl_run, false))]);
@@ -1111,6 +1113,7 @@ fun main(): i32 { return writer() }\n";
     assert!(!ok_reused, "can_reuse must not bypass Phase C closure_writes coverage check");
 
     // 3. Matching contract succeeds.
+    *effect_only.envs.borrow_mut() = base.envs.borrow().reset();
     let (_, ok_match) = build_final_summaries(&sccs, &unique, &closure_bodies, &tcx, &effect_only, &empty_fields, &empty_sink, &base.closure_writes, Some(&pb)).expect("certifies");
     assert!(ok_match, "matching closure_writes contract must stay verified");
 }
@@ -1661,25 +1664,62 @@ fun main(): i32 {\n\
     let sums = Summaries::of(&bodies, &tcx);
     let mk = body_named(&bodies, "mk");
 
-    // 1. Legacy `into_parts()` and `run_with()` retain return-path EnvLifetime findings.
+    // 1. Legacy `into_parts()` and `run_with()` retain EnvLifetime findings (now judged directly at the store).
     let (found_parts, _) = run_certified(mk, &tcx, None, &sums, false, false, false).expect("certifies").into_parts();
     assert!(
-        found_parts.iter().any(|(_, _, m)| m.contains("Conf: a closure environment from a local region is returned")),
+        found_parts.iter().any(|(_, _, m)| m.contains("E2D short: field store")),
         "into_parts must not drop EnvLifetime: {found_parts:?}"
     );
     let (found_run, ..) = run_with(mk, &tcx, None, &sums, false).expect("certifies");
     assert!(
-        found_run.iter().any(|(_, _, m)| m.contains("Conf: a closure environment from a local region is returned")),
+        found_run.iter().any(|(_, _, m)| m.contains("E2D short: field store")),
         "run_with must not drop EnvLifetime: {found_run:?}"
     );
 
     // 2. Phase B/C must not publish contracts from an unverified body, and Phase C rollback must clear Phase B premises.
-    assert!(certify::rollbacks() > 0, "EnvLifetime failure in Phase C must preserve rollback");
-    assert!(sums.ret_in_sink.is_empty(), "rollback must clear Phase B ret_in_sink premise: {:?}", sums.ret_in_sink);
-    assert!(!sums.field_preserving.contains("mk"));
-    assert!(!sums.cap_results.contains_key("mk"));
-    assert!(!sums.effects.contains_key("mk"));
-    assert!(!sums.field_effects.contains_key("mk"));
+    let rb_src = "\
+class N { id: i32 }\n\
+class H { x: i32 }\n\
+fun ok_sink(): H { return H(0) }\n\
+fun bad(): i32 {\n\
+    val a: ArenaRef<N> = N(1)\n\
+    return if val x = a { x.id } else { 0 }\n\
+}\n\
+fun main(): i32 {\n\
+    val s = ok_sink()\n\
+    return bad() + s.x\n\
+}\n";
+    let (tcx_r, mut bodies_r) = program_bodies(rb_src);
+    let bad_b = bodies_r.iter_mut().find(|b| b.name == "bad").unwrap();
+    let n_arena = bad_b
+        .blocks
+        .iter()
+        .flat_map(|b| &b.stmts)
+        .find_map(|s| match &s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { class }, arena: ArenaTarget::Fresh(n), .. } if class == "N" => Some(Local(*n)),
+            _ => None,
+        })
+        .expect("N arena");
+    for s in bad_b.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+        if let StmtKind::ArenaCreateDynamic { dst, scoped, .. } = &mut s.kind {
+            if *dst == n_arena {
+                *scoped = true;
+            }
+        }
+        if let StmtKind::RegisterStrongRoot { arena: a, owner, .. } = &mut s.kind {
+            if *a == n_arena {
+                *owner = ArenaTarget::Root;
+            }
+        }
+    }
+    certify::rollbacks_reset();
+    let sums_r = Summaries::of(&bodies_r, &tcx_r);
+    assert!(certify::rollbacks() > 0, "failure in Phase C must preserve rollback");
+    assert!(sums_r.ret_in_sink.is_empty(), "rollback must clear Phase B ret_in_sink premise: {:?}", sums_r.ret_in_sink);
+    assert!(!sums_r.field_preserving.contains("bad"));
+    assert!(!sums_r.cap_results.contains_key("bad"));
+    assert!(!sums_r.effects.contains_key("bad"));
+    assert!(!sums_r.field_effects.contains_key("bad"));
 
     // 3. `LocallyChecked::into_parts()` also retains EnvLifetime from `addressed.rs` caller-variable store.
     let addr_src = "\
@@ -1708,7 +1748,7 @@ fun main(): i32 {\n\
     let cl_a = bodies_a.iter().find(|b| b.name.starts_with("main$closure") && b.env_modes.contains(&crate::hir::CaptureMode::ByAddress)).unwrap();
     let (found_a, _) = run_certified(cl_a, &tcx_a, None, &sums_a, false, false, false).expect("certifies").into_parts();
     assert!(
-        found_a.iter().any(|(_, _, m)| m.contains("Conf: a closure environment from a local region is stored in")),
+        found_a.iter().any(|(_, _, m)| m.contains("E2D short: left in captured _1")),
         "into_parts must retain addressed EnvLifetime: {found_a:?}"
     );
 }

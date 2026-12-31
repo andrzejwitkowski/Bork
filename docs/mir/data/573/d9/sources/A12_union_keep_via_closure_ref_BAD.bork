@@ -1,0 +1,19 @@
+class N { id: i32 }
+class H { cb: () -> i32 }
+fun main(): i32 {
+ var q: ArenaRef<H> = None
+ if (true) {
+ var h = H({ -> 1 })
+ val stash: (&rw H, N) -> i32 = { x, o -> q = x
+ 0 }
+ val p: (&rw H, N) -> i32 = { x, o -> x.cb = move (o) { -> o.id }
+ 0 }
+ var fp = p
+ val top = N(5)
+ val u = fp(&rw h, top)
+ fp = stash
+ val v = fp(&rw h, top) }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+ return if val x = q { x.cb() } else { 0 } }

@@ -1,0 +1,15 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+class HH { h: H }
+fun mk(o: N): H { return H(move (o) { -> o.id }) }
+fun mk2(o: N): H { return mk(o) }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        val n = N(5)
+        val u = mk2(n)
+        h.cb = u.cb
+    }
+    return h.cb()
+}

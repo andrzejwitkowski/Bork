@@ -79,7 +79,7 @@ fn env_lifetime_emits_diagnostic_without_internal_error_and_blocks_lowering() {
         assert!(rej.errors[0].note.is_some(), "{label}: expected note");
         let sp = rej.span.expect("env lifetime rejection must carry a source span");
         assert!(sp.start < sp.end && sp.end <= src.len(), "{label}: span out of bounds: {sp:?}");
-        assert!(line_of(src, sp).contains("return h.f"), "{label}: unexpected line {:?} for {sp:?}", line_of(src, sp));
+        assert!(line_of(src, sp).contains("h.f = t.f"), "{label}: unexpected line {:?} for {sp:?}", line_of(src, sp));
 
         #[cfg(feature = "codegen")]
         {
@@ -149,7 +149,7 @@ fn env_lifetime_emits_diagnostic_without_internal_error_and_blocks_lowering() {
     let diags_utf8 = crate::mir::emit::emit_mir_with_source(&checked_utf8, Some(&utf8_src)).err().expect("utf8 reject");
     let sp_utf8 = diags_utf8[0].span.expect("utf8 span");
     assert!(utf8_src.is_char_boundary(sp_utf8.start) && utf8_src.is_char_boundary(sp_utf8.end), "{sp_utf8:?}");
-    assert!(line_of(&utf8_src, sp_utf8).contains("return h.f"), "{:?}", line_of(&utf8_src, sp_utf8));
+    assert!(line_of(&utf8_src, sp_utf8).contains("h.f = t.f"), "{:?}", line_of(&utf8_src, sp_utf8));
 }
 
 #[test]

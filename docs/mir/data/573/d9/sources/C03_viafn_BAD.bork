@@ -1,0 +1,14 @@
+class N { id: i32 }
+fun main(): i32 {
+ var q: FnMut(i32) -> i32 = { i -> i }
+ if (true) {
+ var o: N? = None
+ var g: FnMut(i32) -> i32 = move (o) { i -> val r = if val x = o { x.id } else { 0 }
+ o = Some(N(i))
+ r }
+ val a = g(5)
+ q = move g }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+ return q(3) }

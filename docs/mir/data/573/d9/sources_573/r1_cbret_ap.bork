@@ -1,0 +1,13 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun ap(o: N, p: (N) -> H): H { return p(o) }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    val p: (N) -> H = { o -> H(move (o) { -> o.id }) }
+    if (true) {
+        val n = N(5)
+        h.cb = ap(n, p).cb
+    }
+    return h.cb()
+}

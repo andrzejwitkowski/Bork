@@ -1,0 +1,14 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        var s = Vec::<ArenaRef<N>>()
+        val r: ArenaRef<N> = N(5)
+        s.push(r)
+        h.cb = move (s) { -> val x = s[0]
+            if val y = x { y.id } else { 0 } }
+    }
+    return h.cb()
+}

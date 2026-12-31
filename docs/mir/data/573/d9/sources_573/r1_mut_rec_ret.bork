@@ -1,0 +1,14 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun a(o: N, d: i32): () -> i32 { if (d > 0) { return b(o, d - 1) }
+    return move (o) { -> o.id } }
+fun b(o: N, d: i32): () -> i32 { return a(o, d) }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        val n = N(5)
+        h.cb = a(n, 2)
+    }
+    return h.cb()
+}

@@ -1,0 +1,28 @@
+enum E { A(f: H), Z }
+enum EI { P(n: i32), Q }
+enum ES { P(n: String), Q }
+class H { cb: () -> i32 }
+class HH { h: H }
+class L { link: ArenaRef<N> }
+class M { n: N }
+class MM { m: M }
+class MS { s: String }
+class N { id: i32 }
+fun mk(): FnMut(i32) -> i32 {
+    var o: L? = None
+    return move (o) { i -> val r = if val x = o { if val y = x.link { y.id } else { 0 } } else { 0 }
+        o = Some(L(N(i)))
+        r }
+}
+fun main(): i32 {
+    var q: FnMut(i32) -> i32 = { i -> i }
+    if (true) {
+        var g = mk()
+        val a = g(5)
+        q = move g
+    }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+    return q(3)
+}

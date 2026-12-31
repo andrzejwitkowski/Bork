@@ -1,0 +1,15 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var v = Vec::<() -> i32>()
+    val g = { ->
+        val n = N(5)
+        val w = Holder(n)
+        val t: () -> i32 = move (w) { -> w.n.id }
+        v.push(move (t) { -> t() })
+    }
+    g()
+    val c = v[0]
+    return c()
+}

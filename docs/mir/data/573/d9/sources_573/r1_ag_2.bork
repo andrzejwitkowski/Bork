@@ -1,0 +1,13 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        val k = 5
+        val a = H(move (k) { -> k })
+        val u: ArenaRef<H> = a
+        if val x = u { h.cb = x.cb }
+    }
+    return h.cb()
+}

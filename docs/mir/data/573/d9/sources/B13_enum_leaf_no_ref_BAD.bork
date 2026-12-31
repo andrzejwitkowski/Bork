@@ -1,0 +1,15 @@
+class N { id: i32 }
+enum EN { A(n: N), Z }
+fun mkx(): EN { return EN.A(N(5)) }
+fun mkq(): () -> i32 {
+ val x = mkx()
+ return move (x) { -> when (x) { EN.A(n) => { n.id }
+ EN.Z => { 0 } } } }
+fun main(): i32 {
+ var q: () -> i32 = { -> 1 }
+ if (true) { val g = mkq()
+ q = move g }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+ return q() }

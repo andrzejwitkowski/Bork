@@ -1,0 +1,19 @@
+// #573 PR 4: confirmed UAF (-6, UnusedInPool) deferred past neutral MIR `escape::check` and refused by executable-MIR `Envs` (`VerifyKind::EnvLifetime`).
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+enum E { A(f: () -> i32), Z }
+fun ide<T>(x: T): T { return x }
+class EH { e: E }
+fun main(): i32 {
+    var h = EH(E.Z)
+    val g = { ->
+        val n = N(5)
+        val w = Holder(n)
+        val t: () -> i32 = move (w) { -> w.n.id }
+        h.e = E.A(move (t) { -> t() })
+    }
+    g()
+    return when (ide(h.e)) { E.A(f) => { f() }
+        E.Z => { 0 } }
+}

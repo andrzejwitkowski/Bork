@@ -1,0 +1,14 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun put2(h: &rw H, u: &Vec<() -> i32>) { h.cb = u[0] }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    if (true) {
+        val k = 5
+        var u = Vec::<() -> i32>()
+        u.push(move (k) { -> k })
+        put2(&rw h, &u)
+    }
+    return h.cb()
+}

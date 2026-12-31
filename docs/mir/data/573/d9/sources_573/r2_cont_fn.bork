@@ -1,0 +1,25 @@
+enum E { A(f: H), Z }
+enum EI { P(n: i32), Q }
+enum ES { P(n: String), Q }
+class H { cb: () -> i32 }
+class HH { h: H }
+class L { link: ArenaRef<N> }
+class M { n: N }
+class MM { m: M }
+class MS { s: String }
+class N { id: i32 }
+fun setn(m: &rw M, o: N) { m.n = move o }
+fun wrap(m: M): () -> i32 { return move (m) { -> m.n.id } }
+fun main(): i32 {
+    var top = H({ -> 1 })
+    if (true) {
+        var m = M(N(1))
+        val o = N(5)
+        setn(&rw m, move o)
+        top.cb = wrap(move m)
+    }
+    var z = 0
+    while (z < 50) { val junk = N(z + 1000)
+        z = z + junk.id - junk.id + 1 }
+    return top.cb()
+}

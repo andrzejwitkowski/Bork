@@ -1,0 +1,14 @@
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+fun main(): i32 {
+    var h = H({ -> 1 })
+    val p: (&rw H, N) -> i32 = { q, o -> q.cb = move (o) { -> o.id }
+        0 }
+    val rd: (&rw H, N) -> i32 = { q, o -> o.id }
+    val top = N(5)
+    val u = p(&rw h, top)
+    if (true) { val n = N(6)
+        val x = rd(&rw h, n) }
+    return h.cb()
+}

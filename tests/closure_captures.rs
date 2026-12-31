@@ -850,7 +850,7 @@ fn with_env_arena(name: &str, body: &str, nth: usize, arena: impl Fn(&bork::mir:
 }
 
 fn refused_for_the_home(errors: &[String]) {
-    assert!(errors.iter().any(|e| e.contains("env home:")), "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("E2D ") || e.contains("Conf: a closure environment")), "{errors:?}");
 }
 
 #[test]
@@ -870,21 +870,25 @@ fn an_environment_left_in_the_closures_own_region_is_refused() {
 #[test]
 fn a_literal_assigned_straight_to_a_captured_variable_is_refused_outside_its_arena() {
     use bork::mir::{ArenaTarget, Rvalue, StmtKind};
-    // The builder goes through a temporary; the verifier does not rely on that.
+    // The builder goes through a temporary; redirect the literal straight into `x` and drop the dead copy from `old`.
     let errors = verify_mutated(&closure_writes("two_homes"), |bodies| {
         let b = bodies.iter_mut().find(|b| b.name == "main$closure4").unwrap();
-        let (dst, arena) = b
-            .blocks
-            .iter_mut()
-            .flat_map(|k| &mut k.stmts)
-            .find_map(|s| match &mut s.kind {
-                StmtKind::Assign(dst, Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => Some((dst, arena)),
-                _ => None,
-            })
+        let stmts = &mut b.blocks[0].stmts;
+        let idx = stmts
+            .iter()
+            .position(|s| matches!(&s.kind, StmtKind::Assign(_, Rvalue::Closure { captures, .. }) if !captures.is_empty()))
             .expect("a closure literal with captures");
-        let ArenaTarget::Home(x) = *arena else { panic!("the literal is not homed: {arena:?}") };
-        dst.local = x;
-        *arena = ArenaTarget::Current;
+        let (old, x) = {
+            let StmtKind::Assign(dst, Rvalue::Closure { arena, .. }) = &mut stmts[idx].kind else { unreachable!() };
+            let ArenaTarget::Home(x) = *arena else { panic!("the literal is not homed: {arena:?}") };
+            let old = dst.local;
+            dst.local = x;
+            *arena = ArenaTarget::Current;
+            (old, x)
+        };
+        if let Some(copy_idx) = stmts.iter().position(|s| matches!(&s.kind, StmtKind::Assign(d, Rvalue::Use(Operand::Copy(s) | Operand::Move(s))) if d.local == x && s.local == old)) {
+            stmts.remove(copy_idx);
+        }
     });
     refused_for_the_home(&errors);
 }
@@ -909,10 +913,11 @@ fn the_home_of_another_captured_variable_is_refused() {
 
 #[test]
 fn the_home_of_a_variable_that_is_not_captured_is_refused() {
-    refused_for_the_home(&with_env_arena("callable", "main", 0, |body| {
+    let errors = with_env_arena("callable", "main", 0, |body| {
         let own = body.locals.iter().position(|d| d.name.as_deref() == Some("cb")).unwrap();
         bork::mir::ArenaTarget::Home(bork::mir::Local(own as u32))
-    }));
+    });
+    assert!(errors.iter().any(|e| e.contains("env home:")), "{errors:?}");
 }
 
 use bork::mir::{ArenaTarget, BlockId, Body, Local, Operand, Place, Rvalue, Statement, StmtKind, TermKind, Terminator};
@@ -985,8 +990,10 @@ fn dst(s: &Statement) -> Place {
 const A: Local = Local(1);
 const B: Local = Local(2);
 
-fn wrong_arenas() -> [ArenaTarget; 3] {
-    [ArenaTarget::Current, ArenaTarget::Region(bork::mir::RegionId(0)), ArenaTarget::Home(B)]
+// D4: in `two_objects`, `a` and `b` share the same outer region, so `Home(B)` is valid by `outlives`
+// and is tested separately in `d4_home_of_b_follows_outlives_for_var_and_field`.
+fn wrong_arenas() -> [ArenaTarget; 2] {
+    [ArenaTarget::Current, ArenaTarget::Region(bork::mir::RegionId(0))]
 }
 
 #[test]
@@ -1307,4 +1314,261 @@ fn a_move_in_a_loop_retains_no_more_than_the_literal() {
     let (moved, literal) = (growth("retain_moved", moved), growth("retain_literal", literal));
     assert!(literal > 0, "the literal's environments stay in the outer arena: {literal}");
     assert_eq!(moved, literal);
+}
+
+fn verify_whole_program_mutated(source: &str, edit: impl FnOnce(&mut [bork::mir::Body])) -> Result<(), bork::mir::safepoint::Rejected> {
+    let mut checked = bork::frontend::check(source);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = bork::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+    let mut bodies = bork::mir::build::build_program(&mono, &checked.tcx).unwrap();
+    edit(&mut bodies);
+    bork::mir::safepoint::verify_program(bodies, &checked.tcx).map(|_| ())
+}
+
+/// D4: `Home(B)` is judged by `outlives(home(b), home(a))` — accepted when `b` lives at least as long as `a`,
+/// refused when `b` lives in a shorter inner block, for both a variable and an object field.
+#[test]
+fn d4_home_of_b_follows_outlives_for_var_and_field() {
+    let var_src = |inner: bool| {
+        let (open, close) = if inner { ("if (true) {", "}") } else { ("", "") };
+        format!(
+            "fun main(): i32 {{\n\
+    var a: () -> i32 = {{ -> 1 }}\n\
+    val k = 5\n\
+    val m = 5\n\
+    {open}\n\
+        var b: () -> i32 = {{ -> 2 }}\n\
+        val g = {{\n ->\n\
+            a = move (k) {{ -> k }}\n\
+            b = move (m) {{ -> m }}\n\
+        }}\n\
+        g()\n\
+        val r = b()\n\
+    {close}\n\
+    return a()\n\
+}}\n"
+        )
+    };
+    let obj_src = |inner: bool| {
+        let (open, close) = if inner { ("if (true) {", "}") } else { ("", "") };
+        format!(
+            "class H {{ cb: () -> i32 }}\n\
+fun main(): i32 {{\n\
+    var a = H({{ -> 1 }})\n\
+    val k = 5\n\
+    val m = 5\n\
+    {open}\n\
+        var b = H({{ -> 2 }})\n\
+        val g = {{\n ->\n\
+            a = H(move (k) {{ -> k }})\n\
+            b = H(move (m) {{ -> m }})\n\
+        }}\n\
+        g()\n\
+        val r = b.cb()\n\
+    {close}\n\
+    return a.cb()\n\
+}}\n"
+        )
+    };
+    let redirect_first_home_to_b = |bodies: &mut [Body]| {
+        let w = bodies.iter_mut().find(|b| b.name.starts_with("main$closure") && b.env_modes.contains(&bork::hir::CaptureMode::ByAddress)).expect("writer");
+        let homes: Vec<Local> = w
+            .blocks
+            .iter()
+            .flat_map(|k| &k.stmts)
+            .filter_map(|s| match &s.kind {
+                StmtKind::Assign(_, Rvalue::Closure { captures, arena: ArenaTarget::Home(x), .. }) if !captures.is_empty() => Some(*x),
+                StmtKind::Alloc { arena: ArenaTarget::Home(x), .. } => Some(*x),
+                _ => None,
+            })
+            .collect();
+        let first = homes[0];
+        let second = homes.into_iter().find(|&x| x != first).expect("second home");
+        let mut changed = false;
+        for s in w.blocks.iter_mut().flat_map(|k| &mut k.stmts) {
+            if let StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) = &mut s.kind {
+                if !captures.is_empty() && *arena == ArenaTarget::Home(first) {
+                    *arena = ArenaTarget::Home(second);
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        assert!(changed, "must redirect first closure literal to Home(B)");
+    };
+    // Positive: `b` in same outer region -> `Home(B)` accepted for both var and obj.
+    assert!(verify_whole_program_mutated(&var_src(false).replace("{\n ->", "{ ->"), redirect_first_home_to_b).is_ok(), "D4 var outer");
+    assert!(verify_whole_program_mutated(&obj_src(false).replace("{\n ->", "{ ->"), redirect_first_home_to_b).is_ok(), "D4 obj outer");
+    // Negative: `b` in inner block -> `Home(B)` refused with EnvLifetime for both var and obj.
+    let err_var = verify_whole_program_mutated(&var_src(true).replace("{\n ->", "{ ->"), redirect_first_home_to_b).err().expect("D4 var inner must refuse");
+    assert!(err_var.is_env_lifetime_only(), "D4 var inner: {err_var:?}");
+    let err_obj = verify_whole_program_mutated(&obj_src(true).replace("{\n ->", "{ ->"), redirect_first_home_to_b).err().expect("D4 obj inner must refuse");
+    assert!(err_obj.is_env_lifetime_only(), "D4 obj inner: {err_obj:?}");
+}
+
+/// R9: replacing an object captured by address after closure creation invalidates `ObjectArena(h)` on edited MIR.
+#[test]
+fn r9_addressed_capture_replacement_refused_on_edited_mir() {
+    let src = "class H { cb: () -> i32 }\n\
+fun main(): i32 {\n\
+    var h = H({ -> 1 })\n\
+    val other = H({ -> 2 })\n\
+    val k = 5\n\
+    val g = { ->\n\
+        h.cb = move (k) { -> k }\n\
+    }\n\
+    g()\n\
+    return h.cb() + other.cb()\n\
+}\n";
+    assert!(verify_whole_program_mutated(src, |_| {}).is_ok());
+    let mut checked = bork::frontend::check(src);
+    assert!(checked.is_ok(), "{:?}", checked.diagnostics);
+    let (hir, report) = (checked.hir.take().unwrap(), checked.report.take().unwrap());
+    let mono = bork::mono::monomorphize(&hir, &mut checked.tcx, &report).unwrap();
+    let mut bodies = bork::mir::build::build_program(&mono, &checked.tcx).unwrap();
+    let w = bodies.iter_mut().find(|b| b.name.starts_with("main$closure") && b.env_modes.contains(&bork::hir::CaptureMode::ByAddress)).expect("writer");
+    let h = w.locals.iter().enumerate().find_map(|(i, d)| (d.name.as_deref() == Some("h")).then_some(Local(i as u32))).expect("h");
+    let tpl = w.blocks[0].stmts.iter().find(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))).unwrap().clone();
+    // R9: save `old_h = copy h` (caller's arena), replace `h` with a fresh `H` in `Current`,
+    // allocate closure in `ObjectArena(h)` (now `Current`), and store it into `old_h.cb` (caller's arena).
+    let old_h = another(w, h);
+    w.locals[old_h.0 as usize].kind = bork::mir::LocalKind::Temp;
+    let new_h = another(w, h);
+    w.locals[new_h.0 as usize].kind = bork::mir::LocalKind::Temp;
+    let save_old = with(&tpl, StmtKind::Assign(Place::local(old_h), Rvalue::Use(Operand::Copy(Place::local(h)))));
+    let alloc = with(&tpl, StmtKind::Alloc { dst: Place::local(new_h), kind: bork::mir::AllocKind::Object { class: "H".into() }, arena: ArenaTarget::Current });
+    let rebind = with(&tpl, StmtKind::Assign(Place::local(h), Rvalue::Use(Operand::Copy(Place::local(new_h)))));
+    for s in w.blocks[0].stmts.iter_mut() {
+        match &mut s.kind {
+            StmtKind::Assign(_, Rvalue::Closure { arena, .. }) => *arena = ArenaTarget::ObjectArena(h),
+            StmtKind::Assign(dst, _) if !dst.is_bare() && dst.local == h => dst.local = old_h,
+            _ => {}
+        }
+    }
+    let pos = w.blocks[0].stmts.iter().position(|s| matches!(s.kind, StmtKind::Assign(_, Rvalue::Closure { .. }))).unwrap();
+    w.blocks[0].stmts.splice(pos..pos, [save_old, alloc, rebind]);
+    let w_name = w.name.clone();
+    let sums = bork::mir::Summaries::of(&bodies, &checked.tcx);
+    let w_ref = bodies.iter().find(|b| b.name == w_name).unwrap();
+    let w_errs = bork::mir::verify::verify_with(w_ref, &checked.tcx, &sums);
+    assert!(
+        w_errs.iter().any(|e| e.kind == bork::mir::verify::VerifyKind::EnvLifetime),
+        "R9 writer must refuse ObjectArena(h) replacement with EnvLifetime: {w_errs:?}"
+    );
+    // Whole-program verification must also refuse (SP takes priority over EnvLifetime in `main`, per #628).
+    assert!(bork::mir::safepoint::verify_program(bodies, &checked.tcx).is_err(), "R9 whole program must be refused");
+}
+
+/// Edited MIR: `CopyInto` into an inner region (even with empty `moves`), literal in `Root` accepted,
+/// unread field store refused.
+#[test]
+fn edited_mir_env_lifetime_judgments() {
+    let late = "class H { cb: () -> i32 }\nfun mk(k: i32): H { return H(move (k) { -> k }) }\nfun main(): i32 {\n\
+    var c: () -> i32 = { -> 1 }\n\
+    val u = mk(5)\n\
+    if (true) {\n\
+        val t: () -> i32 = u.cb\n\
+        c = move t\n\
+    }\n\
+    return c()\n}\n";
+    let err = verify_whole_program_mutated(late, |bodies| {
+        for s in bodies.iter_mut().filter(|b| b.name == "main").flat_map(|b| &mut b.blocks).flat_map(|b| &mut b.stmts) {
+            if let StmtKind::CopyInto { arena, .. } = &mut s.kind {
+                *arena = ArenaTarget::Region(bork::mir::RegionId(1));
+            }
+        }
+    })
+    .err()
+    .expect("CopyInto into inner region must be refused");
+    assert!(err.is_env_lifetime_only(), "late CopyInto: {err:?}");
+
+    let root_src = "class H { cb: () -> i32 }\nfun main(): i32 {\n\
+    var h = H({ -> 1 })\n\
+    val k = 5\n\
+    if (true) {\n\
+        val f = move (k) { -> k }\n\
+        val z = f()\n\
+    }\n\
+    return h.cb()\n}\n";
+    assert!(verify_whole_program_mutated(root_src, |bodies| {
+        for s in bodies.iter_mut().filter(|b| b.name == "main").flat_map(|b| &mut b.blocks).flat_map(|b| &mut b.stmts) {
+            if let StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) = &mut s.kind {
+                if !captures.is_empty() {
+                    *arena = ArenaTarget::Root;
+                }
+            }
+        }
+    })
+    .is_ok(), "literal in Root must be accepted");
+}
+
+/// #573 PR 4: `ef_wr_t` (deferred past neutral MIR `escape::check` alongside `ef_in_t`) is refused by
+/// executable-MIR `Envs` (`VerifyKind::EnvLifetime`) because `mir::plan` leaves `E.A` in `object_arena(_1)`.
+#[test]
+fn ef_wr_t_is_refused_by_executable_env_lifetime() {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closure_writes_refused/ef_wr_t.bork");
+    let src = fs::read_to_string(&path).unwrap();
+    let err = verify_whole_program_mutated(&src, |_| {}).err().expect("ef_wr_t must be refused by verify_program");
+    assert!(err.is_env_lifetime_only(), "ef_wr_t must be EnvLifetime-only: {err:?}");
+    assert!(err.errors.iter().any(|e| e.note.as_deref().is_some_and(|n| n.contains("`h`"))), "expected note naming `h`: {err:?}");
+}
+
+/// #573 PR 4 (mutation 36): an invalid store into a captured variable is refused at the store itself,
+/// even when the variable is overwritten with a safe closure before `Return`.
+#[test]
+fn an_overwritten_store_into_a_captured_variable_is_still_refused_at_the_store() {
+    let src = "fun main(): i32 {\n\
+    var a: () -> i32 = { -> 1 }\n\
+    val k = 5\n\
+    val g = { ->\n\
+        a = { -> 2 }\n\
+        0\n\
+    }\n\
+    if (true) {\n\
+        a = move (k) { -> k }\n\
+        a = { -> 9 }\n\
+    }\n\
+    g()\n\
+    return a()\n}\n";
+    let err = verify_whole_program_mutated(src, |bodies| {
+        let m = bodies.iter_mut().find(|b| b.name == "main").expect("main");
+        for s in m.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+            if let StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) = &mut s.kind {
+                if !captures.is_empty() {
+                    *arena = ArenaTarget::Current;
+                }
+            }
+        }
+    })
+    .err()
+    .expect("overwritten invalid store must still be refused");
+    assert!(err.is_env_lifetime_only(), "{err:?}");
+    assert!(err.errors.iter().any(|e| e.message.contains("write of an exposed variable")), "{err:?}");
+}
+
+/// #573 PR 4 (mutation 46): overwriting a local holding a short-lived environment with a captureless closure
+/// replaces the old environment fact so storing the new closure into an outer variable passes.
+#[test]
+fn overwriting_a_local_env_with_a_captureless_closure_clears_the_old_env() {
+    let src = "fun main(): i32 {\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    val k = 5\n\
+    if (true) {\n\
+        var t: () -> i32 = move (k) { -> k }\n\
+        t = { -> 9 }\n\
+        cb = move t\n\
+    }\n\
+    return cb()\n}\n";
+    assert!(verify_whole_program_mutated(src, |bodies| {
+        let m = bodies.iter_mut().find(|b| b.name == "main").unwrap();
+        for s in m.blocks.iter_mut().flat_map(|b| &mut b.stmts) {
+            match &mut s.kind {
+                StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => *arena = ArenaTarget::Current,
+                StmtKind::CopyInto { arena, .. } => *arena = ArenaTarget::Current,
+                _ => {}
+            }
+        }
+    })
+    .is_ok(), "captureless overwrite must clear prior local env");
 }
