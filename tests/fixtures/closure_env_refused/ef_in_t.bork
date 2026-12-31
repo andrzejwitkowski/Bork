@@ -1,0 +1,20 @@
+// diag: `t` is freed before the value that stores it
+// at: E.A(move (t) { -> t() })
+// #573 PR 1 (Option A): TEMPORARY precision loss (tracked in #566 as separate PR 1 entry; PR 4 must restore acceptance with exit 5).
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+enum E { A(f: () -> i32), Z }
+fun ide<T>(x: T): T { return x }
+class EH { e: E }
+fun main(): i32 {
+    var h = EH(E.Z)
+    if (true) {
+        val n = N(5)
+        val w = Holder(n)
+        val t: () -> i32 = move (w) { -> w.n.id }
+        h.e = E.A(move (t) { -> t() })
+    }
+    return when (ide(h.e)) { E.A(f) => { f() }
+        E.Z => { 0 } }
+}

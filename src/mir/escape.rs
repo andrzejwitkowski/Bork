@@ -158,6 +158,9 @@ thread_local! {
     static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Makes [`Cx::facts`] read the statements backwards, for the order test.
     static BACKWARDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Calls to [`copied_payload_sites`] and statements it inspects, for the scaling tests.
+    static PAYLOAD_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PAYLOAD_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn step_counted() {
@@ -285,13 +288,17 @@ struct Cx<'a> {
     args: Vec<Local>,
     callees: HashMap<BlockId, Held>,
     made: HashMap<Obj, Made<'a>>,
+    /// `ObjectArena` closure sites provably copied (with copy glue) via an enum/`T?` `CopyInto` into the same owner arena.
+    copied_payload: HashSet<(u32, u32)>,
 }
 
 impl<'a> Cx<'a> {
     fn new(body: &'a Body, stores: &'a Stores, tcx: &'a TyCtx) -> Cx<'a> {
         let args = body.locals.iter().enumerate().filter(|(_, d)| d.kind == LocalKind::Arg).map(|(i, _)| Local(i as u32)).collect();
         let mut made = HashMap::new();
+        let mut oa_blocks = Vec::new();
         for (bi, block) in body.blocks.iter().enumerate() {
+            let mut has_oa = false;
             for (si, s) in block.stmts.iter().enumerate() {
                 let at = Obj::Site(bi as u32, si as u32);
                 match does(&s.kind) {
@@ -299,6 +306,7 @@ impl<'a> Cx<'a> {
                         made.insert(at, Made::Alloc(arena));
                     }
                     Some(Does::Closes { captures, arena, .. }) => {
+                        has_oa |= matches!(arena, ArenaTarget::ObjectArena(_));
                         made.insert(at, Made::Closure(arena, !captures.is_empty()));
                     }
                     Some(Does::Loads { to }) => {
@@ -307,6 +315,9 @@ impl<'a> Cx<'a> {
                     _ => {}
                 }
             }
+            if has_oa {
+                oa_blocks.push(bi);
+            }
             if let Some(Call { dest, hidden, .. }) = block.term.as_ref().and_then(|t| t.kind.invocation()) {
                 let callable = body.local(dest.local).is_some_and(|d| tcx.is_callable(d.ty));
                 for o in [Obj::Res(bi as u32), Obj::Content(bi as u32)] {
@@ -314,7 +325,8 @@ impl<'a> Cx<'a> {
                 }
             }
         }
-        Cx { body, tcx, stores, args, callees: callees_of(body), made }
+        let copied_payload = if oa_blocks.is_empty() { HashSet::new() } else { copied_payload_sites(body, tcx, &oa_blocks) };
+        Cx { body, tcx, stores, args, callees: callees_of(body), made, copied_payload }
     }
 
     /// What the argument `p` holds that a callee may write into: nothing through a read-only borrow. Not closure
@@ -475,7 +487,7 @@ impl<'a> Cx<'a> {
                             f.may(to.local, &site);
                             let caps: Vec<Option<Place>> = captures.iter().map(|c| c.place().cloned()).collect();
                             let into_obj = match arena {
-                                ArenaTarget::ObjectArena(l) if !into_payload(self.body, bi, si, to.local) => Some(*l),
+                                ArenaTarget::ObjectArena(l) if !self.copied_payload.contains(&(bi as u32, si as u32)) => Some(*l),
                                 _ => None,
                             };
                             for p in caps.iter().flatten() {
@@ -1233,13 +1245,10 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
                         bad.push((src.local, in_loop));
                     }
                 }
-                Some(Does::Closes { to, function, captures, arena }) => {
-                    if matches!(arena, ArenaTarget::ObjectArena(_)) && !into_payload(body, id.0 as usize, si, to.local) {
+                Some(Does::Closes { function, captures, arena, .. }) => {
+                    if matches!(arena, ArenaTarget::ObjectArena(_)) && !cx.copied_payload.contains(&(id.0, si as u32)) {
                         let env = judge.of(&Set::from([Obj::Site(id.0, si as u32)]), true);
                         for p in captures.iter().filter_map(Operand::place).filter(|p| place_ty(body, tcx, p).is_some_and(|t| tcx.is_callable(t))) {
-                            if p.is_bare() && matches!(last_def(block, si, p.local).and_then(does), Some(Does::Hands { how: How::CopyInto, .. })) {
-                                continue;
-                            }
                             if let Some(l) = violation(&env, &judge.of(&cx.val(&judge.f, p), false)) {
                                 bad.push((p.local, l));
                             }
@@ -1394,20 +1403,243 @@ pub fn check(body: &Body, stores: &Stores, tcx: &TyCtx) -> Vec<(Span, String)> {
     found
 }
 
-/// Whether the closure made at `si` reaches the payload of an enum or `T?` (also through a constructor), whose copy keeps what it captured.
-fn into_payload(body: &Body, bi: usize, si: usize, l: Local) -> bool {
-    let mut held = HashSet::from([l]);
-    for s in &body.blocks[bi].stmts[si + 1..] {
-        if let Some(Does::Hands { to: d, from: p, how: How::Use | How::Move }) = does(&s.kind) {
-            if p.is_bare() && held.contains(&p.local) {
-                if d.proj.iter().any(|x| matches!(x, Proj::Variant(_) | Proj::Some)) {
-                    return true;
-                }
-                held.insert(d.local);
+struct PayloadCand {
+    site: (u32, u32),
+    owner: Local,
+    slot: Option<Local>,
+    copied: bool,
+    alive: bool,
+    locals: Vec<Local>,
+}
+
+#[derive(Default)]
+struct PayloadState {
+    cands: Vec<PayloadCand>,
+    aliases: HashMap<Local, usize>,
+    slots: HashMap<Local, usize>,
+    fresh_slots: HashMap<Local, u32>,
+    owner_sites: HashMap<Local, Vec<usize>>,
+    copyable: HashSet<Local>,
+    active: Vec<usize>,
+}
+
+impl PayloadState {
+    fn kill(&mut self, l: Local) {
+        if let Some(id) = self.aliases.remove(&l) {
+            self.cands[id].alive = false;
+        }
+        if let Some(id) = self.slots.remove(&l) {
+            self.cands[id].alive = false;
+        }
+        self.fresh_slots.remove(&l);
+    }
+
+    fn def(&mut self, l: Local) {
+        self.aliases.remove(&l);
+        self.copyable.remove(&l);
+        if let Some(id) = self.slots.remove(&l) {
+            self.cands[id].alive = false;
+        }
+        self.fresh_slots.remove(&l);
+        for id in self.owner_sites.remove(&l).into_iter().flatten() {
+            if !self.cands[id].copied {
+                self.cands[id].alive = false;
             }
         }
     }
-    false
+}
+
+fn use_local(u: Use<'_>) -> Option<Local> {
+    match u {
+        Use::Def(p) | Use::Read(p) | Use::Consume(p) => Some(p.local),
+        Use::Op(o) => o.place().map(|p| p.local),
+        Use::Local(l) => Some(l),
+        Use::Arena(ArenaTarget::ObjectArena(l) | ArenaTarget::Home(l)) => Some(*l),
+        Use::Arena(_) | Use::Region(_) => None,
+    }
+}
+
+/// Closure sites in `oa_blocks` whose environment is proven to be copied (with copy glue, no `ByAddress` captures
+/// directly or in captured callables) exclusively through a fresh `EnumSlot` payload via `CopyInto` into the same
+/// `ObjectArena(owner)`, with no alias/slot escape or owner redefinition. Single forward pass per block, O(body).
+fn copied_payload_sites(body: &Body, tcx: &TyCtx, oa_blocks: &[usize]) -> HashSet<(u32, u32)> {
+    #[cfg(test)]
+    PAYLOAD_CALLS.with(|c| c.set(c.get() + 1));
+    let is_temp = |l: Local| body.local(l).is_some_and(|d| d.kind == LocalKind::Temp);
+    let mut surviving: Vec<(usize, PayloadCand)> = Vec::new();
+    for &bi in oa_blocks {
+        let block = &body.blocks[bi];
+        let mut st = PayloadState::default();
+        for (si, s) in block.stmts.iter().enumerate() {
+            #[cfg(test)]
+            PAYLOAD_VISITS.with(|v| v.set(v.get() + 1));
+            match &s.kind {
+                StmtKind::StorageLive(_) | StmtKind::StorageDead(_) => continue,
+                StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } => {
+                    for id in st.active.drain(..) {
+                        if !st.cands[id].copied {
+                            st.cands[id].alive = false;
+                        }
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let is_move = matches!(&s.kind, StmtKind::Move { .. } | StmtKind::Assign(_, Rvalue::Use(Operand::Move(_))));
+            match does(&s.kind) {
+                Some(Does::Hands { to: d, from: p, how: How::Use | How::Move }) if p.is_bare() && d.is_bare() && st.aliases.contains_key(&p.local) => {
+                    let id = st.aliases[&p.local];
+                    if d.local != p.local {
+                        st.def(d.local);
+                        if !is_temp(d.local) {
+                            st.cands[id].alive = false;
+                        } else if st.cands[id].alive {
+                            if is_move {
+                                st.aliases.remove(&p.local);
+                            }
+                            st.aliases.insert(d.local, id);
+                            st.copyable.insert(d.local);
+                            st.cands[id].locals.push(d.local);
+                        }
+                    }
+                    continue;
+                }
+                Some(Does::Hands { to: d, from: p, how: How::Use | How::Move })
+                    if p.is_bare() && st.aliases.contains_key(&p.local) && st.fresh_slots.contains_key(&d.local) =>
+                {
+                    let id = st.aliases[&p.local];
+                    let tag = st.fresh_slots[&d.local];
+                    let direct_payload = match d.proj.as_slice() {
+                        [Proj::Some] => true,
+                        [Proj::Variant(v)] | [Proj::Variant(v), Proj::Field(_)] => *v == tag,
+                        _ => false,
+                    };
+                    if direct_payload {
+                        if let Some(&other) = st.slots.get(&d.local) {
+                            if other != id {
+                                st.cands[other].alive = false;
+                                st.cands[id].alive = false;
+                                st.fresh_slots.remove(&d.local);
+                                st.slots.remove(&d.local);
+                            }
+                        } else if st.cands[id].slot.is_some() {
+                            st.cands[id].alive = false;
+                        } else if st.cands[id].alive {
+                            if is_move {
+                                st.aliases.remove(&p.local);
+                            }
+                            st.cands[id].slot = Some(d.local);
+                            st.cands[id].locals.push(d.local);
+                            st.slots.insert(d.local, id);
+                        }
+                        continue;
+                    }
+                }
+                Some(Does::Hands { to: d, from: p, how: How::CopyInto }) if d.is_bare() && p.is_bare() && st.slots.contains_key(&p.local) => {
+                    if let StmtKind::CopyInto { arena: ArenaTarget::ObjectArena(owner), .. } = &s.kind {
+                        let id = st.slots[&p.local];
+                        if d.local == p.local || st.cands[id].owner != *owner {
+                            st.cands[id].alive = false;
+                        } else {
+                            st.def(d.local);
+                            if st.cands[id].alive {
+                                st.cands[id].copied = true;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            // Capture copyability before `def` clears `d.local` (handles self-copy `x = copy x`).
+            let copy_dst = match does(&s.kind) {
+                Some(Does::Hands { to: d, from: p, how: How::Use | How::Move }) if d.is_bare() && p.is_bare() && st.copyable.contains(&p.local) => Some(d.local),
+                _ => None,
+            };
+            let new_copyable = match &s.kind {
+                StmtKind::Assign(to, Rvalue::Closure { captures, modes, arena, .. }) if to.is_bare() => {
+                    let ok = !modes.contains(&CaptureMode::ByAddress)
+                        && captures.iter().filter_map(Operand::place).all(|p| {
+                            !place_ty(body, tcx, p).is_some_and(|t| tcx.is_callable(peeled(tcx, t)))
+                                || (p.is_bare() && st.copyable.contains(&p.local))
+                        });
+                    ok.then_some((to.local, arena))
+                }
+                _ => None,
+            };
+            // Any other statement: any use or projected write of an alias/slot disqualifies its candidate.
+            let mut defs = Vec::new();
+            s.kind.walk(&mut |u| match u {
+                Use::Def(p) if p.is_bare() => defs.push(p.local),
+                other => {
+                    if let Some(l) = use_local(other) {
+                        st.kill(l);
+                    }
+                }
+            });
+            for l in defs {
+                st.def(l);
+            }
+            if let StmtKind::Alloc { dst, kind: AllocKind::EnumSlot { variant, .. }, .. } = &s.kind {
+                if dst.is_bare() && is_temp(dst.local) {
+                    st.fresh_slots.insert(dst.local, *variant);
+                }
+            } else if let Some((dst, arena)) = new_copyable {
+                st.copyable.insert(dst);
+                if let (true, ArenaTarget::ObjectArena(owner)) = (is_temp(dst), arena) {
+                    let id = st.cands.len();
+                    st.cands.push(PayloadCand { site: (bi as u32, si as u32), owner: *owner, slot: None, copied: false, alive: true, locals: vec![dst] });
+                    st.aliases.insert(dst, id);
+                    st.owner_sites.entry(*owner).or_default().push(id);
+                    st.active.push(id);
+                }
+            } else if let Some(dst) = copy_dst {
+                st.copyable.insert(dst);
+            }
+        }
+        if let Some(t) = &block.term {
+            t.kind.walk(&mut |u| {
+                if !matches!(u, Use::Def(p) if p.is_bare()) {
+                    if let Some(l) = use_local(u) {
+                        st.kill(l);
+                    }
+                }
+            });
+        }
+        surviving.extend(st.cands.into_iter().filter(|c| c.alive && c.copied).map(|c| (bi, c)));
+    }
+    if surviving.is_empty() {
+        return HashSet::new();
+    }
+    // Any alias or slot local referenced in another block disqualifies its candidate.
+    let mut watch: HashMap<Local, Vec<usize>> = HashMap::new();
+    for (idx, (_, c)) in surviving.iter().enumerate() {
+        for &l in &c.locals {
+            watch.entry(l).or_default().push(idx);
+        }
+    }
+    for (bi, block) in body.blocks.iter().enumerate() {
+        let mut check = |u: Use<'_>| {
+            if let Some(ids) = use_local(u).and_then(|l| watch.get_mut(&l)) {
+                ids.retain(|&idx| {
+                    let other = surviving[idx].0 != bi;
+                    if other {
+                        surviving[idx].1.alive = false;
+                    }
+                    !other
+                });
+            }
+        };
+        for s in &block.stmts {
+            #[cfg(test)]
+            PAYLOAD_VISITS.with(|v| v.set(v.get() + 1));
+            s.kind.walk(&mut check);
+        }
+        if let Some(t) = &block.term {
+            t.kind.walk(&mut check);
+        }
+    }
+    surviving.into_iter().filter(|(_, c)| c.alive).map(|(_, c)| c.site).collect()
 }
 
 /// The last statement before `si` of `block` that writes the whole of `l`.
@@ -1808,5 +2040,228 @@ mod tests {
             // Stores times the graph they see: at most cubic here, never exponential.
             assert!(big <= 9 * small.max(1), "{name}: {small} -> {big}");
         }
+    }
+
+    fn payload_fixture(unit_ty: TyId, fn_ty: TyId, opt_ty: TyId, obj_ty: TyId, stmts: Vec<StmtKind>, extra_blocks: Vec<Block>) -> Body {
+        let mk_decl = |ty, kind| LocalDecl { name: None, ty, kind, region: RegionId(0) };
+        let locals = vec![
+            mk_decl(unit_ty, LocalKind::Return), // _0
+            mk_decl(obj_ty, LocalKind::Arg),           // _1 (owner)
+            mk_decl(fn_ty, LocalKind::Temp),           // _2 (closure)
+            mk_decl(opt_ty, LocalKind::Temp),          // _3 (EnumSlot)
+            mk_decl(opt_ty, LocalKind::Temp),          // _4 (copied EnumSlot)
+            mk_decl(obj_ty, LocalKind::Temp),          // _5 (capture / other owner)
+            mk_decl(fn_ty, LocalKind::Temp),           // _6 (temp closure alias)
+            mk_decl(opt_ty, LocalKind::Temp),          // _7 (holder / projection target)
+        ];
+        let st = |kind| Statement { span: Span::default(), node: None, kind, debug: None, region: RegionId(0) };
+        let mut blocks = vec![Block {
+            stmts: stmts.into_iter().map(st).collect(),
+            term: Some(Terminator { span: Span::default(), node: None, kind: TermKind::Return, region: RegionId(0) }),
+        }];
+        blocks.extend(extra_blocks);
+        Body {
+            name: "f".into(),
+            locals,
+            blocks,
+            regions: vec![RegionInfo { parent: None, site: RegionSite::Block, arena: 0 }],
+            abi: CallAbi::default(),
+            ret: Local(0),
+            classes: std::rc::Rc::new(HashMap::new()),
+            env_modes: Vec::new(),
+        }
+    }
+
+    /// Invariant: a closure in `ObjectArena(owner)` is skipped only when it is copyable (no `ByAddress` directly or
+    /// in captured callables), goes exclusively through a fresh `EnumSlot` payload, is `CopyInto`'d into the exact
+    /// same `ObjectArena(owner)`, and neither alias/slot nor owner escapes or is overwritten before the copy.
+    #[test]
+    fn copied_payload_requires_copy_into_same_owner_and_clean_lifetime() {
+        let (all, tcx) = bodies(
+            "class N { id: i32 }\nclass H { cb: () -> i32 }\nclass Q { cb: (() -> i32)? }\nfun put(q: &rw Q, o: N) { q.cb = Some(move (o) { -> o.id }) }\nfun main(): i32 { var q = Q(None)\n put(&rw q, N(1))\n return 0 }\n",
+        );
+        let put = all.iter().find(|b| b.name == "put").expect("put");
+        let (unit_ty, obj_ty, fn_ty, opt_ty) = (put.locals[0].ty, put.locals[2].ty, put.locals[4].ty, put.locals[5].ty);
+        let st = |kind| Statement { span: Span::default(), node: None, kind, debug: None, region: RegionId(0) };
+        let clos = |dst, modes: Vec<CaptureMode>, caps: Vec<Operand>, owner| {
+            StmtKind::Assign(Place::local(dst), Rvalue::Closure { function: "put$closure0".into(), captures: caps, modes, owned_refs: vec![], arena: ArenaTarget::ObjectArena(owner) })
+        };
+        let alloc_opt = |dst| StmtKind::Alloc { dst: Place::local(dst), kind: AllocKind::EnumSlot { enum_name: "Option<()->i32>".into(), variant: 0 }, arena: ArenaTarget::ObjectArena(Local(1)) };
+        let store_opt = |slot, src| StmtKind::Assign(Place { local: slot, proj: vec![Proj::Variant(0), Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(src))));
+        let copy_opt = |dst, src, arena| StmtKind::CopyInto { dst: Place::local(dst), src: Place::local(src), arena };
+        let run = |stmts: Vec<StmtKind>, extra_blocks: Vec<Block>, site: (u32, u32)| {
+            copied_payload_sites(&payload_fixture(unit_ty, fn_ty, opt_ty, obj_ty, stmts, extra_blocks), &tcx, &[0]).contains(&site)
+        };
+        let base_cap = vec![Operand::Move(Place::local(Local(5)))];
+        // 1. Valid `null_fn`-shaped block: accepted.
+        let ok = vec![clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)), alloc_opt(Local(3)), store_opt(Local(3), Local(2)), copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1)))];
+        assert!(run(ok, vec![], (0, 0)), "valid copied payload");
+        // 2. Alias overwritten before payload store: NOT accepted.
+        let overwrite = vec![
+            clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)),
+            StmtKind::Assign(Place::local(Local(6)), Rvalue::Use(Operand::Copy(Place::local(Local(2))))),
+            clos(Local(6), vec![], vec![], Local(1)),
+            alloc_opt(Local(3)),
+            store_opt(Local(3), Local(6)),
+            copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1))),
+        ];
+        assert!(!run(overwrite, vec![], (0, 0)), "overwritten alias");
+        // 3. Projection write (field, not payload) into holder then payload: NOT accepted.
+        let proj_write = vec![
+            clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)),
+            StmtKind::Assign(Place { local: Local(7), proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(Local(2))))),
+            alloc_opt(Local(3)),
+            store_opt(Local(3), Local(7)),
+            copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1))),
+        ];
+        assert!(!run(proj_write, vec![], (0, 0)), "projection write");
+        // 4. Dual use of closure after CopyInto: NOT accepted.
+        let dual_use = vec![
+            clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)),
+            alloc_opt(Local(3)),
+            store_opt(Local(3), Local(2)),
+            copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1))),
+            StmtKind::Assign(Place { local: Local(1), proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(Local(2))))),
+        ];
+        assert!(!run(dual_use, vec![], (0, 0)), "dual use");
+        // 5. Missing CopyInto (ef_wr_t shape): NOT accepted.
+        let no_copy = vec![
+            clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)),
+            alloc_opt(Local(3)),
+            store_opt(Local(3), Local(2)),
+            StmtKind::Assign(Place { local: Local(1), proj: vec![Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(Local(3))))),
+        ];
+        assert!(!run(no_copy, vec![], (0, 0)), "missing copy_into");
+        // 6. Wrong CopyInto arena (Current and another owner): NOT accepted.
+        let wrong_cur = vec![clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)), alloc_opt(Local(3)), store_opt(Local(3), Local(2)), copy_opt(Local(4), Local(3), ArenaTarget::Current)];
+        assert!(!run(wrong_cur, vec![], (0, 0)), "copy_into Current");
+        let wrong_owner = vec![clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)), alloc_opt(Local(3)), store_opt(Local(3), Local(2)), copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(5)))];
+        assert!(!run(wrong_owner, vec![], (0, 0)), "copy_into other owner");
+        // 7. ByAddress closure in payload: NOT accepted.
+        let by_addr = vec![clos(Local(2), vec![CaptureMode::ByAddress], base_cap.clone(), Local(1)), alloc_opt(Local(3)), store_opt(Local(3), Local(2)), copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1)))];
+        assert!(!run(by_addr, vec![], (0, 0)), "ByAddress closure");
+        // 8. ByAddress closure captured by payload closure: NOT accepted.
+        let cap_by_addr = vec![
+            StmtKind::Assign(Place::local(Local(6)), Rvalue::Closure { function: "put$closure0".into(), captures: base_cap.clone(), modes: vec![CaptureMode::ByAddress], owned_refs: vec![], arena: ArenaTarget::Current }),
+            clos(Local(2), vec![CaptureMode::InPlace], vec![Operand::Move(Place::local(Local(6)))], Local(1)),
+            alloc_opt(Local(3)),
+            store_opt(Local(3), Local(2)),
+            copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1))),
+        ];
+        assert!(!run(cap_by_addr, vec![], (0, 1)), "captured ByAddress closure");
+        // 9. Owner overwritten before CopyInto: NOT accepted.
+        let owner_redef = vec![
+            clos(Local(2), vec![CaptureMode::InPlace], base_cap.clone(), Local(1)),
+            alloc_opt(Local(3)),
+            store_opt(Local(3), Local(2)),
+            StmtKind::Assign(Place::local(Local(1)), Rvalue::Use(Operand::Copy(Place::local(Local(5))))),
+            copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1))),
+        ];
+        assert!(!run(owner_redef, vec![], (0, 0)), "owner redefined");
+        // 10. Cross-block reference to alias: NOT accepted.
+        let cross_use = vec![clos(Local(2), vec![CaptureMode::InPlace], base_cap, Local(1)), alloc_opt(Local(3)), store_opt(Local(3), Local(2)), copy_opt(Local(4), Local(3), ArenaTarget::ObjectArena(Local(1)))];
+        let bb1 = Block { stmts: vec![st(StmtKind::Assign(Place::local(Local(6)), Rvalue::Use(Operand::Copy(Place::local(Local(2))))))], term: Some(Terminator { span: Span::default(), node: None, kind: TermKind::Return, region: RegionId(0) }) };
+        assert!(!run(cross_use, vec![bb1], (0, 0)), "cross-block alias use");
+    }
+
+    /// Invariant: removing the blanket `CopyInto` skip in Rule 3 refuses both a `ByAddress` closure (whose
+    /// `copy_closure_into` copies only the handle) and a closure copied into a shorter-lived arena (`Current`).
+    #[test]
+    fn copy_into_does_not_excuse_unproven_callable_capture() {
+        let (all, tcx) = bodies("class N { id: i32 }\nclass H { cb: () -> i32 }\nfun f(h: H, o: N, c: () -> i32): i32 { return 0 }\nfun main(): i32 { return f(H({ -> 1 }), N(1), { -> 1 }) }\n");
+        let f = all.iter().find(|b| b.name == "f").expect("f");
+        let (unit_ty, h_ty, n_ty, fn_ty) = (f.locals[0].ty, f.locals[1].ty, f.locals[2].ty, f.locals[3].ty);
+        let mk_decl = |name: Option<&str>, ty, kind, region| LocalDecl { name: name.map(str::to_string), ty, kind, region };
+        let st = |kind, region| Statement { span: Span::new(1, 2), node: None, kind, debug: None, region };
+        let build = |mode: CaptureMode, copy_arena: ArenaTarget| Body {
+            name: "t".into(),
+            locals: vec![
+                mk_decl(None, unit_ty, LocalKind::Return, RegionId(0)), // _0
+                mk_decl(Some("h"), h_ty, LocalKind::Arg, RegionId(0)),        // _1
+                mk_decl(Some("n"), n_ty, LocalKind::Val, RegionId(1)),        // _2
+                mk_decl(Some("t"), fn_ty, LocalKind::Temp, RegionId(1)),      // _3
+                mk_decl(Some("u"), fn_ty, LocalKind::Temp, RegionId(1)),      // _4
+                mk_decl(None, fn_ty, LocalKind::Temp, RegionId(1)),           // _5
+            ],
+            blocks: vec![Block {
+                stmts: vec![
+                    st(StmtKind::RegionEnter(RegionId(0)), RegionId(0)),
+                    st(StmtKind::RegionEnter(RegionId(1)), RegionId(1)),
+                    st(StmtKind::Alloc { dst: Place::local(Local(2)), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Current }, RegionId(1)),
+                    st(StmtKind::Assign(Place::local(Local(3)), Rvalue::Closure { function: "g".into(), captures: vec![Operand::Copy(Place::local(Local(2)))], modes: vec![mode], owned_refs: vec![], arena: ArenaTarget::Current }), RegionId(1)),
+                    st(StmtKind::CopyInto { dst: Place::local(Local(4)), src: Place::local(Local(3)), arena: copy_arena }, RegionId(1)),
+                    st(StmtKind::Assign(Place::local(Local(5)), Rvalue::Closure { function: "wrap".into(), captures: vec![Operand::Copy(Place::local(Local(4)))], modes: vec![CaptureMode::InPlace], owned_refs: vec![], arena: ArenaTarget::ObjectArena(Local(1)) }), RegionId(1)),
+                    st(StmtKind::RegionExit(RegionId(1)), RegionId(1)),
+                    st(StmtKind::RegionExit(RegionId(0)), RegionId(0)),
+                ],
+                term: Some(Terminator { span: Span::new(1, 2), node: None, kind: TermKind::Return, region: RegionId(0) }),
+            }],
+            regions: vec![
+                RegionInfo { parent: None, site: RegionSite::Block, arena: 0 },
+                RegionInfo { parent: Some(RegionId(0)), site: RegionSite::IfThen, arena: 1 },
+            ],
+            abi: CallAbi::default(),
+            ret: Local(0),
+            classes: std::rc::Rc::new(HashMap::new()),
+            env_modes: Vec::new(),
+        };
+        let stores = Stores::new();
+        for (label, mode, arena) in [
+            ("ByAddress into r0", CaptureMode::ByAddress, ArenaTarget::Region(RegionId(0))),
+            ("InPlace into Current", CaptureMode::InPlace, ArenaTarget::Current),
+        ] {
+            let errs = check(&build(mode, arena), &stores, &tcx);
+            assert!(errs.iter().any(|(_, m)| m.contains("is freed before the value that stores it")), "{label}: {errs:?}");
+        }
+    }
+
+    /// Scaling check for `copied_payload_sites` at N = 100, 1000, 10000 `ObjectArena` closures in one block.
+    #[test]
+    fn copied_payload_scales_linearly() {
+        let (all, tcx) = bodies("class N { id: i32 }\nclass Q { cb: (() -> i32)? }\nfun put(q: &rw Q, o: N) { q.cb = Some(move (o) { -> o.id }) }\nfun main(): i32 { var q = Q(None)\n put(&rw q, N(1))\n return 0 }\n");
+        let put = all.iter().find(|b| b.name == "put").expect("put");
+        let (unit_ty, obj_ty, fn_ty, opt_ty) = (put.locals[0].ty, put.locals[2].ty, put.locals[4].ty, put.locals[5].ty);
+        let mk_decl = |ty, kind| LocalDecl { name: None, ty, kind, region: RegionId(0) };
+        let st = |kind| Statement { span: Span::default(), node: None, kind, debug: None, region: RegionId(0) };
+        let mut results = Vec::new();
+        for n in [100usize, 1_000, 10_000] {
+            let mut locals = vec![mk_decl(unit_ty, LocalKind::Return), mk_decl(obj_ty, LocalKind::Arg), mk_decl(obj_ty, LocalKind::Temp)];
+            let mut stmts = Vec::with_capacity(4 * n);
+            for _ in 0..n {
+                let c = Local(locals.len() as u32);
+                locals.push(mk_decl(fn_ty, LocalKind::Temp));
+                let s = Local(locals.len() as u32);
+                locals.push(mk_decl(opt_ty, LocalKind::Temp));
+                let cp = Local(locals.len() as u32);
+                locals.push(mk_decl(opt_ty, LocalKind::Temp));
+                stmts.push(st(StmtKind::Assign(Place::local(c), Rvalue::Closure { function: "put$closure0".into(), captures: vec![Operand::Copy(Place::local(Local(2)))], modes: vec![CaptureMode::InPlace], owned_refs: vec![], arena: ArenaTarget::ObjectArena(Local(1)) })));
+                stmts.push(st(StmtKind::Alloc { dst: Place::local(s), kind: AllocKind::EnumSlot { enum_name: "Option<()->i32>".into(), variant: 0 }, arena: ArenaTarget::ObjectArena(Local(1)) }));
+                stmts.push(st(StmtKind::Assign(Place { local: s, proj: vec![Proj::Variant(0), Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(c))))));
+                stmts.push(st(StmtKind::CopyInto { dst: Place::local(cp), src: Place::local(s), arena: ArenaTarget::ObjectArena(Local(1)) }));
+            }
+            let body = Body {
+                name: "scale".into(),
+                locals,
+                blocks: vec![Block { stmts, term: Some(Terminator { span: Span::default(), node: None, kind: TermKind::Return, region: RegionId(0) }) }],
+                regions: vec![RegionInfo { parent: None, site: RegionSite::Block, arena: 0 }],
+                abi: CallAbi::default(),
+                ret: Local(0),
+                classes: std::rc::Rc::new(HashMap::new()),
+                env_modes: Vec::new(),
+            };
+            PAYLOAD_CALLS.with(|c| c.set(0));
+            PAYLOAD_VISITS.with(|v| v.set(0));
+            let t0 = std::time::Instant::now();
+            let got = copied_payload_sites(&body, &tcx, &[0]);
+            let us = t0.elapsed().as_micros();
+            let calls = PAYLOAD_CALLS.with(std::cell::Cell::get);
+            let visits = PAYLOAD_VISITS.with(std::cell::Cell::get);
+            assert_eq!(got.len(), n);
+            assert_eq!(calls, 1);
+            println!("payload_scale N={n}: calls={calls} visits={visits} time_us={us}");
+            results.push((n, visits, us));
+        }
+        assert!(results[1].1 <= 12 * results[0].1, "{results:?}");
+        assert!(results[2].1 <= 12 * results[1].1, "{results:?}");
     }
 }

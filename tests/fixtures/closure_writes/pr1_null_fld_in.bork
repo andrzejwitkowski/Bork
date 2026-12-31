@@ -1,0 +1,16 @@
+// exit: 5
+class N { id: i32 }
+class Holder { n: N }
+class H { cb: () -> i32 }
+class Q { cb: (() -> i32)? }
+enum E { A(f: () -> i32), Z }
+class EH { e: E }
+fun idN<T>(o: T?): T? { return o }
+fun main(): i32 {
+    var q = Q(None)
+    if (true) { val n = N(5)
+        val w = Holder(n)
+        val t: () -> i32 = move (w) { -> w.n.id }
+        q.cb = Some(move (t) { -> t() }) }
+    return if val g = (idN(q.cb)) { g() } else { 0 }
+}
