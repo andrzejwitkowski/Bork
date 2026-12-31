@@ -145,11 +145,11 @@ MUTATIONS = [
      "                            if self.env_outlives(st, k, Key::At(self.eff(fixed_r))) {\n                                continue;\n                            }",
      "                            let _ = fixed_r;\n                            continue;",
      lib_test("mir::lease::envs_tests::d9_a2_may_extend_and_borrow_views_in_production")),
-    (94, "A2 unextendable_root_region ignores callee may_extend", ENVS,
-     "                        if a.place().is_some_and(|p| in_dyn.contains(&p.local)) && ext.as_ref().is_none_or(|s| s.contains(&i)) {\n                            return None;\n                        }",
-     "                        let _ = (a, &ext);",
+    (94, "A2 unextendable_roots ignores callee may_extend", ENVS,
+     "                            if ext.as_ref().is_none_or(|s| s.contains(&i)) {\n                                taint_local(p.local, &owners, &mut tainted);\n                            }",
+     "                            let _ = (p, &ext);",
      lib_test("mir::lease::envs_tests::d9_a2_may_extend_and_borrow_views_in_production")),
-    (95, "A2 callee_may_extend treats memberless closure class as non-extending", ENVS,
+    (95, "A2 callee_may_extend_ev treats memberless closure class as non-extending", ENVS,
      "            if !has_member {\n                return None;\n            }",
      "            if !has_member {\n                return Some(BTreeSet::new());\n            }",
      lib_test("mir::lease::envs_tests::d9_a2_may_extend_c5_recursion_rollback_and_monotonicity")),
@@ -158,16 +158,16 @@ MUTATIONS = [
      "    if false && !exp.may_extend_covers(&got) {",
      lib_test("mir::lease::envs_tests::d9_a2_may_extend_c5_recursion_rollback_and_monotonicity")),
     (97, "B2 enum_holds_ref stops excluding plain enums", ENVS,
-     "fn enum_holds_ref(body: &Body, tcx: &TyCtx, ty: TyId, depth: usize) -> bool {\n    let Some(name) = crate::mono::enum_instance_name(tcx, ty).filter(|_| depth < 8) else { return false };",
-     "fn enum_holds_ref(body: &Body, tcx: &TyCtx, ty: TyId, depth: usize) -> bool {\n    if crate::mono::enum_instance_name(tcx, ty).is_some() { return true; }\n    let Some(name) = crate::mono::enum_instance_name(tcx, ty).filter(|_| depth < 8) else { return false };",
+     "fn enum_holds_ref(body: &Body, tcx: &TyCtx, ty: TyId) -> bool {\n    crate::mono::enum_holds_ref_by(tcx, ty, &|name, f| {",
+     "fn enum_holds_ref(body: &Body, tcx: &TyCtx, ty: TyId) -> bool {\n    if crate::mono::enum_instance_name(tcx, ty).is_some() { return true; }\n    crate::mono::enum_holds_ref_by(tcx, ty, &|name, f| {",
      lib_test("mir::lease::envs_tests::d9_b2_whole_ret_c5_active_contract_and_monotonicity")),
     (98, "B2 body_returns_whole skips nested outlives check", ENVS,
-     "                        && outlives(&src_ar, &dst_ar, &roots)",
+     "                        && outlives(&src_ar, &dst_ar, &st.roots)",
      "                        && true",
      lib_test("mir::lease::envs_tests::d9_b2_whole_ret_and_family_c_in_production")),
     (99, "B2 body_returns_whole allows Ar::Sink on is_rootable", ENVS,
-     "                StmtKind::Alloc { dst, arena, kind } if dst.is_bare() => {\n                    let a = resolve_ar(arena, s.region, &la);\n                    let is_rootable = matches!(a, Ar::Dyn(_));",
-     "                StmtKind::Alloc { dst, arena, kind } if dst.is_bare() => {\n                    let a = resolve_ar(arena, s.region, &la);\n                    let is_rootable = matches!(a, Ar::Dyn(_) | Ar::Sink);",
+     "                StmtKind::Alloc { dst, arena, kind } if dst.is_bare() => {\n                    let a = resolve_ar(arena, s.region, &st.ar);\n                    let is_rootable = matches!(a, Ar::Dyn(_));",
+     "                StmtKind::Alloc { dst, arena, kind } if dst.is_bare() => {\n                    let a = resolve_ar(arena, s.region, &st.ar);\n                    let is_rootable = matches!(a, Ar::Dyn(_) | Ar::Sink);",
      lib_test("mir::lease::envs_tests::d9_b2_whole_ret_c5_active_contract_and_monotonicity")),
     (100, "B2 result_of promotes Sink even with Key::Old", ENVS,
      "        let promote_sink = whole_ret && !res.stays.contains(&Key::Old);",
@@ -193,6 +193,43 @@ MUTATIONS = [
      "                    && !unsafe_src[src.local.0 as usize] =>",
      "                    =>",
      lib_test("mir::lease::envs_tests::d9_a2_may_extend_and_borrow_views_in_production")),
+    # --- PR 4 review hardening mutations (106-113) ---
+    (106, "B2 body_returns_whole stops meeting roots at CFG join", ENVS,
+     "        changed |= meet_map(&mut dst.roots, &src.roots);",
+     "        let _ = &src.roots;",
+     lib_test("mir::lease::envs_tests::pr4_review_whole_ret_cfg_alias_call_and_invalidation")),
+    (107, "B2 body_returns_whole skips taint_all on failed projected store (alias leak)", ENVS,
+     "                        // Invalidate all currently-whole locals so mutations via aliases cannot leave stale facts.\n                        taint_all(&mut st);",
+     "                        st.wh.clear(dst.local); st.bad.set(dst.local);",
+     lib_test("mir::lease::envs_tests::pr4_review_whole_ret_cfg_alias_call_and_invalidation")),
+    (108, "B2 body_returns_whole skips taint_all on Call with non-plain/ref arg", ENVS,
+     "                if may_mutate {\n                    taint_all(&mut st);\n                }",
+     "                let _ = may_mutate;",
+     lib_test("mir::lease::envs_tests::pr4_review_whole_ret_cfg_alias_call_and_invalidation")),
+    (109, "B2 body_returns_whole skips RegionExit/RegionReset invalidation", ENVS,
+     "                StmtKind::RegionExit(r) | StmtKind::RegionReset { region: r, .. } => {\n                    invalidate_dyns(&mut st, [Ar::Lex(*r)], None);\n                }",
+     "                StmtKind::RegionExit(_) | StmtKind::RegionReset { .. } => {}",
+     lib_test("mir::lease::envs_tests::pr4_review_whole_ret_cfg_alias_call_and_invalidation")),
+    (110, "A2 body_param_may_extend ignores Invoke.hidden ObjectArena/Home", ENVS,
+     "                    for h in hidden {\n                        if let Some(src) = arena_owner_local(h) {\n                            mark(src, alias, out, grew);",
+     "                    for h in hidden {\n                        let _ = h;\n                        if false {\n                            let src = Local(0);\n                            mark(src, alias, out, grew);",
+     lib_test("mir::lease::envs_tests::pr4_review_may_extend_hidden_slotview_and_unext_checks")),
+    (111, "A2 body_param_may_extend ignores SlotView/SlotViewRw alias", ENVS,
+     "                            IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw => {\n                                if let (Slot::Place(dst), Some(p)) = (to, ops.get(1).and_then(Operand::place)) {",
+     "                            IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw => {\n                                let _ = (to, &ops);\n                                if false { let (dst, p): (&Place, &Place) = unreachable!();",
+     lib_test("mir::lease::envs_tests::pr4_review_may_extend_hidden_slotview_and_unext_checks")),
+    (112, "A2 unextendable_roots skips RegionReset check on fixed_r", ENVS,
+     "        if reset_regions.contains(&fixed_r) {\n            continue;\n        }",
+     "        let _ = &reset_regions;",
+     lib_test("mir::lease::envs_tests::pr4_review_may_extend_hidden_slotview_and_unext_checks")),
+    (113, "B2 compute_whole_rets skips enqueueing callers_of on growth", ENVS,
+     "                    if !whole.contains(caller) && in_queue.insert(caller) {\n                        queue.push_back(caller);\n                    }",
+     "                    let _ = caller;",
+     lib_test("mir::lease::envs_tests::pr4_review_whole_ret_cfg_alias_call_and_invalidation")),
+    (114, "A2 body_param_may_extend skips env_owner poisoning on overwrite", ENVS,
+     "                                let own_env = p.is_bare()\n                                    && matches!(env_owner.get(&p.local), Some(EnvOwn::One(own)) if *own == dst.local)\n                                    && !exposed[dst.local.0 as usize]\n                                    && !exposed[p.local.0 as usize]\n                                    && defs[dst.local.0 as usize] <= max_defs;",
+     "                                let own_env = p.is_bare()\n                                    && env_owner.get(&p.local).is_some();",
+     lib_test("mir::lease::envs_tests::pr4_review_may_extend_hidden_slotview_and_unext_checks")),
 ]
 
 
@@ -229,21 +266,46 @@ def run(kind, target, test, extra_env):
     return "no result: " + "\n".join(l for l in err.splitlines() if l.startswith("error"))[:300], ""
 
 
+def sync_tree(src, dst):
+    """Unconditionally mirror src into dst by comparing bytes (updates mtime on content change, removes deleted files)."""
+    if src.is_file():
+        data = src.read_bytes()
+        if not dst.exists() or dst.read_bytes() != data:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
+        return
+    dst.mkdir(parents=True, exist_ok=True)
+    src_entries = {p.name: p for p in src.iterdir()}
+    for existing in list(dst.iterdir()):
+        if existing.name not in src_entries:
+            if existing.is_dir():
+                import shutil
+                shutil.rmtree(existing)
+            else:
+                existing.unlink()
+    for name, child in src_entries.items():
+        sync_tree(child, dst / name)
+
+
 def main():
-    picked = {int(a) for a in sys.argv[1:]}
+    valid_ids = {m[0] for m in MUTATIONS}
+    picked = set()
+    for a in sys.argv[1:]:
+        try:
+            n = int(a)
+        except ValueError:
+            print(f"error: invalid mutation id {a!r}", file=sys.stderr)
+            sys.exit(2)
+        if n not in valid_ids:
+            print(f"error: unknown mutation id {n} (valid: {sorted(valid_ids)})", file=sys.stderr)
+            sys.exit(2)
+        picked.add(n)
     chosen = [m for m in MUTATIONS if not picked or m[0] in picked]
-    if not WORK.exists():
-        WORK.mkdir(parents=True, exist_ok=True)
-        for name in ["Cargo.toml", "Cargo.lock", "build.rs", "build", "crates", "src", "tests", "programs", "docs"]:
-            src = ROOT / name
-            if src.exists():
-                subprocess.run(["cp", "-a", "--reflink=auto", str(src), str(WORK / name)], check=True)
-    else:
-        for name in ["Cargo.toml", "Cargo.lock", "build.rs", "build", "crates", "src", "tests", "programs", "docs"]:
-            src = ROOT / name
-            dst = WORK / name
-            if src.exists():
-                subprocess.run(["cp", "-au", "--reflink=auto", str(src), str(WORK)], check=True)
+    WORK.mkdir(parents=True, exist_ok=True)
+    for name in ["Cargo.toml", "Cargo.lock", "build.rs", "build", "crates", "src", "tests", "programs", "docs"]:
+        src = ROOT / name
+        if src.exists():
+            sync_tree(src, WORK / name)
 
     ok_all = True
     seen = set()

@@ -794,8 +794,8 @@ struct Ctx<'a> {
     env_meta: Option<std::rc::Rc<envs::BodyMeta>>,
     /// #573 (PR 2): set once `holder` produces `Key::Of(l)` in this run so `kill` skips scanning otherwise.
     of_made: std::cell::Cell<bool>,
-    /// #573 (PR 4 / D9 A2): lazy cache for `unextendable_root_region(n)` on frozen E2D failures.
-    env_ext_cache: std::cell::RefCell<BTreeMap<Local, Option<RegionId>>>,
+    /// #573 (PR 4 / D9 A2): single-pass lazy cache of unextendable dynamic arena root regions (valid only while frozen).
+    env_ext_cache: std::cell::RefCell<Option<BTreeMap<Local, RegionId>>>,
 }
 
 /// Statements before each block, so `base[bi] + si` is a unique site id however long a block is.

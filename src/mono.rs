@@ -447,16 +447,23 @@ pub(crate) fn enum_instance_name(tcx: &TyCtx, ty: TyId) -> Option<String> {
     Some(mangle(tcx.class_name(def), tcx, args))
 }
 
+/// Shared recursion over `enum_instance_name` (depth backstop 8): `mir::lease::envs` has `body.classes`
+/// (flattened variant fields, `mir/build/mod.rs:368`) instead of `&[HirEnum]`, so both share this single walk.
+pub(crate) fn enum_holds_ref_by(tcx: &TyCtx, ty: TyId, has_ref_field: &dyn Fn(&str, &mut dyn FnMut(TyId) -> bool) -> bool) -> bool {
+    fn walk(tcx: &TyCtx, ty: TyId, depth: usize, has: &dyn Fn(&str, &mut dyn FnMut(TyId) -> bool) -> bool) -> bool {
+        // By-value enum fields cannot cycle (a recursive enum goes through a `Ref`); the bound is a backstop.
+        let Some(name) = enum_instance_name(tcx, ty).filter(|_| depth < 8) else { return false };
+        has(&name, &mut |f| tcx.is_managed_ref(f) || tcx.is_callable(f) || (tcx.enum_args(f).is_some() && walk(tcx, f, depth + 1, has)))
+    }
+    walk(tcx, ty, 0, has_ref_field)
+}
+
 /// Whether the enum value `ty` holds a `Ref` or a closure, directly or through an enum field (nullables included).
 /// MIR (what `return` copies) and codegen (how it copies) both ask this, so they cannot disagree (#338).
 pub(crate) fn enum_holds_ref(tcx: &TyCtx, enums: &[crate::hir::HirEnum], ty: TyId) -> bool {
-    fn walk(tcx: &TyCtx, enums: &[crate::hir::HirEnum], ty: TyId, depth: usize) -> bool {
-        // By-value enum fields cannot cycle (a recursive enum goes through a `Ref`); the bound is a backstop.
-        let Some(name) = enum_instance_name(tcx, ty).filter(|_| depth < 8) else { return false };
-        let Some(decl) = enums.iter().find(|e| e.name == name) else { return false };
-        decl.variants.iter().flat_map(|v| &v.fields).any(|f| tcx.is_managed_ref(f.ty) || tcx.is_callable(f.ty) || (tcx.enum_args(f.ty).is_some() && walk(tcx, enums, f.ty, depth + 1)))
-    }
-    walk(tcx, enums, ty, 0)
+    enum_holds_ref_by(tcx, ty, &|name, f| {
+        enums.iter().find(|e| e.name == name).is_some_and(|decl| decl.variants.iter().flat_map(|v| &v.fields).any(|field| f(field.ty)))
+    })
 }
 
 /// Specialises the program reachable from `main`. `report` is the sema output for `hir`

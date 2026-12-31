@@ -82,3 +82,50 @@ captures             92      39     53       0       0           0 (0)
 - Diffs (2):
   - `tests/fixtures/closure_writes/ef_in_t.bork`: `rc=1` (FE `ownership`) -> `rc=0` (valid MIR, exit 5, clean audit across all 4 GC modes)
   - `tests/fixtures/closure_writes_refused/ef_wr_t.bork`: `rc=1` (FE `ownership`) -> `rc=1` (`codegen` `EnvLifetime`, `note: the closure environment cannot outlive \`h\``)
+
+## Post-review hardened PR 4 run (final code, `WholeState` bitset + `event.rs` A2 + `crate::mir::plan::carries`)
+
+Binary SHA-256 hashes (release, `--cfg e0_plain`, `docs/mir/data/569/cost-build.sh`):
+
+```
+7d2055012d7200a7869125c6959c95627d91f3efc7680ba402f03000476f431e  cost-base (09077342)
+f6469b791fe3cc34ae690e215a00a021fc8de7df4acf288075785d2fcac598dd  cost-r3   (50badcd3)
+247f0225b10ea8461356865fde237deb2040c34c4c1c55f937f389429054e74b  cost-k    (final PR 4)
+```
+
+Clean `docs/mir/data/569/cost.py` (5 rounds, `base=cost-base again=cost-base r3=cost-r3 k=cost-k`, `COST_PY_EXIT=0`):
+
+```
+input              base ms     A/A       r3        k     k/r3   peak MB base, r3, k
+corpus0            107.159   -0.5%    -3.4%    -4.0%    -0.6%   17, 18, 18  held
+chain4000          258.884   -0.1%    -0.7%    -1.3%    -0.6%   43, 44, 44  held
+self1000           115.173   -0.2%    -0.3%    -0.9%    -0.6%   21, 21, 21  held
+shared41            17.426   -0.2%    +4.1%    +5.6%    +1.4%   22, 22, 22  held (base: reported only)
+shared41-chain       9.123   +0.6%    +4.8%    +5.5%    +0.7%   12, 13, 13  held (base: reported only)
+captures            31.392   -0.1%    +1.5%    +3.3%    +1.7%   11, 11, 11  held (base: reported only)
+COST_PY_EXIT=0
+```
+
+Note on A/A methodology: running a separate copied binary named `cost-again` (same SHA-256 as `cost-base`) produced a persistent `-3.5%..-3.8%` shift on `chain4000`/`self1000` (`251.7-252.6 ms` vs `257.5-262.1 ms`) even when execution order was swapped (`again` first vs `base` first), whereas passing `cost-base` twice gave `257.5-259.5 ms` (`|A/A| <= 0.6%`). The shift is therefore a path/stack-alignment or inode mapping artifact of the duplicate filename, not machine noise.
+
+## Synthetic scaling (`mir::lease::envs_tests::pr4_d9_scaling_tests`, `--profile ci`)
+
+Before `WholeState` bitset optimization (`BTreeMap`/`BTreeSet` cloned per edge):
+- `whole_ret_aliases N=100`: `bodies=1 stmts=818 2.75ms`
+- `whole_ret_aliases N=500`: `bodies=1 stmts=4018 78.85ms`
+
+After `WholeState` (`Vec<Ar>` + `Bits(Vec<u64>)` + move on last successor edge):
+- `whole_ret_chain N=100`:  `fwd bodies=100  stmts=809   0.15ms | rev bodies=100  stmts=809   0.14ms`
+- `whole_ret_chain N=500`:  `fwd bodies=500  stmts=4009  0.64ms | rev bodies=500  stmts=4009  0.73ms`
+- `whole_ret_chain N=1000`: `fwd bodies=1000 stmts=8009  1.40ms | rev bodies=1000 stmts=8009  1.53ms`
+- `unext_arenas N=100`:     `arenas=100  scans=1 stmts=1256  0.09ms`
+- `unext_arenas N=500`:     `arenas=500  scans=1 stmts=6056  0.29ms`
+- `unext_arenas N=1000`:    `arenas=1000 scans=1 stmts=12056 0.55ms`
+- `whole_ret_aliases N=100`: `bodies=1 stmts=818  0.18ms`
+- `whole_ret_aliases N=500`: `bodies=1 stmts=4018 2.54ms` (`31x` faster)
+
+## Mutation results (final code)
+
+- `docs/mir/data/573/mutate_pr4.py`: `SUMMARY (49): {'caught': 48, 'equivalent': 1}` (`#31-#50`, `#34` documented equivalent; `#86-#114` all caught).
+- `docs/mir/data/573/d9/matrix.py --mode both`: `39/39` (strict refusal diagnostics + full 13-key `BORK_LEASE_AUDIT=1`).
+- `docs/mir/data/573/d9/verify_573.py --mode both`: `UAFs=144/144 controls=21/21` (`141` in `sources_573.json` + `3` in `tests/fixtures/closure_env_refused/`).

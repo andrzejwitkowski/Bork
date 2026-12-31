@@ -10,9 +10,10 @@
 ## Contents
 
 - `sources/` — reproducible Family A, B, and C matrix programs (+ `P5_p0_ref_BAD.bork`, `A00_mkh_ret.bork`, `B00_mkq_opt.bork`).
-- `sources_573.json` & `sources_573.tsv` — the 162 extracted `#573` revision 2 programs (`141` distinct UAFs + `21` controls incl. `ef_in_t`, `union_ok`, and `3` recursion controls; `pr5:p0_ref` is in `sources/P5_p0_ref_BAD.bork`). Bundled as JSON (keeping `sources_573/r1_cb2.bork` standalone for `envs_tests.rs`) so the PR stays under CodeRabbit's 100-file review limit. Unpack with `python3 -c 'import json,pathlib; [pathlib.Path("sources_573",k).write_text(v) for k,v in json.load(open("sources_573.json")).items()]'`.
+- `sources_573.json` & `sources_573.tsv` — the 162 extracted `#573` revision 2 programs (`141` distinct UAFs + `21` controls incl. `ef_in_t`, `union_ok`, and `3` recursion controls; `pr5:p0_ref` is in `sources/P5_p0_ref_BAD.bork`). The remaining 3 of the 144 UAFs named in plan rev 2 §9 are already committed directly in `tests/fixtures/closure_env_refused/` (`seg_push_issue.bork`, `seg_push_t_i32.bork`, `seg_push_t_n.bork`): `141 + 3 = 144` exact bijection (`leaf_ref_fn (2)`, `ref_h_cap_later2 (2)`, `wrap_mm (2)` correspond to `r2_leaf_ref_fn_2.bork`, `r2_ref_h_cap_later2_2.bork`, `r2_wrap_mm_2.bork`). Bundled as JSON (keeping `sources_573/r1_cb2.bork` standalone for `envs_tests.rs`) so the PR stays under CodeRabbit's 100-file review limit. Unpack with `python3 -c 'import json,pathlib; [pathlib.Path("sources_573",k).write_text(v) for k,v in json.load(open("sources_573.json")).items()]'`.
 - `expected.tsv` — baseline runtime oracle on `50badcd3` and approved PR 4 expected verdict per case.
-- `matrix.py` — runner verifying every case in `expected.tsv` (accepted cases exit 5 cleanly in release and `-g BORK_LEASE_AUDIT=1`; refused cases fail cleanly without `internal error`).
+- `matrix.py` — strict runner verifying every case in `expected.tsv` (accepted cases exit 5 with a valid complete 13-key `BORK_LEASE_AUDIT=1` report under `-g`; refused cases exit 1 with the expected verifier/`#589` diagnostic and never accept signals, crashes, missing files, panics, or `internal error`).
+- `verify_573.py` — validates all `144/144` UAFs (`141` from `sources_573.json` + `3` PR 1 fixtures) and all `21/21` controls using `matrix.py`'s strict validators.
 - `d9_measurements.txt` — raw baseline/narrowing probe outputs and final D11 `cost.sh` numbers (populated during PR 4 benchmarking).
 
 ## Approved D9 decisions

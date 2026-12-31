@@ -1428,3 +1428,458 @@ fun main(): i32 {\n\
     let (_, drop_e2d) = run_e2d(&bodies_b, &tcx_b, &dropped_b);
     assert!(!drop_e2d.is_empty(), "dropping whole_ret must refuse B12");
 }
+
+#[test]
+fn pr4_review_whole_ret_cfg_alias_call_and_invalidation() {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/mir/data/573/d9/sources");
+    // 1. Alias mutation (`val a = h; a.n = n; return h`) must invalidate `h` (`whole_ret == false`, CodeRabbit Thread 5).
+    //    First prove the same `mkx` shape WITH a local `N(6)` (valid store) DOES prove `whole_ret == true`,
+    //    so mutation 107 (dropping `taint_all` on failed alias store) flips the assertion.
+    let alias_ok_src = "\
+class N { id: i32 }\n\
+class M { n: N }\n\
+fun mkx(): M? {\n\
+    val m = M(N(5))\n\
+    val a = move m\n\
+    a.n = N(6)\n\
+    return Some(a)\n\
+}\n\
+fun main(): i32 {\n\
+    var q: () -> i32 = { -> 0 }\n\
+    if (true) {\n\
+        val t = mkx()\n\
+        val g = move (t) { -> if val y = t { y.n.id } else { 0 } }\n\
+        q = move g\n\
+    }\n\
+    return q()\n\
+}\n";
+    let (tcx_ao, bodies_ao) = build(alias_ok_src);
+    let (sums_ao, _) = Summaries::of_checked(&bodies_ao, &tcx_ao).expect("alias ok certifies");
+    assert!(sums_ao.envs.borrow().whole_rets.contains("mkx"), "valid alias store must keep whole_ret=true");
+    // Now test `val a = m; a.n = move ext; return Some(m)` directly on MIR (since Bork ownership moves `m` into `a`),
+    // cloning `m`'s handle into `a` so `a.n = move ext` writes through an alias while `Some(m)` returns the original local.
+    let alias_src = "\
+class N { id: i32 }\n\
+class M { n: N }\n\
+fun mkx(ext: N): M? {\n\
+    val m = M(N(5))\n\
+    m.n = move ext\n\
+    return Some(m)\n\
+}\n\
+fun main(): i32 {\n\
+    var q: () -> i32 = { -> 0 }\n\
+    if (true) {\n\
+        val t = mkx(N(9))\n\
+        val g = move (t) { -> if val y = t { y.n.id } else { 0 } }\n\
+        q = move g\n\
+    }\n\
+    return q()\n\
+}\n";
+    let (tcx_a, mut bodies_a) = build(alias_src);
+    {
+        let mkx_a = bodies_a.iter_mut().find(|b| b.name == "mkx").unwrap();
+        let m_local = mkx_a.locals.iter().enumerate().find(|(_, d)| d.name.as_deref() == Some("m")).map(|(i, _)| Local(i as u32)).unwrap();
+        let m_ty = mkx_a.locals[m_local.0 as usize].ty;
+        let a_local = Local(mkx_a.locals.len() as u32);
+        mkx_a.locals.push(LocalDecl { ty: m_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let stmts = &mut mkx_a.blocks[0].stmts;
+        let store_pos = stmts.iter().position(|s| matches!(&s.kind, StmtKind::Assign(dst, _) if !dst.is_bare() && dst.local == m_local)).expect("m.n = ext store");
+        let tpl = stmts[store_pos].clone();
+        if let StmtKind::Assign(dst, _) = &mut stmts[store_pos].kind {
+            dst.local = a_local;
+        }
+        stmts.insert(store_pos, Statement { kind: StmtKind::Assign(Place::local(a_local), Rvalue::Use(Operand::Copy(Place::local(m_local)))), ..tpl });
+    }
+    let unique_a: BTreeMap<&str, &Body> = bodies_a.iter().map(|b| (b.name.as_str(), b)).collect();
+    assert!(!envs::compute_whole_rets_for_test(&unique_a, &tcx_a).contains("mkx"), "alias store of caller param must invalidate whole_ret");
+    // End-to-end check: closure capturing `mkx(short_n)` cannot leave `if` region.
+    let alias_e2e = "\
+class N { id: i32 }\n\
+class M { n: N }\n\
+fun mkx(ext: N): M? {\n\
+    val m = M(N(5))\n\
+    val a = m\n\
+    a.n = move ext\n\
+    return Some(m)\n\
+}\n\
+fun main(): i32 {\n\
+    var q: () -> i32 = { -> 0 }\n\
+    if (true) {\n\
+        val short = N(7)\n\
+        val x = mkx(short)\n\
+        val g = move (x) { -> if val y = x { y.n.id } else { 0 } }\n\
+        q = move g\n\
+    }\n\
+    return q()\n\
+}\n";
+    let (tcx_ae, bodies_ae) = build(alias_e2e);
+    assert!(verify_program(bodies_ae, &tcx_ae).is_err(), "alias-mutated mkx return must not outlive caller arg");
+
+    // 2. Call mutation (`put(&rw m, ext)` and `put_ref(r, ext)`) must invalidate `whole_ret`.
+    let call_src = "\
+class N { id: i32 }\n\
+class M { n: N }\n\
+fun put(m: M, ext: N): i32 { m.n = move ext\n return 0 }\n\
+fun mkx(ext: N): M? {\n\
+    val m = M(N(5))\n\
+    val z = put(m, ext)\n\
+    return Some(m)\n\
+}\n\
+fun main(): i32 {\n\
+    val x = mkx(N(9))\n\
+    return if val y = x { y.n.id } else { 0 }\n\
+}\n";
+    let (tcx_c, bodies_c) = build(call_src);
+    let (sums_c, _) = Summaries::of_checked(&bodies_c, &tcx_c).expect("call certifies");
+    assert!(!sums_c.envs.borrow().whole_rets.contains("mkx"), "call with non-plain arg must invalidate whole_ret");
+
+    // 3. Managed `Ref<M>` call arg must also invalidate `whole_ret`.
+    let ref_call_src = "\
+class N { id: i32 }\n\
+class M { n: N }\n\
+fun put_r(r: Ref<M>, ext: N): i32 { return 0 }\n\
+fun mkx(ext: N): M? {\n\
+    val m = M(N(5))\n\
+    val r: Ref<M> = m\n\
+    val z = put_r(r, ext)\n\
+    return Some(m)\n\
+}\n\
+fun main(): i32 {\n\
+    val x = mkx(N(9))\n\
+    return if val y = x { y.n.id } else { 0 }\n\
+}\n";
+    let (tcx_rc, bodies_rc) = build(ref_call_src);
+    let (sums_rc, _) = Summaries::of_checked(&bodies_rc, &tcx_rc).expect("ref call certifies");
+    assert!(!sums_rc.envs.borrow().whole_rets.contains("mkx"), "call with Ref arg must invalidate whole_ret");
+
+    // 4. Per-block `roots` at CFG join (mutation 106): branch 1 roots `d -> ResultSink`, branch 2 does NOT.
+    //    `d` must NOT stay rooted after join -> `whole_ret == false`.
+    let b01 = std::fs::read_to_string(dir.join("B01_opt_leaf_inert.bork")).unwrap();
+    let (mut tcx_j, mut bodies_j) = build(&b01);
+    let mkx_j = bodies_j.iter_mut().find(|b| b.name == "mkx").unwrap();
+    let n_dyn = Local(mkx_j.locals.len() as u32);
+    let unit_ty = tcx_j.unit();
+    mkx_j.locals.push(LocalDecl { ty: unit_ty, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+    let mut b0 = mkx_j.blocks[0].clone();
+    let tpl = b0.stmts.iter().find(|s| matches!(s.kind, StmtKind::Alloc { .. })).unwrap().clone();
+    let alloc_n_pos = b0.stmts.iter().position(|s| matches!(s.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. })).unwrap();
+    let alloc_n_local = match &b0.stmts[alloc_n_pos].kind {
+        StmtKind::Alloc { dst, .. } => dst.local,
+        _ => unreachable!(),
+    };
+    let mut b1 = Block { stmts: vec![], term: Some(Terminator { span: crate::Span::default(), node: None, kind: TermKind::Goto(BlockId(3)), region: RegionId(0) }) };
+    let b2 = Block { stmts: vec![], term: Some(Terminator { span: crate::Span::default(), node: None, kind: TermKind::Goto(BlockId(3)), region: RegionId(0) }) };
+    let mut b3 = Block { stmts: b0.stmts.split_off(alloc_n_pos), term: b0.term.take() };
+    b0.stmts.push(Statement { kind: StmtKind::ArenaCreateDynamic { dst: n_dyn, parent: ArenaTarget::Root, scoped: false }, ..tpl.clone() });
+    b0.term = Some(Terminator { span: crate::Span::default(), node: None, kind: TermKind::Switch { value: Operand::Const(Const::Bool(true)), cases: vec![(1, BlockId(1))], otherwise: BlockId(2) }, region: RegionId(0) });
+    // Only branch 1 registers `ResultSink <- n_dyn`; branch 2 leaves `n_dyn` unrooted.
+    b1.stmts.push(Statement { kind: StmtKind::RegisterStrongRoot { owner: ArenaTarget::ResultSink, arena: n_dyn }, ..tpl.clone() });
+    // In `b3`, allocate `N` in `fresh(n_dyn)` and store into `Some` in `ResultSink`: requires `outlives(n_dyn, Sink)`.
+    for s in &mut b3.stmts {
+        if let StmtKind::Alloc { dst, kind: AllocKind::Object { .. }, arena } = &mut s.kind {
+            if dst.local == alloc_n_local {
+                *arena = ArenaTarget::Fresh(n_dyn.0);
+            }
+        }
+    }
+    mkx_j.blocks = vec![b0, b1, b2, b3];
+    let (sums_j, _) = Summaries::of_checked(&bodies_j, &tcx_j).expect("join certifies");
+    assert!(!sums_j.envs.borrow().whole_rets.contains("mkx"), "unrooted branch at CFG join must clear roots and refuse whole_ret");
+    // Also verify block-reordering / body-order independence and `callers_of` re-enqueueing (mutation 113).
+    // `a_mid` discards `z_top()` and returns `Some(M(N(5)))`; `z_top` returns `a_mid()`.
+    // DFS starts at `a_mid`, producing postorder `[z_top, a_mid]`, so `z_top` is popped BEFORE `a_mid`
+    // and can only prove `whole_ret=true` when `a_mid` re-enqueues `callers_of["a_mid"]`.
+    let chain_src = "\
+class N { id: i32 }\n\
+class M { n: N }\n\
+fun a_mid(k: i32): M? {\n    if (k > 0) { val _d = z_top(k - 1) }\n    return Some(M(N(5)))\n}\n\
+fun z_top(k: i32): M? { return a_mid(k) }\n\
+fun c_leaf(): M? { return Some(M(N(5))) }\n\
+fun b_mid(): M? { return c_leaf() }\n\
+fun a_top(): M? { return b_mid() }\n\
+fun y_cyc2(k: i32): M? { return w_cyc1(k) }\n\
+fun w_cyc1(k: i32): M? { return y_cyc2(k) }\n\
+fun main(): i32 {\n var q: () -> i32 = { -> 1 }\n if (true) {\n val t = a_top()\n val g = move (t) { -> if val x = t { x.n.id } else { 0 } }\n q = move g\n }\n var q2: () -> i32 = { -> 1 }\n if (true) {\n val t2 = z_top(1)\n val g2 = move (t2) { -> if val x2 = t2 { x2.n.id } else { 0 } }\n q2 = move g2\n }\n val u = w_cyc1(1)\n val b = if val y = u { y.n.id } else { 0 }\n return q() + q2() + b }\n";
+    let (tcx_ch, bodies_ch) = build(chain_src);
+    let (sums_ch, _) = Summaries::of_checked(&bodies_ch, &tcx_ch).expect("chain certifies");
+    let wr = &sums_ch.envs.borrow().whole_rets;
+    assert!(wr.contains("a_top") && wr.contains("b_mid") && wr.contains("c_leaf"), "reverse-dep chain must prove all 3: {wr:?}");
+    assert!(wr.contains("a_mid") && wr.contains("z_top"), "callers_of must re-enqueue z_top after a_mid proves whole_ret: {wr:?}");
+    assert!(!wr.contains("w_cyc1") && !wr.contains("y_cyc2"), "pure cycle must stay whole_ret=false: {wr:?}");
+    let mut rev_bodies = bodies_ch.clone();
+    rev_bodies.reverse();
+    let (sums_rev, _) = Summaries::of_checked(&rev_bodies, &tcx_ch).expect("rev chain certifies");
+    assert_eq!(*wr, sums_rev.envs.borrow().whole_rets, "body order must not change whole_rets");
+
+    // 5. `RegionExit`/`RegionReset` invalidation (mutation 109): object in `Dyn` rooted in `Lex(r0)`
+    //    and `EnumSlot` in `Lex(r0)` prove `whole_ret=true` BEFORE `RegionReset(r0)` is inserted,
+    //    and must turn `whole_ret=false` once `RegionReset(r0)` invalidates `Lex(r0)` and its rooted `Dyn`.
+    let (mut tcx_rr, mut bodies_rr) = build(&b01);
+    let mkx_rr = bodies_rr.iter_mut().find(|b| b.name == "mkx").unwrap();
+    let d_rr = Local(mkx_rr.locals.len() as u32);
+    let r_rr = Local(mkx_rr.locals.len() as u32 + 1);
+    let unit_rr = tcx_rr.unit();
+    mkx_rr.locals.push(LocalDecl { ty: unit_rr, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+    mkx_rr.locals.push(LocalDecl { ty: unit_rr, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+    let tpl_rr = mkx_rr.blocks[0].stmts.iter().find(|s| matches!(s.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. })).unwrap().clone();
+    let pos_rr = mkx_rr.blocks[0].stmts.iter().position(|s| matches!(s.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. })).unwrap();
+    let mut stmts_rr = mkx_rr.blocks[0].stmts.clone();
+    let mut opt_local = None;
+    for s in &mut stmts_rr {
+        match &mut s.kind {
+            StmtKind::Alloc { kind: AllocKind::Object { .. }, arena, .. } => *arena = ArenaTarget::Fresh(d_rr.0),
+            StmtKind::Alloc { dst, kind: AllocKind::EnumSlot { .. }, arena } => {
+                *arena = ArenaTarget::Region(RegionId(0));
+                opt_local = Some(dst.local);
+            }
+            _ => {}
+        }
+    }
+    let opt_local = opt_local.expect("EnumSlot in B01::mkx");
+    stmts_rr.splice(
+        pos_rr..pos_rr,
+        [
+            Statement { kind: StmtKind::ArenaCreateDynamic { dst: d_rr, parent: ArenaTarget::Root, scoped: false }, ..tpl_rr.clone() },
+            Statement { kind: StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(RegionId(0)), arena: d_rr }, ..tpl_rr.clone() },
+        ],
+    );
+    let ret_pos = stmts_rr.iter().position(|s| matches!(s.kind, StmtKind::RegionExit(RegionId(0)))).unwrap();
+    let ret_l = mkx_rr.ret;
+    stmts_rr.insert(ret_pos, Statement { kind: StmtKind::CopyInto { dst: Place::local(ret_l), src: Place::local(opt_local), arena: ArenaTarget::ResultSink }, ..tpl_rr.clone() });
+    mkx_rr.blocks[0].stmts = stmts_rr.clone();
+    let unique_rr_ok: BTreeMap<&str, &Body> = bodies_rr.iter().map(|b| (b.name.as_str(), b)).collect();
+    assert!(envs::compute_whole_rets_for_test(&unique_rr_ok, &tcx_rr).contains("mkx"), "before RegionReset(r0), Dyn rooted in Lex(r0) copied to Sink must prove whole_ret");
+    // Now insert `RegionReset(r0)` strictly before `CopyInto(ret, opt, ResultSink)`.
+    let mkx_rr = bodies_rr.iter_mut().find(|b| b.name == "mkx").unwrap();
+    mkx_rr.blocks[0].stmts.insert(ret_pos, Statement { kind: StmtKind::RegionReset { region: RegionId(0), dst: r_rr }, ..tpl_rr });
+    let unique_rr: BTreeMap<&str, &Body> = bodies_rr.iter().map(|b| (b.name.as_str(), b)).collect();
+    assert!(!envs::compute_whole_rets_for_test(&unique_rr, &tcx_rr).contains("mkx"), "RegionReset(r0) must invalidate Dyn rooted in Lex(r0)");
+}
+
+#[test]
+fn pr4_review_may_extend_hidden_slotview_and_unext_checks() {
+    // 1. `Invoke.hidden` carrying `ObjectArena(arg)` marks `arg` in `may_extend` (mutation 110).
+    let (tcx_h2, mut bodies_h2) = build(
+        "class N { id: i32 }\nclass H { cb: () -> i32 }\nfun helper(): N { return N(5) }\nfun pass_hidden(q: &rw H): i32 { val x = helper()\n return x.id }\nfun main(): i32 { var h = H({ -> 1 })\n return pass_hidden(&rw h) }\n",
+    );
+    let q2 = {
+        let m = bodies_h2.iter().find(|b| b.name == "pass_hidden").unwrap();
+        m.locals.iter().enumerate().find(|(_, d)| d.name.as_deref() == Some("q")).map(|(i, _)| Local(i as u32)).unwrap()
+    };
+    let ph = bodies_h2.iter_mut().find(|b| b.name == "pass_hidden").unwrap();
+    let mut patched = false;
+    for blk in &mut ph.blocks {
+        if let Some(TermKind::Call { hidden, .. }) = blk.term.as_mut().map(|t| &mut t.kind) {
+            hidden.push(ArenaTarget::ObjectArena(q2));
+            patched = true;
+        }
+    }
+    assert!(patched, "must patch hidden sink");
+    let (sums_h2, _) = Summaries::of_checked(&bodies_h2, &tcx_h2).expect("pass_hidden certifies");
+    assert!(
+        sums_h2.envs.borrow().by["pass_hidden"].0.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(0))),
+        "Invoke.hidden ObjectArena(arg) must mark arg may_extend: {:?}",
+        sums_h2.envs.borrow().by["pass_hidden"].0
+    );
+
+    // 2. `SlotView`/`SlotViewRw` alias propagation marks buffer arg in `may_extend` (mutation 111).
+    let sv_src = "\
+class N { id: i32 }\n\
+fun keep(n: ArenaRef<N>): i32 { val r: ArenaRef<N> = n\n return 0 }\n\
+fun view_ext(v: &Vec<ArenaRef<N>>, _f: () -> i32): i32 { val x = v[0]\n return keep(x) }\n\
+fun main(): i32 { var v: Vec<ArenaRef<N>> = vecNew()\n val n: ArenaRef<N> = N(5)\n v.push(n)\n return view_ext(&v, { -> 0 }) }\n";
+    let (mut tcx_sv, mut bodies_sv) = build(sv_src);
+    {
+        let ve = bodies_sv.iter_mut().find(|b| b.name == "view_ext").unwrap();
+        let v_local = ve.locals.iter().enumerate().find(|(_, d)| d.name.as_deref() == Some("v")).map(|(i, _)| Local(i as u32)).unwrap();
+        let x_local = ve.locals.iter().enumerate().find(|(_, d)| d.name.as_deref() == Some("x")).map(|(i, _)| Local(i as u32)).unwrap();
+        let tpl = ve.blocks[0].stmts[0].clone();
+        let unit_sv = tcx_sv.unit();
+        let buf_local = Local(ve.locals.len() as u32);
+        ve.locals.push(LocalDecl { ty: unit_sv, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+        let buf_place = Place { local: v_local, proj: vec![Proj::Deref, Proj::Field(0)] };
+        // Build `buf = (*v).buf; x = SlotView(v, buf, 0); return keep(x)` directly so mutation 111 tests `SlotView` (not `Vec.get`).
+        let mut new_stmts = vec![
+            Statement { kind: StmtKind::Assign(Place::local(buf_local), Rvalue::Use(Operand::Copy(buf_place))), ..tpl.clone() },
+            Statement {
+                kind: StmtKind::Intrinsic {
+                    dst: Some(Place::local(x_local)),
+                    op: IntrinsicOp::SlotView,
+                    args: vec![Operand::Copy(Place::local(v_local)), Operand::Copy(Place::local(buf_local)), Operand::Const(Const::Int(0))],
+                    arena: None,
+                },
+                ..tpl
+            },
+        ];
+        let ret_term = ve.blocks.iter().find_map(|b| b.term.as_ref().filter(|t| matches!(&t.kind, TermKind::Call { callee, .. } if callee == "keep"))).cloned().expect("call keep");
+        let ret_blk = ve.blocks.iter().find_map(|b| b.term.as_ref().filter(|t| matches!(t.kind, TermKind::Return))).cloned().expect("return");
+        new_stmts.shrink_to_fit();
+        let mut call_t = ret_term;
+        if let TermKind::Call { args, target, .. } = &mut call_t.kind {
+            *args = vec![Operand::Copy(Place::local(x_local))];
+            *target = Some(BlockId(1));
+        }
+        ve.blocks = vec![Block { stmts: new_stmts, term: Some(call_t) }, Block { stmts: vec![], term: Some(ret_blk) }];
+    }
+    let ve_body = bodies_sv.iter().find(|b| b.name == "view_ext").unwrap();
+    assert!(
+        ve_body.blocks.iter().flat_map(|b| &b.stmts).any(|s| matches!(s.kind, StmtKind::Intrinsic { op: IntrinsicOp::SlotView | IntrinsicOp::SlotViewRw, .. })),
+        "view_ext must emit SlotView/SlotViewRw: {ve_body:?}"
+    );
+    let (sums_sv, _) = Summaries::of_checked(&bodies_sv, &tcx_sv).expect("view_ext certifies");
+    assert!(
+        sums_sv.envs.borrow().by["view_ext"].0.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(0))),
+        "SlotView alias passed to may_extend callee must mark Vec arg may_extend: {:?}",
+        sums_sv.envs.borrow().by["view_ext"].0
+    );
+
+    // 3. `unextendable_roots` refuses `fixed_r` if `RegionReset(fixed_r)` appears in body (mutation 112).
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/mir/data/573/d9/sources");
+    let a01 = std::fs::read_to_string(dir.join("A01_union_ok.bork")).unwrap();
+    let (mut tcx_u, mut bodies_u) = build(&a01);
+    let m_u = bodies_u.iter_mut().find(|b| b.name == "main").unwrap();
+    let dummy = Local(m_u.locals.len() as u32);
+    let unit_u = tcx_u.unit();
+    m_u.locals.push(LocalDecl { ty: unit_u, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+    let tpl_u = m_u.blocks[0].stmts[0].clone();
+    let root_rs: BTreeSet<RegionId> = m_u.blocks.iter().flat_map(|b| &b.stmts).filter_map(|s| match &s.kind {
+        StmtKind::RegisterStrongRoot { owner: ArenaTarget::Current, .. } => Some(s.region),
+        StmtKind::RegisterStrongRoot { owner: ArenaTarget::Region(r), .. } => Some(*r),
+        _ => None,
+    }).collect();
+    assert!(!root_rs.is_empty(), "RegisterStrongRoot in A01 main");
+    for rr in root_rs {
+        m_u.blocks[0].stmts.insert(2, Statement { kind: StmtKind::RegionReset { region: rr, dst: dummy }, ..tpl_u.clone() });
+    }
+    let (sums_u, _) = Summaries::of_checked(&bodies_u, &tcx_u).expect("reset A01 certifies");
+    let tab_u = sums_u.envs.borrow();
+    let m_u_ro = bodies_u.iter().find(|b| b.name == "main").unwrap();
+    assert!(envs::unextendable_roots_for_test(m_u_ro, &tcx_u, tab_u.meta_for(m_u_ro, &tcx_u).as_deref(), &tab_u).is_empty(), "RegionReset(fixed_r) must block unextendable_roots");
+
+    // 4. `env_owner` poisoning: overwriting a closure local allocated in `ObjectArena(a)` with another closure
+    //    must still mark `may_extend` on `a.cb = cl` (mutation 114).
+    let own_poison_src = "\
+class H { cb: () -> i32 }\n\
+fun poison(a: H, b: H, cond: bool): i32 {\n\
+    var cl: () -> i32 = { -> 1 }\n\
+    if (cond) { cl = b.cb }\n\
+    a.cb = move cl\n\
+    return 0\n\
+}\n\
+fun main(): i32 {\n\
+    val a = H({ -> 1 })\n\
+    val b = H({ -> 2 })\n\
+    return poison(a, b, true)\n\
+}\n";
+    let (tcx_op, bodies_op) = build(own_poison_src);
+    let (sums_op, _) = Summaries::of_checked(&bodies_op, &tcx_op).expect("poison certifies");
+    assert!(
+        sums_op.envs.borrow().by["poison"].0.may_extend.as_ref().is_some_and(|s| s.contains(&envs::ExtArg::Arg(1))),
+        "reassigned closure stored into a.cb must mark Arg(1) may_extend: {:?}",
+        sums_op.envs.borrow().by["poison"].0
+    );
+}
+
+#[test]
+fn pr4_d9_scaling_tests() {
+    fn run_chain(n: usize, reverse_names: bool) -> (usize, usize, f64) {
+        let mut src = String::from("class N { id: i32 }\nclass M { n: N }\n");
+        let name = |i: usize| if reverse_names { format!("f{:05}", n - 1 - i) } else { format!("f{:05}", i) };
+        for i in 0..n - 1 {
+            src.push_str(&format!("fun {}(): M? {{ return {}() }}\n", name(i), name(i + 1)));
+        }
+        src.push_str(&format!("fun {}(): M? {{ return Some(M(N(5))) }}\n", name(n - 1)));
+        // Match `B00_mkq_opt`: capture `t` and escape `g` from `if (true)` so `mir::plan` allocates `M`/`N` dynamically.
+        src.push_str(&format!("fun main(): i32 {{\n    var q: () -> i32 = {{ -> 1 }}\n    if (true) {{\n        val t = {}()\n        val g = move (t) {{ -> if val x = t {{ x.n.id }} else {{ 0 }} }}\n        q = move g\n    }}\n    return q()\n}}\n", name(0)));
+        let (tcx, bodies) = build(&src);
+        let unique: BTreeMap<&str, &Body> = bodies.iter().map(|b| (b.name.as_str(), b)).collect();
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let (wb, ws, _, _) = envs::get_d9_counters();
+        assert_eq!(wr.len(), n, "all {n} chain bodies must prove whole_ret");
+        (wb, ws, ms)
+    }
+    for n in [100usize, 500, 1000] {
+        let (wb_fwd, ws_fwd, ms_fwd) = run_chain(n, false);
+        let (wb_rev, ws_rev, ms_rev) = run_chain(n, true);
+        assert_eq!(wb_fwd, n, "forward chain must analyze each body once (N={n})");
+        assert_eq!(wb_rev, n, "reverse-named chain must analyze each body once (N={n})");
+        eprintln!("SCALE whole_ret_chain N={n}: fwd bodies={wb_fwd} stmts={ws_fwd} {ms_fwd:.2}ms | rev bodies={wb_rev} stmts={ws_rev} {ms_rev:.2}ms");
+    }
+    // Many dynamic arenas in one body: duplicate a single-arena MIR template N times so we measure `unextendable_roots` directly (not `mir::plan`).
+    for n in [100usize, 500, 1000] {
+        let (mut tcx, mut bodies) = build("class N { id: i32 }\nfun main(): i32 {\n    val r0: ArenaRef<N> = N(0)\n    return r0?.id ?: 0\n}\n");
+        let unit_ty = tcx.unit();
+        let m = bodies.iter_mut().find(|b| b.name == "main").unwrap();
+        let tpl = m.blocks[0].stmts.iter().find(|s| matches!(s.kind, StmtKind::Alloc { kind: AllocKind::Object { .. }, .. })).unwrap().clone();
+        let n_ty = match &tpl.kind {
+            StmtKind::Alloc { dst, .. } => m.locals[dst.local.0 as usize].ty,
+            _ => unreachable!(),
+        };
+        m.blocks[0].stmts.retain(|s| matches!(s.kind, StmtKind::RegionEnter(_) | StmtKind::RegionExit(_) | StmtKind::StorageLive(_) | StmtKind::StorageDead(_)));
+        let insert_at = m.blocks[0].stmts.iter().position(|s| matches!(s.kind, StmtKind::RegionEnter(_))).unwrap() + 1;
+        let mut added = Vec::with_capacity(n * 3);
+        for _ in 0..n {
+            let d = Local(m.locals.len() as u32);
+            m.locals.push(LocalDecl { ty: unit_ty, kind: LocalKind::Hidden(HiddenKind::DynamicArena), name: None, region: RegionId(0) });
+            let o = Local(m.locals.len() as u32);
+            m.locals.push(LocalDecl { ty: n_ty, kind: LocalKind::Temp, name: None, region: RegionId(0) });
+            added.push(Statement { kind: StmtKind::ArenaCreateDynamic { dst: d, parent: ArenaTarget::Root, scoped: false }, ..tpl.clone() });
+            added.push(Statement { kind: StmtKind::RegisterStrongRoot { owner: ArenaTarget::Current, arena: d }, ..tpl.clone() });
+            added.push(Statement { kind: StmtKind::Alloc { dst: Place::local(o), kind: AllocKind::Object { class: "N".into() }, arena: ArenaTarget::Fresh(d.0) }, ..tpl.clone() });
+        }
+        m.blocks[0].stmts.splice(insert_at..insert_at, added);
+        let sums = Summaries::default();
+        let tab = sums.envs.borrow();
+        let m_ro = bodies.iter().find(|b| b.name == "main").unwrap();
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let got = envs::unextendable_roots_for_test(m_ro, &tcx, None, &tab);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let (_, _, us, ust) = envs::get_d9_counters();
+        assert_eq!(us, 1, "must scan body exactly once regardless of arena count");
+        assert_eq!(got.len(), n, "all {n} disjoint arenas must be proven unextendable");
+        eprintln!("SCALE unext_arenas N={n}: arenas={n} scans={us} stmts={ust} {ms:.2}ms");
+    }
+    // Many aliases & branches in one `whole_ret` function (guaranteed termination, no `steps > 500` cap).
+    for n in [100usize, 500] {
+        let mut src = String::from("class N { id: i32 }\nclass M { n: N }\nfun mkx(cond: bool): M? {\n    val x0 = M(N(1))\n");
+        for i in 0..n {
+            src.push_str(&format!("    val a{i} = move x{i}\n    val x{} = if (cond) {{ move a{i} }} else {{ move a{i} }}\n", i + 1));
+        }
+        src.push_str(&format!("    return Some(x{n})\n}}\nfun main(): i32 {{\n    var q: () -> i32 = {{ -> 1 }}\n    if (true) {{\n        val t = mkx(true)\n        val g = move (t) {{ -> if val y = t {{ y.n.id }} else {{ 0 }} }}\n        q = move g\n    }}\n    return q()\n}}\n"));
+        let (tcx, bodies) = build(&src);
+        let unique: BTreeMap<&str, &Body> = bodies.iter().map(|b| (b.name.as_str(), b)).collect();
+        envs::reset_d9_counters();
+        let t0 = std::time::Instant::now();
+        let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        let (wb, ws, _, _) = envs::get_d9_counters();
+        assert!(wr.contains("mkx"), "alias/branch mkx (N={n}) must terminate and prove whole_ret");
+        eprintln!("SCALE whole_ret_aliases N={n}: bodies={wb} stmts={ws} {ms:.2}ms");
+    }
+}
+
+#[test]
+#[ignore]
+fn pr4_d9_scaling_10000_ignored() {
+    let n = 10000usize;
+    let mut src = String::from("class N { id: i32 }\nclass M { n: N }\n");
+    for i in 0..n - 1 {
+        src.push_str(&format!("fun f{i:05}(): M? {{ return f{:05}() }}\n", i + 1));
+    }
+    src.push_str(&format!("fun f{:05}(): M? {{ return Some(M(N(5))) }}\n", n - 1));
+    src.push_str("fun main(): i32 {\n    var q: () -> i32 = { -> 1 }\n    if (true) {\n        val t = f00000()\n        val g = move (t) { -> if val x = t { x.n.id } else { 0 } }\n        q = move g\n    }\n    return q()\n}\n");
+    let (tcx, bodies) = build(&src);
+    let unique: BTreeMap<&str, &Body> = bodies.iter().map(|b| (b.name.as_str(), b)).collect();
+    envs::reset_d9_counters();
+    let t0 = std::time::Instant::now();
+    let wr = envs::compute_whole_rets_for_test(&unique, &tcx);
+    let ms = t0.elapsed().as_secs_f64() * 1e3;
+    let (wb, ws, _, _) = envs::get_d9_counters();
+    assert_eq!(wr.len(), n);
+    assert_eq!(wb, n);
+    eprintln!("SCALE whole_ret_chain N={n}: bodies={wb} stmts={ws} {ms:.2}ms");
+}
