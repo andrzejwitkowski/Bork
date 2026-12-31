@@ -43,9 +43,6 @@ fn fresh_solve(bodies: &[Body], tcx: &TyCtx, base: &Summaries) -> Summaries {
         let t = fresh.envs.borrow();
         bodies.iter().rev().filter(|b| t.meta_for(b, tcx).is_some()).collect()
     };
-    for &b in &rev {
-        let _ = run_with(b, tcx, None, &fresh, false);
-    }
     envs::settle(&rev, tcx, &fresh, None).expect("fresh settle");
     envs::close(&fresh);
     fresh
@@ -336,6 +333,7 @@ fun main(): i32 {\n\
     envs::close(&fresh_sums);
 
     assert_eq!(snapshot_tab(&rb_sums.envs.borrow()), snapshot_tab(&fresh_sums.envs.borrow()));
+    assert_eq!(rb_sums.envs.borrow().stats.commits, fresh_sums.envs.borrow().stats.commits, "rollback must reset env table stats before rebuilding");
     assert_eq!(run_e2d(&bodies, &tcx, &rb_sums), run_e2d(&bodies, &tcx, &fresh_sums));
 }
 
