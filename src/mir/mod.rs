@@ -112,4 +112,6 @@ pub use capability::Capability;
 pub use lease::Summaries;
 
 #[cfg(test)]
+mod safepoint_diag_tests;
+#[cfg(test)]
 mod tests;

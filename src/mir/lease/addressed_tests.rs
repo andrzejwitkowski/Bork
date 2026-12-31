@@ -648,11 +648,13 @@ fun main(): i32 { return branch(true) }\n";
     {
         let _g = fault_guard(SolverFault { skip_edge_close: true, ..Default::default() });
         let err = verify_program(bodies.clone(), &tcx).err().expect("skip_edge_close must fail");
+        assert!(!err.is_env_lifetime_only(), "C2/C4 must stay Internal: {err:?}");
         assert!(matches!(err.errors[0].message.as_str(), m if m.contains("(C2)") || m.contains("(C4)")), "{err:?}");
     }
     {
         let _g = fault_guard(SolverFault { drop_addr_grow: true, ..Default::default() });
         let err = verify_program(bodies.clone(), &tcx).err().expect("drop_addr_grow must fail C3");
+        assert!(!err.is_env_lifetime_only(), "C3 must stay Internal: {err:?}");
         assert!(err.errors[0].message.contains("(C3)"), "{err:?}");
     }
 
@@ -1268,7 +1270,7 @@ fn home_proof_produces_in_home_only_with_verified_evidence() {
     assert_eq!(writes_no_sink.get(&0), Some(&CaptureWrite::Unknown), "missing ret_in_sink must not prove InHome");
     // C5 rejects the forged `InHome` contract when `ret_in_sink` is missing.
     let live_f = crate::mir::safepoint::live_points(cl_f, &tcx_f);
-    let (_, c5_err) = check_body_and_c5(cl_f, &tcx_f, &live_f, &no_sink, true).expect("certifies");
+    let (_, _, c5_err) = check_body_and_c5(cl_f, &tcx_f, &live_f, &no_sink, true).expect("certifies");
     assert!(c5_err.is_some_and(|e| e.rule == Rule::C5 && e.what.contains("closure_writes")));
 
     // Allocation in another arena (`Current`) yields `Unknown`.
@@ -1604,4 +1606,33 @@ fun main(): i32 {\n\
     }
     let l_sums = Summaries::of(&lose_bodies, &tcx);
     assert_eq!(l_sums.closure_writes[cl_name].get(&0), Some(&CaptureWrite::Unknown));
+}
+
+#[test]
+fn addressed_local_env_emits_typed_env_lifetime_with_user_name() {
+    let src = "\
+fun main(): i32 {\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    val f = { ->\n\
+        cb = { -> 2 }\n\
+        0\n\
+    }\n\
+    return f() + cb()\n\
+}\n";
+    let (tcx, bodies) = program_bodies(src);
+    let sums = Summaries::of(&bodies, &tcx);
+    let cl = bodies.iter().find(|b| b.name.starts_with("main$closure") && b.env_modes.contains(&crate::hir::CaptureMode::ByAddress)).expect("writer closure");
+    let cb = local_named(cl, "cb");
+    let cx = make_ctx(cl, &tcx, None, &sums);
+    let mut st = S::default();
+    st.envs.insert(cb, std::rc::Rc::new(super::envs::Envs { stays: BTreeSet::from([super::envs::Key::At(Own::Lex(RegionId(0)))]), ..Default::default() }));
+    let before = cx.addr_before(&st, &[cb]);
+    let mut internal = Vec::new();
+    cx.addr_defined(&mut st, before, false, &mut |_, m| internal.push(m), Some(0));
+    assert!(internal.is_empty(), "addressed local env must not be reported as Internal: {internal:?}");
+    let errs = std::mem::take(&mut cx.cur.borrow_mut().env_errs);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(errs[0].0, Some(0));
+    assert!(errs[0].1.contains("Conf: a closure environment from a local region is stored in"), "{errs:?}");
+    assert!(errs[0].2.contains("`cb`") && !errs[0].2.contains(&format!("_{}", cb.0)), "{errs:?}");
 }

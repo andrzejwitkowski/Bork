@@ -45,6 +45,7 @@ fn an_entry_state_below_the_parameters_is_refused() {
     let _guard = fault_guard(SolverFault { weaken_entry: true, ..Default::default() });
     let err = verify_program(bodies, &tcx).err().expect("C1 must reject weakened entry state");
     assert_eq!(err.function, "f");
+    assert!(!err.is_env_lifetime_only(), "C1 must stay Internal: {err:?}");
     assert!(err.errors[0].message.contains("(C1)"), "{err:?}");
 }
 

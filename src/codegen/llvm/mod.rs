@@ -76,8 +76,10 @@ pub fn emit_module_from<'ctx>(
         .collect::<Result<Callees, Diagnostic>>()?;
     let bodies = bodies.into_iter().collect::<Result<Vec<_>, _>>().map_err(mir_error)?;
     // RFC 0009 §4: every body passes structure, Conf, T1, placement, SP and certification before any function is lowered.
-    let program = crate::mir::safepoint::verify_program(bodies, tcx)
-        .map_err(|r| codegen_error(format!("internal error: invalid MIR for `{}`: {}", r.function, r.errors[0]), None))?;
+    let program = crate::mir::safepoint::verify_program(bodies, tcx).map_err(|r| {
+        let body_source = hir.functions.iter().find(|f| f.name == r.function).and_then(|f| f.source);
+        r.into_diagnostic(body_source, source.map(|(text, _)| text))
+    })?;
     lower::lower_program(&cx, &callees, &hir.functions, program)?;
     if let Some(debug) = &cx.debug {
         debug.builder.finalize();

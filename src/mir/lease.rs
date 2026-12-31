@@ -61,6 +61,8 @@ use crate::ty::{TyCtx, TyData, TyId};
 type Report<'a> = dyn FnMut(Option<usize>, String) + 'a;
 /// `(block, statement, message)`.
 pub(super) type Found = Vec<(BlockId, Option<usize>, String)>;
+/// `(block, statement, message, user_note)` for [`super::verify::VerifyKind::EnvLifetime`] findings.
+pub(super) type EnvFound = Vec<(BlockId, Option<usize>, String, String)>;
 
 /// A stable arena identity.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -839,8 +841,9 @@ pub(super) fn check(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Result<Found,
 
 /// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call from one certified run.
 /// The caller (`safepoint.rs`) partitions `SP:` messages from the rest.
-pub(super) fn check_split(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints, sums: &Summaries) -> Result<Found, certify::Uncertified> {
-    Ok(run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false, false)?.into_parts().0)
+pub(super) fn check_split(body: &Body, tcx: &TyCtx, live: &super::safepoint::LivePoints, sums: &Summaries) -> Result<(Found, EnvFound), certify::Uncertified> {
+    let (found, env, _) = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false, false)?.into_typed_parts();
+    Ok((found, env))
 }
 
 /// What a class instance is called where facts about its fields are kept (`Summaries::key`): instances that some flow of the program takes for each
@@ -965,6 +968,8 @@ struct BlockOut {
     escapes: BTreeMap<(Local, Own), BlockId>,
     adaptive: BTreeMap<Local, BlockId>,
     env: Option<Box<envs::EnvContract>>,
+    /// Typed [`super::verify::VerifyKind::EnvLifetime`] findings drained by `certify::certify` (discarded by `solve`).
+    env_errs: Vec<(Option<usize>, String, String)>,
 }
 
 /// What a callee's returned `Buf` is, for its callers (#434). Only a buffer the callee allocated itself, never published,
@@ -1312,13 +1317,24 @@ pub(super) fn check_body_and_c5(
     live: &super::safepoint::LivePoints,
     sums: &Summaries,
     is_closure: bool,
-) -> Result<(Found, Option<certify::Uncertified>), certify::Uncertified> {
-    let (found, outs) = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false, true)?.into_parts();
+) -> Result<(Found, EnvFound, Option<certify::Uncertified>), certify::Uncertified> {
+    let (found, env, outs) = run_certified(body, tcx, Some(live), sums, sums.effects.contains_key(&body.name), false, true)?.into_typed_parts();
     let c5 = certify::check_body_c5(body, tcx, sums, is_closure, outs);
-    Ok((found, c5))
+    Ok((found, env, c5))
 }
 
 pub(super) use certify::{check_program_c5, Uncertified};
+#[cfg(test)]
+pub(super) fn c2_fault_guard() -> impl Drop {
+    certify::fault_guard(certify::SolverFault { skip_join: true, ..Default::default() })
+}
+
+#[cfg(test)]
+impl Summaries {
+    pub(super) fn forge_ret_in_sink(&mut self, name: &str) {
+        self.ret_in_sink.insert(name.into());
+    }
+}
 
 impl Summaries {
     pub fn of<'a>(bodies: impl IntoIterator<Item = &'a Body>, tcx: &TyCtx) -> Summaries {
@@ -4293,6 +4309,10 @@ impl Ctx<'_> {
 
     // --- transfer ---
 
+    pub(super) fn push_env_err(&self, stmt: Option<usize>, message: String, note: String) {
+        self.cur.borrow_mut().env_errs.push((stmt, message, note));
+    }
+
     /// Analyses one block and returns the effects, audit and `Return` summary produced from its entry state.
     fn block(&self, bi: usize, st: &mut S, rep: &mut Report) -> BlockOut {
         *self.cur.borrow_mut() = BlockOut { audit: self.collect_audit.then(BlockAudit::default), ..BlockOut::default() };
@@ -4508,7 +4528,11 @@ impl Ctx<'_> {
                 && self.body.local(self.body.ret).is_some_and(|l| self.may_hold_callable(l.ty))
                 && self.has_local_env(st, &Place::local(self.body.ret))
             {
-                rep(None, "Conf: a closure environment from a local region is returned".to_string());
+                self.push_env_err(
+                    None,
+                    "Conf: a closure environment from a local region is returned".to_string(),
+                    "the closure environment is allocated in a local region that ends when the function returns".to_string(),
+                );
             }
             self.leaves_body(st, &Operand::Copy(Place::local(self.body.ret)), "returned", rep, None);
             t.kind.events(&mut |e| {

@@ -17,10 +17,15 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::body::*;
-use super::verify::VerifyError;
+use super::verify::{VerifyError, VerifyKind};
 #[cfg(test)]
 use super::verify::verify;
+use crate::diag::{Diagnostic, Note, Phase, Severity};
+use crate::span::Span;
 use crate::ty::TyCtx;
+
+/// User-facing diagnostic message for [`VerifyKind::EnvLifetime`] rejections.
+pub const ENV_LIFETIME_MSG: &str = "this closure needs something that is freed before the value that stores it";
 
 /// Locals used later, at each point that can collect.
 #[derive(Default)]
@@ -133,7 +138,7 @@ fn is_sp(s: &Statement) -> bool {
 /// Placement rules, checked on the CFG alone.
 fn placement(body: &Body) -> Vec<VerifyError> {
     let mut errors = Vec::new();
-    let mut err = |b: usize, s: Option<usize>, m: String| errors.push(VerifyError { block: Some(BlockId(b as u32)), stmt: s, message: m });
+    let mut err = |b: usize, s: Option<usize>, m: String| errors.push(VerifyError::internal(Some(BlockId(b as u32)), s, m));
     let n = body.blocks.len();
     // Blocks reachable from the entry.
     let mut reach = vec![false; n];
@@ -223,12 +228,66 @@ pub struct Rejected {
     pub function: String,
     pub errors: Vec<VerifyError>,
     pub dump: String,
+    /// Source span of the first [`VerifyKind::EnvLifetime`] finding when the rejection contains only those.
+    pub span: Option<Span>,
 }
 
 impl Rejected {
+    /// True only when at least one error exists and every error is [`VerifyKind::EnvLifetime`].
+    pub fn is_env_lifetime_only(&self) -> bool {
+        !self.errors.is_empty() && self.errors.iter().all(|e| e.kind == VerifyKind::EnvLifetime)
+    }
+
+    /// Converts this rejection to a [`Diagnostic`]. Any [`VerifyKind::Internal`] error (or empty list)
+    /// wins regardless of order. Prelude bodies (`body_source.is_some()`) and out-of-bounds spans
+    /// never attach a byte offset from another file.
+    pub fn into_diagnostic(self, body_source: Option<&'static str>, source_text: Option<&str>) -> Diagnostic {
+        if self.is_env_lifetime_only() {
+            let span = if body_source.is_some() {
+                None
+            } else {
+                self.span.filter(|sp| {
+                    sp.start < sp.end
+                        && source_text.is_none_or(|text| {
+                            sp.end <= text.len() && text.is_char_boundary(sp.start) && text.is_char_boundary(sp.end)
+                        })
+                })
+            };
+            let notes = self.errors[0].note.iter().map(|message| Note { span, message: message.clone() }).collect();
+            return Diagnostic { phase: Phase::Codegen, severity: Severity::Error, message: ENV_LIFETIME_MSG.into(), span, notes };
+        }
+        let message = match self.errors.iter().find(|e| e.kind == VerifyKind::Internal).or(self.errors.first()) {
+            Some(first) => format!("internal error: invalid MIR for `{}`: {first}", self.function),
+            None => format!("internal error: invalid MIR for `{}`: verification failed", self.function),
+        };
+        Diagnostic { phase: Phase::Codegen, severity: Severity::Error, message, span: None, notes: Vec::new() }
+    }
+
     pub(super) fn panic(self) -> ! {
         panic_invalid_mir(&self.function, &self.errors, &self.dump)
     }
+}
+
+/// Source span of `stmt` (or the next non-empty span in the same block), or of the terminator (or
+/// the last non-empty statement span in the same block). Returns `None` rather than fabricating `0..0`.
+pub(super) fn located_span(body: &Body, block: Option<BlockId>, stmt: Option<usize>) -> Option<Span> {
+    let block = body.blocks.get(block?.0 as usize)?;
+    let nonempty = |sp: Span| (sp.start < sp.end).then_some(sp);
+    match stmt {
+        Some(si) => {
+            let own = block.stmts.get(si).map(|s| s.span);
+            let later = block.stmts.iter().skip(si.saturating_add(1)).map(|s| s.span).chain(block.term.iter().map(|t| t.span));
+            own.into_iter().chain(later).find_map(nonempty)
+        }
+        None => block.term.iter().map(|t| t.span).chain(block.stmts.iter().rev().map(|s| s.span)).find_map(nonempty),
+    }
+}
+
+fn rejected(body: &Body, tcx: &TyCtx, errors: Vec<VerifyError>) -> Rejected {
+    let span = (!errors.is_empty() && errors.iter().all(|e| e.kind == VerifyKind::EnvLifetime))
+        .then(|| errors.first().and_then(|e| located_span(body, e.block, e.stmt)))
+        .flatten();
+    Rejected { function: body.name.clone(), errors, dump: super::print::print_body(body, tcx), span }
 }
 
 fn panic_invalid_mir(function: &str, errors: &[VerifyError], dump: &str) -> ! {
@@ -237,16 +296,20 @@ fn panic_invalid_mir(function: &str, errors: &[VerifyError], dump: &str) -> ! {
 }
 
 fn cert_error(message: impl Into<String>, at: BlockId) -> VerifyError {
-    VerifyError { block: Some(at), stmt: None, message: message.into() }
+    VerifyError::internal(Some(at), None, message)
 }
 
 fn to_verify_errors(found: super::lease::Found) -> Vec<VerifyError> {
-    found.into_iter().map(|(b, s, m)| VerifyError { block: Some(b), stmt: s, message: m }).collect()
+    found.into_iter().map(|(b, s, m)| VerifyError::internal(Some(b), s, m)).collect()
+}
+
+fn to_env_errors(found: super::lease::EnvFound) -> Vec<VerifyError> {
+    found.into_iter().map(|(b, s, m, note)| VerifyError::env_lifetime(Some(b), s, m, note)).collect()
 }
 
 fn reject_cert(bodies: &[Body], tcx: &TyCtx, function: String, u: super::lease::Uncertified) -> Rejected {
     let dump = bodies.iter().find(|b| b.name == function).map_or_else(String::new, |b| super::print::print_body(b, tcx));
-    Rejected { function, errors: vec![cert_error(u.to_string(), u.at)], dump }
+    Rejected { function, errors: vec![cert_error(u.to_string(), u.at)], dump, span: None }
 }
 
 fn check_body(
@@ -261,13 +324,13 @@ fn check_body(
         return (errors, None);
     }
     let live = live_points(body, tcx);
-    let (found, c5) = match is_closure {
+    let (found, env_found, c5) = match is_closure {
         Some(cl) => match super::lease::check_body_and_c5(body, tcx, &live, sums, cl) {
             Ok(ok) => ok,
             Err(u) => return (vec![cert_error(u.to_string(), u.at)], None),
         },
         None => match super::lease::check_split(body, tcx, &live, sums) {
-            Ok(f) => (f, None),
+            Ok((f, e)) => (f, e, None),
             Err(u) => return (vec![cert_error(u.to_string(), u.at)], None),
         },
     };
@@ -275,10 +338,24 @@ fn check_body(
     let mut out = mistyped;
     out.extend(to_verify_errors(lease_found));
     if !out.is_empty() {
+        out.extend(to_env_errors(env_found));
         return (out, None);
     }
     let mut sp_errs = placement(body);
     sp_errs.extend(to_verify_errors(sp_found));
+    if !env_found.is_empty() {
+        // Internal placement, safepoint, or C5 failures must never be masked as EnvLifetime.
+        if !sp_errs.is_empty() {
+            sp_errs.extend(to_env_errors(env_found));
+            return (sp_errs, None);
+        }
+        if let Some(u) = c5 {
+            let mut errs = vec![cert_error(u.to_string(), u.at)];
+            errs.extend(to_env_errors(env_found));
+            return (errs, None);
+        }
+        return (to_env_errors(env_found), None);
+    }
     (sp_errs, c5)
 }
 
@@ -287,8 +364,9 @@ pub fn verify_program(bodies: Vec<Body>, tcx: &TyCtx) -> Result<VerifiedProgram,
     if let Some(body) = bodies.iter().find(|b| b.blocks.is_empty()) {
         return Err(Rejected {
             function: body.name.clone(),
-            errors: vec![VerifyError { block: None, stmt: None, message: "body has no blocks".into() }],
+            errors: vec![VerifyError::internal(None, None, "body has no blocks")],
             dump: super::print::print_body(body, tcx),
+            span: None,
         });
     }
     let (sums, evidence) = super::Summaries::of_checked(&bodies, tcx).map_err(|(function, u)| reject_cert(&bodies, tcx, function, u))?;
@@ -307,11 +385,11 @@ pub(super) fn verify_with_contracts(
     for body in &bodies {
         let (errors, c5) = check_body(body, tcx, sums, Some(closure_bodies.contains(body.name.as_str())));
         if !errors.is_empty() {
-            return Err(Rejected { function: body.name.clone(), errors, dump: super::print::print_body(body, tcx) });
+            return Err(rejected(body, tcx, errors));
         }
         if stale.is_none() {
             if let Some(u) = c5 {
-                stale = Some(Rejected { function: body.name.clone(), errors: vec![cert_error(u.to_string(), u.at)], dump: super::print::print_body(body, tcx) });
+                stale = Some(rejected(body, tcx, vec![cert_error(u.to_string(), u.at)]));
             }
         }
     }
@@ -328,7 +406,7 @@ pub fn verify_safepoints_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries)
     let mut errors = placement(body);
     let live = live_points(body, tcx);
     match super::lease::check_split(body, tcx, &live, sums) {
-        Ok(found) => errors.extend(to_verify_errors(found.into_iter().filter(|(_, _, m)| m.starts_with("SP:")).collect())),
+        Ok((found, _)) => errors.extend(to_verify_errors(found.into_iter().filter(|(_, _, m)| m.starts_with("SP:")).collect())),
         Err(u) => errors.push(cert_error(u.to_string(), u.at)),
     }
     errors
@@ -474,7 +552,7 @@ mod tests {
 
     fn state(e: &Env, b: &Body) -> Vec<String> {
         let live = live_points(b, &e.tcx);
-        super::super::lease::check_split(b, &e.tcx, &live, &super::super::Summaries::default()).expect("certified").into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
+        super::super::lease::check_split(b, &e.tcx, &live, &super::super::Summaries::default()).expect("certified").0.into_iter().map(|(_, _, m)| m).filter(|m| m.starts_with("SP:")).collect()
     }
 
     fn has(msgs: &[String], needle: &str) {

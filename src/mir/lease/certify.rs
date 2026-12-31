@@ -15,7 +15,7 @@ use super::{
     body_field_effects, body_preserves_field_owners, buf_result, cap_result,
     captures_refs_only_ok, compute_contained_fields, fold_outs, has_by_address_capture, is_exportable,
     is_ret_in_sink, program_index, read_only_captures, ref_result, sig_of, BlockOut,
-    ContainedEvidence, Ctx, FieldEffects, Found, ObsSt, Own, Report, Summaries, S,
+    ContainedEvidence, Ctx, EnvFound, FieldEffects, Found, ObsSt, Own, Report, Summaries, S,
 };
 use super::super::body::Body;
 use crate::ty::TyCtx;
@@ -85,6 +85,7 @@ impl fmt::Display for Uncertified {
 /// Result of one body that passed C1 and C2. Private fields: constructed only by [`certify`].
 pub(super) struct LocallyChecked {
     found: Found,
+    env_found: EnvFound,
     outs: BTreeMap<usize, BlockOut>,
 }
 
@@ -95,6 +96,10 @@ impl LocallyChecked {
 
     pub(super) fn into_parts(self) -> (Found, BTreeMap<usize, BlockOut>) {
         (self.found, self.outs)
+    }
+
+    pub(super) fn into_typed_parts(self) -> (Found, EnvFound, BTreeMap<usize, BlockOut>) {
+        (self.found, self.env_found, self.outs)
     }
 }
 
@@ -536,6 +541,7 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
     let mut reach = BTreeSet::from([0usize]);
     let mut todo = vec![0usize];
     let mut found = Vec::new();
+    let mut env_found = Vec::new();
     let mut outs: BTreeMap<usize, BlockOut> = BTreeMap::new();
     let mut escapes = BTreeMap::new();
     let mut adaptive = BTreeMap::new();
@@ -560,6 +566,9 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
         }
         let mut st = x.clone();
         let mut out = cx.block(b, &mut st, &mut |si, m| found.push((BlockId(b as u32), si, m)));
+        for (si, m, note) in std::mem::take(&mut out.env_errs) {
+            env_found.push((BlockId(b as u32), si, m, note));
+        }
         if let Err(why) = shape(&st) {
             return Err(err(Rule::C2, b, None, why));
         }
@@ -625,8 +634,9 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
         found.push((at, None, cx.format_escape(l, t)));
     }
     found.sort_by_key(|d| d.0 .0);
+    env_found.sort_by_key(|d| d.0 .0);
     super::envs::filter(cx, &mut found);
-    Ok(LocallyChecked { found, outs })
+    Ok(LocallyChecked { found, env_found, outs })
 }
 
 #[cfg(test)]

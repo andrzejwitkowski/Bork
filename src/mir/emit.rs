@@ -15,7 +15,14 @@ pub fn emit_mir(checked: &CheckResult) -> Result<String, Vec<Diagnostic>> {
     let mut tcx = checked.tcx.clone();
     let mono = monomorphize(hir, &mut tcx, report)?;
     let bodies = build_program(&mono, &tcx).map_err(|e| vec![diagnostic(e)])?;
-    let program = verify_program(bodies, &tcx).unwrap_or_else(|r| r.panic());
+    let program = verify_program(bodies, &tcx).map_err(|r| {
+        if r.is_env_lifetime_only() {
+            let body_source = mono.hir.functions.iter().find(|f| f.name == r.function).and_then(|f| f.source);
+            vec![r.into_diagnostic(body_source, None)]
+        } else {
+            r.panic()
+        }
+    })?;
     let mut out = String::new();
     for body in program.bodies() {
         out.push_str(&print_body(body, &tcx));
