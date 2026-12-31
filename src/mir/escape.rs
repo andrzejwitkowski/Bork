@@ -158,9 +158,10 @@ thread_local! {
     static STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// Makes [`Cx::facts`] read the statements backwards, for the order test.
     static BACKWARDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Calls to [`copied_payload_sites`] and statements it inspects, for the scaling tests.
+    /// Calls to [`copied_payload_sites`], statements inspected, and cross-block watch ops, for the scaling tests.
     static PAYLOAD_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static PAYLOAD_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PAYLOAD_WATCH_OPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn step_counted() {
@@ -1611,23 +1612,31 @@ fn copied_payload_sites(body: &Body, tcx: &TyCtx, oa_blocks: &[usize]) -> HashSe
     if surviving.is_empty() {
         return HashSet::new();
     }
-    // Any alias or slot local referenced in another block disqualifies its candidate.
-    let mut watch: HashMap<Local, Vec<usize>> = HashMap::new();
-    for (idx, (_, c)) in surviving.iter().enumerate() {
+    // Track the sole block owning/using each watched local (`None` = seen in 2+ blocks -> disqualify all owners).
+    // One entry per local avoids rescanning a candidate list when multiple candidates in one block share a reused `Temp`.
+    let mut used_in: HashMap<Local, Option<usize>> = HashMap::new();
+    for (c_bi, c) in &surviving {
         for &l in &c.locals {
-            watch.entry(l).or_default().push(idx);
+            used_in
+                .entry(l)
+                .and_modify(|slot| {
+                    if *slot != Some(*c_bi) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(*c_bi));
         }
     }
     for (bi, block) in body.blocks.iter().enumerate() {
         let mut check = |u: Use<'_>| {
-            if let Some(ids) = use_local(u).and_then(|l| watch.get_mut(&l)) {
-                ids.retain(|&idx| {
-                    let other = surviving[idx].0 != bi;
-                    if other {
-                        surviving[idx].1.alive = false;
+            if let Some(slot) = use_local(u).and_then(|l| used_in.get_mut(&l)) {
+                #[cfg(test)]
+                PAYLOAD_WATCH_OPS.with(|w| w.set(w.get() + 1));
+                if let Some(only) = *slot {
+                    if only != bi {
+                        *slot = None;
                     }
-                    !other
-                });
+                }
             }
         };
         for s in &block.stmts {
@@ -1639,7 +1648,7 @@ fn copied_payload_sites(body: &Body, tcx: &TyCtx, oa_blocks: &[usize]) -> HashSe
             t.kind.walk(&mut check);
         }
     }
-    surviving.into_iter().filter(|(_, c)| c.alive).map(|(_, c)| c.site).collect()
+    surviving.into_iter().filter(|(bi, c)| c.alive && c.locals.iter().all(|l| used_in.get(l) == Some(&Some(*bi)))).map(|(_, c)| c.site).collect()
 }
 
 /// The last statement before `si` of `block` that writes the whole of `l`.
@@ -2215,7 +2224,8 @@ mod tests {
         }
     }
 
-    /// Scaling check for `copied_payload_sites` at N = 100, 1000, 10000 `ObjectArena` closures in one block.
+    /// Scaling check for `copied_payload_sites` at N = 100, 1000, 10000 across unique temps,
+    /// reused `Temp` in one block (previously quadratic in `ids.retain`), and N-block CFG.
     #[test]
     fn copied_payload_scales_linearly() {
         let (all, tcx) = bodies("class N { id: i32 }\nclass Q { cb: (() -> i32)? }\nfun put(q: &rw Q, o: N) { q.cb = Some(move (o) { -> o.id }) }\nfun main(): i32 { var q = Q(None)\n put(&rw q, N(1))\n return 0 }\n");
@@ -2223,45 +2233,76 @@ mod tests {
         let (unit_ty, obj_ty, fn_ty, opt_ty) = (put.locals[0].ty, put.locals[2].ty, put.locals[4].ty, put.locals[5].ty);
         let mk_decl = |ty, kind| LocalDecl { name: None, ty, kind, region: RegionId(0) };
         let st = |kind| Statement { span: Span::default(), node: None, kind, debug: None, region: RegionId(0) };
-        let mut results = Vec::new();
-        for n in [100usize, 1_000, 10_000] {
+        let push_group = |stmts: &mut Vec<Statement>, c: Local, s: Local, cp: Local| {
+            stmts.push(st(StmtKind::Assign(Place::local(c), Rvalue::Closure { function: "put$closure0".into(), captures: vec![Operand::Copy(Place::local(Local(2)))], modes: vec![CaptureMode::InPlace], owned_refs: vec![], arena: ArenaTarget::ObjectArena(Local(1)) })));
+            stmts.push(st(StmtKind::Alloc { dst: Place::local(s), kind: AllocKind::EnumSlot { enum_name: "Option<()->i32>".into(), variant: 0 }, arena: ArenaTarget::ObjectArena(Local(1)) }));
+            stmts.push(st(StmtKind::Assign(Place { local: s, proj: vec![Proj::Variant(0), Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(c))))));
+            stmts.push(st(StmtKind::CopyInto { dst: Place::local(cp), src: Place::local(s), arena: ArenaTarget::ObjectArena(Local(1)) }));
+        };
+        let make_body = |scenario: &str, n: usize| {
             let mut locals = vec![mk_decl(unit_ty, LocalKind::Return), mk_decl(obj_ty, LocalKind::Arg), mk_decl(obj_ty, LocalKind::Temp)];
-            let mut stmts = Vec::with_capacity(4 * n);
-            for _ in 0..n {
-                let c = Local(locals.len() as u32);
-                locals.push(mk_decl(fn_ty, LocalKind::Temp));
-                let s = Local(locals.len() as u32);
-                locals.push(mk_decl(opt_ty, LocalKind::Temp));
-                let cp = Local(locals.len() as u32);
-                locals.push(mk_decl(opt_ty, LocalKind::Temp));
-                stmts.push(st(StmtKind::Assign(Place::local(c), Rvalue::Closure { function: "put$closure0".into(), captures: vec![Operand::Copy(Place::local(Local(2)))], modes: vec![CaptureMode::InPlace], owned_refs: vec![], arena: ArenaTarget::ObjectArena(Local(1)) })));
-                stmts.push(st(StmtKind::Alloc { dst: Place::local(s), kind: AllocKind::EnumSlot { enum_name: "Option<()->i32>".into(), variant: 0 }, arena: ArenaTarget::ObjectArena(Local(1)) }));
-                stmts.push(st(StmtKind::Assign(Place { local: s, proj: vec![Proj::Variant(0), Proj::Field(0)] }, Rvalue::Use(Operand::Copy(Place::local(c))))));
-                stmts.push(st(StmtKind::CopyInto { dst: Place::local(cp), src: Place::local(s), arena: ArenaTarget::ObjectArena(Local(1)) }));
-            }
+            let (blocks, oa_blocks): (Vec<Block>, Vec<usize>) = if scenario == "multi_block" {
+                let mut blocks = Vec::with_capacity(n);
+                for bi in 0..n {
+                    let (c, s, cp) = (Local(locals.len() as u32), Local(locals.len() as u32 + 1), Local(locals.len() as u32 + 2));
+                    locals.extend([mk_decl(fn_ty, LocalKind::Temp), mk_decl(opt_ty, LocalKind::Temp), mk_decl(opt_ty, LocalKind::Temp)]);
+                    let mut stmts = Vec::with_capacity(4);
+                    push_group(&mut stmts, c, s, cp);
+                    let kind = if bi + 1 < n { TermKind::Goto(BlockId((bi + 1) as u32)) } else { TermKind::Return };
+                    blocks.push(Block { stmts, term: Some(Terminator { span: Span::default(), node: None, kind, region: RegionId(0) }) });
+                }
+                (blocks, (0..n).collect())
+            } else {
+                let mut stmts = Vec::with_capacity(4 * n);
+                let shared_c = (scenario == "shared_local").then(|| {
+                    let c = Local(locals.len() as u32);
+                    locals.push(mk_decl(fn_ty, LocalKind::Temp));
+                    c
+                });
+                for _ in 0..n {
+                    let c = shared_c.unwrap_or_else(|| {
+                        let c = Local(locals.len() as u32);
+                        locals.push(mk_decl(fn_ty, LocalKind::Temp));
+                        c
+                    });
+                    let (s, cp) = (Local(locals.len() as u32), Local(locals.len() as u32 + 1));
+                    locals.extend([mk_decl(opt_ty, LocalKind::Temp), mk_decl(opt_ty, LocalKind::Temp)]);
+                    push_group(&mut stmts, c, s, cp);
+                }
+                (vec![Block { stmts, term: Some(Terminator { span: Span::default(), node: None, kind: TermKind::Return, region: RegionId(0) }) }], vec![0])
+            };
             let body = Body {
                 name: "scale".into(),
                 locals,
-                blocks: vec![Block { stmts, term: Some(Terminator { span: Span::default(), node: None, kind: TermKind::Return, region: RegionId(0) }) }],
+                blocks,
                 regions: vec![RegionInfo { parent: None, site: RegionSite::Block, arena: 0 }],
                 abi: CallAbi::default(),
                 ret: Local(0),
                 classes: std::rc::Rc::new(HashMap::new()),
                 env_modes: Vec::new(),
             };
-            PAYLOAD_CALLS.with(|c| c.set(0));
-            PAYLOAD_VISITS.with(|v| v.set(0));
-            let t0 = std::time::Instant::now();
-            let got = copied_payload_sites(&body, &tcx, &[0]);
-            let us = t0.elapsed().as_micros();
-            let calls = PAYLOAD_CALLS.with(std::cell::Cell::get);
-            let visits = PAYLOAD_VISITS.with(std::cell::Cell::get);
-            assert_eq!(got.len(), n);
-            assert_eq!(calls, 1);
-            println!("payload_scale N={n}: calls={calls} visits={visits} time_us={us}");
-            results.push((n, visits, us));
+            (body, oa_blocks)
+        };
+        for scenario in ["unique_temps", "shared_local", "multi_block"] {
+            let mut results = Vec::new();
+            for n in [100usize, 1_000, 10_000] {
+                let (body, oa_blocks) = make_body(scenario, n);
+                PAYLOAD_CALLS.with(|c| c.set(0));
+                PAYLOAD_VISITS.with(|v| v.set(0));
+                PAYLOAD_WATCH_OPS.with(|w| w.set(0));
+                let t0 = std::time::Instant::now();
+                let got = copied_payload_sites(&body, &tcx, &oa_blocks);
+                let us = t0.elapsed().as_micros();
+                let calls = PAYLOAD_CALLS.with(std::cell::Cell::get);
+                let visits = PAYLOAD_VISITS.with(std::cell::Cell::get);
+                let watch_ops = PAYLOAD_WATCH_OPS.with(std::cell::Cell::get);
+                assert_eq!(got.len(), n, "{scenario} N={n}");
+                assert_eq!(calls, 1, "{scenario} N={n}");
+                println!("payload_scale {scenario} N={n}: calls={calls} visits={visits} watch_ops={watch_ops} time_us={us}");
+                results.push((n, visits, watch_ops, us));
+            }
+            assert!(results[1].1 <= 12 * results[0].1 && results[2].1 <= 12 * results[1].1, "{scenario} visits: {results:?}");
+            assert!(results[1].2 <= 12 * results[0].2 && results[2].2 <= 12 * results[1].2, "{scenario} watch_ops: {results:?}");
         }
-        assert!(results[1].1 <= 12 * results[0].1, "{results:?}");
-        assert!(results[2].1 <= 12 * results[1].1, "{results:?}");
     }
 }
