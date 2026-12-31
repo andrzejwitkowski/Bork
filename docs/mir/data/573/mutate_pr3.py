@@ -73,7 +73,8 @@ MUTATIONS = [
     (81, "check_body short-circuits on env home EnvLifetime hiding Internal errors", SF,
      "    if errors.iter().any(|e| e.kind == VerifyKind::Internal) {",
      "    if !errors.is_empty() {",
-     SAME),
+     SAME,
+     "PR 4 moved EnvLifetime judgment out of check_env_homes into lease::envs (verify.rs:355 is the only err_env call, gated on run_lease=true, so check_structure emits only Internal); same-body non-masking is enforced at safepoint.rs:358-375 (guarded by #74, #77, and env_home_env_lifetime_does_not_hide_internal_errors_in_same_body)"),
     (82, "unmatched function name treated as user source", SF,
      "functions.iter().find(|f| f.name == name).is_some_and(|f| f.source.is_none())",
      "functions.iter().find(|f| f.name == name).is_none_or(|f| f.source.is_none())",
@@ -137,7 +138,7 @@ def main():
 
     ok_all = True
     seen = []
-    for *_, test in chosen:
+    for *_, test, in [m[:6] for m in chosen]:
         if test not in seen:
             seen.append(test)
             said, _ = run(test)
@@ -147,7 +148,7 @@ def main():
     if not ok_all:
         sys.exit(1)
 
-    for mid, name, file, old, new, test in chosen:
+    for mid, name, file, old, new, test, *equiv in chosen:
         path = WORK / file
         source = path.read_text()
         assert source.count(old) == 1, f"{mid}: expected 1 match, found {source.count(old)}"
@@ -156,9 +157,13 @@ def main():
             said, out = run(test)
         finally:
             path.write_text(source)
-        caught = said == "FAILED"
-        ok_all &= caught
-        print(f"{mid} {'caught' if caught else 'NOT CAUGHT'}: {name}: {said}")
+        if said == "FAILED":
+            print(f"{mid} caught: {name}: {said}")
+        elif said == "ok" and equiv:
+            print(f"{mid} equivalent: {name}: {said} ({equiv[0]})")
+        else:
+            ok_all = False
+            print(f"{mid} NOT CAUGHT: {name}: {said}")
     sys.exit(not ok_all)
 
 

@@ -1,0 +1,9 @@
+class N { id: i32 }
+class H { cb: () -> i32 }
+fun main(): i32 {
+ var h = H({ -> 1 })
+ val p: (&rw H, N) -> i32 = { x, o -> x.cb = move (o) { -> o.id }
+ 0 }
+ val top = N(5)
+ val u = p(&rw h, top)
+ return h.cb() }

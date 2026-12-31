@@ -1,0 +1,163 @@
+file	key	note
+r1_ag_2	r1:ag_2	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_ag_vec	r1:ag_vec	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_aref_get	r1:aref_get	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_block_push_t_w	r1:block_push_t_w	 ## Kontrole: 5 / 5, mają pozostać przyjęte
+r1_cb2	r1:cb2	 ### PR 1, błędne (134), programy z review
+r1_cbr_ap	r1:cbr_ap	 ### PR 3, błędne (134)
+r1_cbr_ap2	r1:cbr_ap2	 ### PR 3, błędne (134)
+r1_cbret_ap	r1:cbret_ap	 ### PR 3, błędne (134)
+r1_ctor_call	r1:ctor_call	 ### PR 3, błędne (134)
+r1_ef_in_call	r1:ef_in_call	 ### PR 3, błędne (134)
+r1_ef_in_call1	r1:ef_in_call1	 ### PR 3, błędne (134)
+r1_ef_in_t	r1:ef_in_t	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_ef_wr_t	r1:ef_wr_t	 ### PR 1, błędne (134), programy z review
+r1_enum_in_call	r1:enum_in_call	 ### PR 3, błędne (134)
+r1_enum_in_call1	r1:enum_in_call1	 ### PR 3, błędne (134)
+r1_enum_in_t	r1:enum_in_t	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_fld_of_ret	r1:fld_of_ret	 ### PR 3, błędne (134)
+r1_fld_of_ret1	r1:fld_of_ret1	 ### PR 3, błędne (134)
+r1_fld_read_ret	r1:fld_read_ret	 ### PR 3, błędne (134)
+r1_fld_read_ret2	r1:fld_read_ret2	 ### PR 3, błędne (134)
+r1_fn_fld_o_in	r1:fn_fld_o_in	0 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_fn_h2	r1:fn_h2	 ### PR 3, błędne (134)
+r1_fn_vec_o_in	r1:fn_vec_o_in	0 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_gen_f	r1:gen_f	 ### PR 3, błędne (134)
+r1_hh1	r1:hh1	 ### PR 3, błędne (134)
+r1_hh2	r1:hh2	 ### PR 3, błędne (134)
+r1_iso_fn	r1:iso_fn	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_loop	r1:loop	 ### PR 1, błędne (134), programy z review
+r1_loop_carry	r1:loop_carry	 ### PR 3, błędne (134)
+r1_loop_vec	r1:loop_vec	 ### PR 1, błędne (134), programy z review
+r1_mut_rec	r1:mut_rec	 ### PR 1, błędne (134), programy z review
+r1_mut_rec2	r1:mut_rec2	 ### PR 1, błędne (134), programy z review
+r1_mut_rec_ret	r1:mut_rec_ret	 ### PR 3, błędne (134)
+r1_nested_wr	r1:nested_wr	 ### PR 1, błędne (134), programy z review
+r1_null_fld_in	r1:null_fld_in	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_null_fld_wr	r1:null_fld_wr	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_null_fn	r1:null_fn	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_param_push_t_w	r1:param_push_t_w	139 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_push_i32	r1:push_i32	 ## Kontrole: 5 / 5, mają pozostać przyjęte
+r1_push_issue	r1:push_issue	139 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_push_t_i32	r1:push_t_i32	139 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_push_t_n	r1:push_t_n	139 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_r1_fld_bo	r1:r1_fld_bo	 ### PR 3, błędne (134)
+r1_r2_fld_bo	r1:r2_fld_bo	 ### PR 3, błędne (134)
+r1_r_clos	r1:r_clos	 ### PR 3, błędne (134)
+r1_rec_ret_i32	r1:rec_ret_i32	 ### Poprawna rekurencja, ma zostać przyjęta
+r1_rec_ret_ok	r1:rec_ret_ok	 ### Poprawna rekurencja, ma zostać przyjęta
+r1_recur	r1:recur	 ### PR 1, błędne (134), programy z review
+r1_ref_h	r1:ref_h	 ### PR 3, błędne (134)
+r1_ref_h_i	r1:ref_h_i	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_ref_h_wr	r1:ref_h_wr	 ### PR 3, błędne (134)
+r1_ref_h_wr_i	r1:ref_h_wr_i	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_ret_h_obj	r1:ret_h_obj	 ### PR 3, błędne (134)
+r1_ret_multi_wr	r1:ret_multi_wr	 ### PR 3, błędne (134)
+r1_ret_rec	r1:ret_rec	 ### Poprawna rekurencja, ma zostać przyjęta
+r1_ret_rec_fld	r1:ret_rec_fld	 ### PR 3, błędne (134)
+r1_ret_tt_w	r1:ret_tt_w	 ## Kontrole: 5 / 5, mają pozostać przyjęte
+r1_ret_vec	r1:ret_vec	 ## Kontrole: 5 / 5, mają pozostać przyjęte
+r1_seg_back	r1:seg_back	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_set_i32	r1:set_i32	 ### PR 1, błędne (134), programy z review
+r1_set_m	r1:set_m	 ### PR 1, błędne (134), programy z review
+r1_sig2_ok	r1:sig2_ok	 ### Poprawne
+r1_union_ok	r1:union_ok	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_vb_get	r1:vb_get	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_h	r1:vb_h	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_loop	r1:vb_loop	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_n	r1:vb_n	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_pop	r1:vb_pop	 ### Poprawne
+r1_vb_put	r1:vb_put	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_ref	r1:vb_ref	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_ret	r1:vb_ret	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_retc	r1:vb_retc	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_use_dead	r1:vb_use_dead	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_val	r1:vb_val	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vb_wr2	r1:vb_wr2	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vecN_in	r1:vecN_in	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_vec_back	r1:vec_back	 ### Reguła 6 i `envs_on`, błędne (134)
+r1_vec_cap_m2	r1:vec_cap_m2	 ### Poprawne (5, czysty audyt), do D9 i do zawężenia w PR 4
+r1_vec_cap_m2w	r1:vec_cap_m2w	 ### PR 1, błędne (134), programy z review
+r1_vec_push_back	r1:vec_push_back	 ### Poprawne
+r1_vv_in	r1:vv_in	 ### Poprawne
+r1_wr_fld_o_in	r1:wr_fld_o_in	0 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_wr_fld_t_in	r1:wr_fld_t_in	139 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_wr_vec_o_in	r1:wr_vec_o_in	0 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_wr_vec_t_in	r1:wr_vec_t_in	139 / 134 ## Programy błędne na `main` (cel PR 1)
+r1_wr_vec_to_in	r1:wr_vec_to_in	139 / 134 ## Programy błędne na `main` (cel PR 1)
+r2_a_cap	r2:a_cap	release 0, PR 4 
+r2_a_cap_put	r2:a_cap_put	release 0, PR 1 
+r2_a_seg	r2:a_seg	release 0, PR 1 
+r2_a_vec	r2:a_vec	release 0, PR 1 
+r2_a_vec2	r2:a_vec2	release 0, PR 1 
+r2_a_vecB	r2:a_vecB	release 0, PR 1 
+r2_alias_after	r2:alias_after	release 128, PR 4 
+r2_aref_cap_store	r2:aref_cap_store	release -11, PR 4 
+r2_brk	r2:brk	release 0, PR 4 
+r2_c_enumI_v	r2:c_enumI_v	release 5, PR 4 
+r2_c_enumS_v	r2:c_enumS_v	release 5, PR 4 
+r2_c_vecE2_v	r2:c_vecE2_v	release -11, PR 1 
+r2_cap_vec_push2	r2:cap_vec_push2	release -11, PR 1 
+r2_cbh2_a	r2:cbh2_a	release -11, PR 1 
+r2_cbh2_b	r2:cbh2_b	release 5, PR 1 
+r2_cbh2_c	r2:cbh2_c	release 6, PR 1 
+r2_cont_fn	r2:cont_fn	release 0, PR 4 
+r2_content_opt	r2:content_opt	release 0, PR 4 
+r2_deep_holder	r2:deep_holder	release -11, PR 1 
+r2_eh	r2:eh	release -11, PR 4 
+r2_enumset_b	r2:enumset_b	release 5, PR 4 
+r2_ext_later	r2:ext_later	release -11, PR 4 
+r2_ext_vec	r2:ext_vec	release -11, PR 4 
+r2_hcb_ref2_v	r2:hcb_ref2_v	release -11, PR 1 
+r2_ifval	r2:ifval	release 0, PR 4 
+r2_init	r2:init	release 5, PR 4 
+r2_inmain	r2:inmain	release 5, PR 4 
+r2_iso_fn_on	r2:iso_fn_on	release 0, PR 1 
+r2_iso_h	r2:iso_h	release 0, PR 1 
+r2_iso_on	r2:iso_on	release 0, PR 1 
+r2_leaf_ref_fn	r2:leaf_ref_fn	release 0, PR 4 
+r2_leaf_ref_fn_2	r2:leaf_ref_fn (2)	release 0, PR 4 
+r2_leafl	r2:leafl	release 0, PR 4 
+r2_lit_if	r2:lit_if	release 0, PR 1 
+r2_lit_two	r2:lit_two	release 0, PR 1 
+r2_loop_prev	r2:loop_prev	release -11, PR 1 
+r2_mutvec_v	r2:mutvec_v	release 5, PR 1 
+r2_mv_twice	r2:mv_twice	release 6, PR 4 
+r2_obj_in_field_obj	r2:obj_in_field_obj	release -11, PR 1 
+r2_oo	r2:oo	release -11, PR 4 
+r2_oo_fn	r2:oo_fn	release -11, PR 4 
+r2_opt_in_h	r2:opt_in_h	release 0, PR 4 
+r2_optnest	r2:optnest	release 5, PR 4 
+r2_optset_b	r2:optset_b	release 5, PR 4 
+r2_p0	r2:p0	release 5, PR 4 
+r2_p0_enumleaf	r2:p0_enumleaf	release 0, PR 4 
+r2_p0_loop	r2:p0_loop	release 6, PR 4 
+r2_p0_outerwrap	r2:p0_outerwrap	release 5, PR 4 
+r2_p0_strleaf	r2:p0_strleaf	release 5, PR 4 
+r2_put_via_ref	r2:put_via_ref	release 0, PR 4 
+r2_put_via_ref_w	r2:put_via_ref_w	release -11, PR 1 
+r2_r9_ref	r2:r9_ref	release -11, PR 4 
+r2_rec_cb	r2:rec_cb	release 0, PR 1 
+r2_rec_get	r2:rec_get	release -11, PR 4 
+r2_rec_store	r2:rec_store	release 5, PR 1 
+r2_ref_get	r2:ref_get	release -11, PR 4 
+r2_ref_h_cap_later2	r2:ref_h_cap_later2	release -11, PR 4 
+r2_ref_h_cap_later2_2	r2:ref_h_cap_later2 (2)	release -11, PR 4 
+r2_ref_keeps_holder	r2:ref_keeps_holder	release -11, PR 4 
+r2_ref_store_through	r2:ref_store_through	release -11, PR 1 
+r2_ref_then_store	r2:ref_then_store	release -11, PR 4 
+r2_refill_enum	r2:refill_enum	release -6, PR 4 
+r2_refill_nested	r2:refill_nested	release 5, PR 4 
+r2_rf_closret	r2:rf_closret	release 5, PR 4 
+r2_rf_wrap	r2:rf_wrap	release 5, PR 4 
+r2_union_keep	r2:union_keep	release 0, PR 4 
+r2_vb_cap	r2:vb_cap	release 233, PR 1 
+r2_vec_push_backw	r2:vec_push_backw	release -11, PR 1 
+r2_vec_push_getw	r2:vec_push_getw	release -11, PR 1 
+r2_vecpush2_b	r2:vecpush2_b	release 5, PR 1 
+r2_viafn	r2:viafn	release 5, PR 4 
+r2_view_reassign	r2:view_reassign	release -11, PR 1 
+r2_vv_wr	r2:vv_wr	release 233, PR 1 
+r2_wrap_mm	r2:wrap_mm	release 144, PR 4 
+r2_wrap_mm_2	r2:wrap_mm (2)	release 144, PR 4 
+r2_wrap_mm_cb	r2:wrap_mm_cb	release 144, PR 4 

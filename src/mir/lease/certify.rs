@@ -145,7 +145,7 @@ pub(super) fn check_body_c5(
     outs: BTreeMap<usize, BlockOut>,
 ) -> Option<Uncertified> {
     let name = body.name.as_str();
-    if let Some(err) = super::envs::check_body_c5(body, sums, &outs) {
+    if let Some(err) = super::envs::check_body_c5(body, tcx, sums, &outs) {
         return Some(err);
     }
     let (rets, refs, caps, fx, all_in_sink, writes, _) = fold_outs(outs, None);
@@ -643,7 +643,6 @@ pub(super) fn certify(cx: &Ctx<'_>, entry: &S, sol: &Solution<S>, collect_outs: 
     }
     found.sort_by_key(|d| d.0 .0);
     env_found.sort_by_key(|d| d.0 .0);
-    super::envs::filter(cx, &mut found);
     Ok(LocallyChecked { found, env_found, outs })
 }
 
