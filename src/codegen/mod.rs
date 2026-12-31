@@ -69,7 +69,7 @@ fn emit_checked<'ctx>(
         }
         false => None,
     };
-    llvm::emit_module_from(context, &mono, &tcx, debug, bodies)
+    llvm::emit_module_from_with_diag_source(context, &mono, &tcx, debug, source.map(|s| s.text), bodies)
     .map_err(|diagnostic| BuildError::Diagnostics(vec![diagnostic]))
 }
 

@@ -146,7 +146,7 @@ fn run_emit_mir(path: &str, output: Option<&std::path::Path>) -> ! {
     let source = read_source(path);
     let result = frontend::check(&source);
     print_diagnostics(path, &source, &result.warnings);
-    match bork::mir::emit::emit_mir(&result) {
+    match bork::mir::emit::emit_mir_with_source(&result, Some(&source)) {
         Ok(text) => {
             match output {
                 Some(file) => {

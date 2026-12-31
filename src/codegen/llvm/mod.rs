@@ -54,6 +54,18 @@ pub fn emit_module_from<'ctx>(
     source: Option<(&str, &Path)>,
     bodies: Bodies,
 ) -> Result<Module<'ctx>, Diagnostic> {
+    emit_module_from_with_diag_source(context, mono, tcx, source, source.map(|(text, _)| text), bodies)
+}
+
+/// Like [`emit_module_from`], keeping diagnostic span validation source separate from debug info emission.
+pub fn emit_module_from_with_diag_source<'ctx>(
+    context: &'ctx Context,
+    mono: &Mono,
+    tcx: &TyCtx,
+    debug_source: Option<(&str, &Path)>,
+    diag_source: Option<&str>,
+    bodies: Bodies,
+) -> Result<Module<'ctx>, Diagnostic> {
     let hir = &mono.hir;
     if !hir.functions.iter().any(|function| function.name == "main") {
         return Err(codegen_error(
@@ -63,7 +75,7 @@ pub fn emit_module_from<'ctx>(
     }
     let mut cx = Codegen::new(context, "bork", &hir.classes, &hir.enums, tcx)
         .map_err(|message| codegen_error(message, None))?;
-    if let Some((source, path)) = source {
+    if let Some((source, path)) = debug_source {
         cx.debug = Some(debug::DebugInfo::new(&cx, source, path));
     }
     let callees = hir
@@ -76,8 +88,10 @@ pub fn emit_module_from<'ctx>(
         .collect::<Result<Callees, Diagnostic>>()?;
     let bodies = bodies.into_iter().collect::<Result<Vec<_>, _>>().map_err(mir_error)?;
     // RFC 0009 §4: every body passes structure, Conf, T1, placement, SP and certification before any function is lowered.
-    let program = crate::mir::safepoint::verify_program(bodies, tcx)
-        .map_err(|r| codegen_error(format!("internal error: invalid MIR for `{}`: {}", r.function, r.errors[0]), None))?;
+    let program = crate::mir::safepoint::verify_program(bodies, tcx).map_err(|r| {
+        let in_user = crate::mir::safepoint::in_user_source(&hir.functions, &r.function);
+        r.into_diagnostic(in_user, diag_source)
+    })?;
     lower::lower_program(&cx, &callees, &hir.functions, program)?;
     if let Some(debug) = &cx.debug {
         debug.builder.finalize();

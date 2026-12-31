@@ -946,7 +946,7 @@ impl Ctx<'_> {
         }
     }
 
-    pub(super) fn addr_defined(&self, st: &mut S, before: Vec<(Local, BeforeFact)>, stored: bool, rep: &mut Report, si: Option<usize>) {
+    pub(super) fn addr_defined(&self, st: &mut S, before: Vec<(Local, BeforeFact)>, stored: bool, _rep: &mut Report, si: Option<usize>) {
         for (l, was) in before {
             let Some(var) = self.addressed.vars.get(&l) else { continue };
             let (held, written, elements) = (var.held, var.written, var.elements);
@@ -996,7 +996,15 @@ impl Ctx<'_> {
                     self.check_store(l, &direct_tg, &mut cur.escapes, &mut cur.adaptive);
                 }
                 if self.is_local_env(st, l) {
-                    rep(si, format!("Conf: a closure environment from a local region is stored in `_{}`, a variable of the caller", l.0));
+                    let note = match self.body.local(l).and_then(|d| d.name.as_deref()).filter(|n| !n.is_empty()) {
+                        Some(name) => format!("the closure environment is allocated in a local region that ends before `{name}`"),
+                        None => "the closure environment is allocated in a local region that ends before the caller variable that stores it".to_string(),
+                    };
+                    self.push_env_err(
+                        si,
+                        format!("Conf: a closure environment from a local region is stored in `_{}`, a variable of the caller", l.0),
+                        note,
+                    );
                 }
             }
             if st.addr_open && written {

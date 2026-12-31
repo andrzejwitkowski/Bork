@@ -8,6 +8,11 @@ use crate::frontend::CheckResult;
 use crate::mono::monomorphize;
 
 pub fn emit_mir(checked: &CheckResult) -> Result<String, Vec<Diagnostic>> {
+    emit_mir_with_source(checked, None)
+}
+
+/// Like [`emit_mir`], validating [`crate::mir::verify::VerifyKind::EnvLifetime`] spans against `source_text`.
+pub fn emit_mir_with_source(checked: &CheckResult, source_text: Option<&str>) -> Result<String, Vec<Diagnostic>> {
     if !checked.is_ok() {
         return Err(checked.diagnostics.clone());
     }
@@ -15,7 +20,14 @@ pub fn emit_mir(checked: &CheckResult) -> Result<String, Vec<Diagnostic>> {
     let mut tcx = checked.tcx.clone();
     let mono = monomorphize(hir, &mut tcx, report)?;
     let bodies = build_program(&mono, &tcx).map_err(|e| vec![diagnostic(e)])?;
-    let program = verify_program(bodies, &tcx).unwrap_or_else(|r| r.panic());
+    let program = verify_program(bodies, &tcx).map_err(|r| {
+        if r.is_env_lifetime_only() {
+            let in_user = super::safepoint::in_user_source(&mono.hir.functions, &r.function);
+            vec![r.into_diagnostic(in_user, source_text)]
+        } else {
+            r.panic()
+        }
+    })?;
     let mut out = String::new();
     for body in program.bodies() {
         out.push_str(&print_body(body, &tcx));

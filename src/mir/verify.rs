@@ -25,11 +25,32 @@ use super::body::*;
 use super::event::{By, Event as MirEvent, LeaseOp, Of, Src, WriteKind};
 use crate::ty::{TyCtx, TyId};
 
+/// Distinguishes a controlled user-program environment-lifetime refusal from an internal compiler/MIR error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VerifyKind {
+    #[default]
+    Internal,
+    EnvLifetime,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyError {
+    pub kind: VerifyKind,
     pub block: Option<BlockId>,
     pub stmt: Option<usize>,
     pub message: String,
+    /// User-facing explanation for [`VerifyKind::EnvLifetime`] diagnostics.
+    pub note: Option<String>,
+}
+
+impl VerifyError {
+    pub fn internal(block: Option<BlockId>, stmt: Option<usize>, message: impl Into<String>) -> Self {
+        Self { kind: VerifyKind::Internal, block, stmt, message: message.into(), note: None }
+    }
+
+    pub fn env_lifetime(block: Option<BlockId>, stmt: Option<usize>, message: impl Into<String>, note: impl Into<String>) -> Self {
+        Self { kind: VerifyKind::EnvLifetime, block, stmt, message: message.into(), note: Some(note.into()) }
+    }
 }
 
 impl fmt::Display for VerifyError {
@@ -215,7 +236,7 @@ pub fn verify_with(body: &Body, tcx: &TyCtx, sums: &super::Summaries) -> Vec<Ver
             errors.splice(0..0, mistyped);
             errors
         }
-        Err(u) => vec![VerifyError { block: Some(u.at), stmt: None, message: u.to_string() }],
+        Err(u) => vec![VerifyError::internal(Some(u.at), None, u.to_string())],
     }
 }
 
@@ -367,8 +388,16 @@ impl<'a> EnvHomes<'a> {
 }
 
 impl Verifier<'_> {
+    fn has_internal(&self) -> bool {
+        self.errors.iter().any(|e| e.kind == VerifyKind::Internal)
+    }
+
     fn err(&mut self, block: Option<BlockId>, stmt: Option<usize>, message: impl Into<String>) {
-        self.errors.push(VerifyError { block, stmt, message: message.into() });
+        self.errors.push(VerifyError::internal(block, stmt, message));
+    }
+
+    fn err_env(&mut self, block: Option<BlockId>, stmt: Option<usize>, message: impl Into<String>, note: impl Into<String>) {
+        self.errors.push(VerifyError::env_lifetime(block, stmt, message, note));
     }
 
     fn run(&mut self, run_lease: bool) -> Result<(), super::lease::Uncertified> {
@@ -415,18 +444,22 @@ impl Verifier<'_> {
                 }
             }
         }
-        if self.errors.is_empty() {
+        if !self.has_internal() {
             self.check_env_homes();
         }
-        if self.errors.is_empty() {
+        if !self.has_internal() {
             self.walk_paths();
         }
-        if self.errors.is_empty() {
+        if !self.has_internal() {
             self.check_values();
         }
-        if run_lease && self.errors.is_empty() {
-            for (b, si, m) in super::lease::check(self.body, self.tcx, self.sums)? {
+        if run_lease && !self.has_internal() {
+            let (found, env_found) = super::lease::check_typed(self.body, self.tcx, self.sums)?;
+            for (b, si, m) in found {
                 self.err(Some(b), si, m);
+            }
+            for (b, si, m, note) in env_found {
+                self.err_env(Some(b), si, m, note);
             }
         }
         Ok(())
@@ -501,11 +534,16 @@ impl Verifier<'_> {
                 }
             }
         }
+        let name_of = |x: Local| body.local(x).and_then(|d| d.name.as_deref()).filter(|n| !n.is_empty());
         for (bi, mut st) in at {
             let b = BlockId(bi as u32);
             for (si, s) in body.blocks[bi].stmts.iter().enumerate() {
                 if let Some(x) = st.step(&s.kind, &captured, &callable) {
-                    self.err(Some(b), Some(si), format!("env home: a closure environment outside the arena of captured `_{}` is put into it or its object", x.0));
+                    let note = match name_of(x) {
+                        Some(n) => format!("the closure environment stored in `{n}` is allocated outside its arena"),
+                        None => "the closure environment is allocated outside the arena of the captured variable that stores it".to_string(),
+                    };
+                    self.err_env(Some(b), Some(si), format!("env home: a closure environment outside the arena of captured `_{}` is put into it or its object", x.0), note);
                 }
             }
             if !matches!(body.blocks[bi].term.as_ref().map(|t| &t.kind), Some(TermKind::Return)) {
@@ -513,7 +551,11 @@ impl Verifier<'_> {
             }
             for &x in &captured {
                 if st.made.get(&x).is_some_and(|arenas| arenas.iter().any(|(a, _)| **a != ArenaTarget::Home(x))) {
-                    self.err(Some(b), None, format!("env home: captured `_{}` is left with a closure environment outside its arena", x.0));
+                    let note = match name_of(x) {
+                        Some(n) => format!("captured variable `{n}` is left with a closure environment allocated outside its arena"),
+                        None => "a captured variable is left with a closure environment allocated outside its arena".to_string(),
+                    };
+                    self.err_env(Some(b), None, format!("env home: captured `_{}` is left with a closure environment outside its arena", x.0), note);
                 }
             }
         }
@@ -1175,7 +1217,7 @@ impl Verifier<'_> {
             if bad {
                 let show = |t: Option<TyId>| t.map_or("an unknown type".to_string(), |t| format!("`{}`", tcx.display(t)));
                 let message = format!("T1: {what}: a value of {} flows into {}; only a Rehome converts a reference", show(src), show(dst));
-                self.mistyped.push(VerifyError { block: Some(b), stmt: s, message });
+                self.mistyped.push(VerifyError::internal(Some(b), s, message));
             }
         }
     }
