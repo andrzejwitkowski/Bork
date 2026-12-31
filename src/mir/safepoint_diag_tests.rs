@@ -103,15 +103,53 @@ fn env_lifetime_emits_diagnostic_without_internal_error_and_blocks_lowering() {
         #[cfg(not(feature = "codegen"))]
         let _ = mono;
 
-        // `emit_mir` returns a normal Diagnostic instead of panicking on EnvLifetime-only rejections.
+        // `emit_mir_with_source` returns a normal Diagnostic instead of panicking on EnvLifetime-only rejections.
         let checked_emit = crate::frontend::check(src);
-        let diags = crate::mir::emit::emit_mir(&checked_emit).expect_err("emit_mir must reject");
+        let diags = crate::mir::emit::emit_mir_with_source(&checked_emit, Some(src)).err().expect("emit_mir must reject");
         assert_eq!(diags.len(), 1, "{label}: {diags:?}");
         assert_eq!(diags[0].message, ENV_LIFETIME_MSG, "{label}");
         assert!(!diags[0].message.contains("internal error"), "{label}: {diags:?}");
         assert_eq!(diags[0].span, Some(sp), "{label}");
         assert_eq!(diags[0].notes.len(), 1, "{label}: {diags:?}");
+
+        #[cfg(feature = "codegen")]
+        {
+            // Non-debug `bork build` (`debug: false` with `SourceContext`) must validate spans identically to `-g`.
+            let checked_rel = crate::frontend::check(src);
+            let err_rel = crate::codegen::emit_ir_with_source(
+                &checked_rel,
+                crate::codegen::BuildOptions { debug: false, ..Default::default() },
+                Some(crate::codegen::SourceContext { path: Path::new("repro.bork"), text: src }),
+            )
+            .err()
+            .expect("non-debug build must reject");
+            let crate::codegen::BuildError::Diagnostics(ds_rel) = err_rel else { panic!("expected Diagnostics") };
+            assert_eq!(ds_rel.len(), 1, "{label}: {ds_rel:?}");
+            assert_eq!(ds_rel[0].message, ENV_LIFETIME_MSG, "{label}");
+            assert_eq!(ds_rel[0].span, Some(sp), "{label}");
+            assert_eq!(ds_rel[0].notes.len(), 1, "{label}");
+
+            // Passing a shorter `SourceContext` with `debug: false` proves `diag_source` is enforced even without `-g`.
+            let checked_short = crate::frontend::check(src);
+            let err_short = crate::codegen::emit_ir_with_source(
+                &checked_short,
+                crate::codegen::BuildOptions { debug: false, ..Default::default() },
+                Some(crate::codegen::SourceContext { path: Path::new("repro.bork"), text: "x" }),
+            )
+            .err()
+            .expect("short-source non-debug build must reject");
+            let crate::codegen::BuildError::Diagnostics(ds_short) = err_short else { panic!("expected Diagnostics") };
+            assert_eq!(ds_short[0].span, None, "{label}: non-debug build must drop out-of-bounds span: {ds_short:?}");
+        }
     }
+
+    // Multibyte UTF-8 source: `emit_mir_with_source` preserves exact byte span on char boundaries.
+    let utf8_src = format!("// ąęćłńóśźż\n{RETURN_LOCAL_ENV_SRC}");
+    let checked_utf8 = crate::frontend::check(&utf8_src);
+    let diags_utf8 = crate::mir::emit::emit_mir_with_source(&checked_utf8, Some(&utf8_src)).err().expect("utf8 reject");
+    let sp_utf8 = diags_utf8[0].span.expect("utf8 span");
+    assert!(utf8_src.is_char_boundary(sp_utf8.start) && utf8_src.is_char_boundary(sp_utf8.end), "{sp_utf8:?}");
+    assert!(line_of(&utf8_src, sp_utf8).contains("return h.f"), "{:?}", line_of(&utf8_src, sp_utf8));
 }
 
 #[test]
@@ -152,7 +190,7 @@ fn lifted_closure_env_home_is_env_lifetime_while_invalid_home_local_stays_intern
     let note = rej.errors[0].note.as_deref().expect("note");
     assert!(note.contains(&format!("`{captured_name}`")), "note should use user name `{captured_name}`: {note}");
     assert!(!note.contains(&format!("_{}", literal_arena.0)), "note must not expose MIR id: {note}");
-    let diag = rej.into_diagnostic(None, Some(&src));
+    let diag = rej.into_diagnostic(true, Some(&src));
     assert_eq!(diag.message, ENV_LIFETIME_MSG);
     assert!(!diag.message.contains("internal error"));
     assert_eq!(diag.span, Some(sp));
@@ -179,7 +217,7 @@ fn lifted_closure_env_home_is_env_lifetime_while_invalid_home_local_stays_intern
     let rej = verify_program(bodies.clone(), &checked.tcx).err().expect("invalid home(l) must reject");
     assert!(!rej.is_env_lifetime_only(), "structural home(l) must stay Internal: {:?}", rej.errors);
     assert!(rej.errors.iter().any(|e| e.kind == VerifyKind::Internal && e.message.contains("env home:")));
-    let diag = rej.into_diagnostic(None, Some(&src));
+    let diag = rej.into_diagnostic(true, Some(&src));
     assert!(diag.message.contains("internal error: invalid MIR"), "{diag:?}");
     assert_eq!(diag.span, None);
 
@@ -215,7 +253,7 @@ fn lifted_closure_env_home_is_env_lifetime_while_invalid_home_local_stays_intern
     let rej = verify_program(vec![empty], &checked.tcx).err().expect("empty body");
     assert!(!rej.is_env_lifetime_only());
     assert_eq!(rej.errors[0].kind, VerifyKind::Internal);
-    assert!(rej.into_diagnostic(None, None).message.contains("internal error: invalid MIR"));
+    assert!(rej.into_diagnostic(true, None).message.contains("internal error: invalid MIR"));
 }
 
 #[test]
@@ -232,7 +270,7 @@ fn certification_and_placement_errors_stay_internal_and_beat_env_lifetime() {
     assert!(!rej.is_env_lifetime_only(), "placement Internal must beat EnvLifetime: {:?}", rej.errors);
     assert!(rej.errors.iter().any(|e| e.kind == VerifyKind::Internal));
     assert!(rej.errors.iter().any(|e| e.kind == VerifyKind::EnvLifetime));
-    assert!(rej.into_diagnostic(None, Some(RETURN_LOCAL_ENV_SRC)).message.contains("internal error: invalid MIR"));
+    assert!(rej.into_diagnostic(true, Some(RETURN_LOCAL_ENV_SRC)).message.contains("internal error: invalid MIR"));
 
     // C5 failure combined with EnvLifetime must also stay Internal.
     let (checked2, _mono2, bodies2) = build_mono_and_bodies(RETURN_LOCAL_ENV_SRC);
@@ -242,7 +280,7 @@ fn certification_and_placement_errors_stay_internal_and_beat_env_lifetime() {
     assert!(!rej_c5.is_env_lifetime_only(), "C5 must stay Internal: {:?}", rej_c5.errors);
     assert!(rej_c5.errors.iter().any(|e| e.kind == VerifyKind::Internal && e.message.contains("(C5)")), "{:?}", rej_c5.errors);
     assert!(rej_c5.errors.iter().any(|e| e.kind == VerifyKind::EnvLifetime), "{:?}", rej_c5.errors);
-    assert!(rej_c5.into_diagnostic(None, Some(RETURN_LOCAL_ENV_SRC)).message.contains("internal error: invalid MIR"));
+    assert!(rej_c5.into_diagnostic(true, Some(RETURN_LOCAL_ENV_SRC)).message.contains("internal error: invalid MIR"));
 
     // Certifier C2 error must stay Internal even when injected via SolverFault.
     const LOOP_C2_SRC: &str = "\
@@ -266,7 +304,7 @@ fun main(): i32 {\n\
     assert!(!rej_c2.is_env_lifetime_only(), "C2 must stay Internal: {:?}", rej_c2.errors);
     assert_eq!(rej_c2.errors[0].kind, VerifyKind::Internal);
     assert!(rej_c2.errors[0].message.contains("(C2)"), "{:?}", rej_c2.errors);
-    assert!(rej_c2.into_diagnostic(None, Some(LOOP_C2_SRC)).message.contains("internal error: invalid MIR"));
+    assert!(rej_c2.into_diagnostic(true, Some(LOOP_C2_SRC)).message.contains("internal error: invalid MIR"));
 }
 
 #[test]
@@ -278,7 +316,7 @@ fn mixed_errors_stay_internal_regardless_of_order_and_independent_of_text() {
     // EnvLifetime with arbitrary text -> normal Diagnostic, no internal error.
     let only_env = Rejected { function: "f".into(), errors: vec![VerifyError { note: None, ..env_weird_text.clone() }], dump: String::new(), span: Some(sp) };
     assert!(only_env.is_env_lifetime_only());
-    let d_env = only_env.into_diagnostic(None, Some("hello world"));
+    let d_env = only_env.into_diagnostic(true, Some("hello world"));
     assert_eq!(d_env.message, ENV_LIFETIME_MSG);
     assert!(!d_env.message.contains("internal error"));
     assert_eq!(d_env.span, Some(sp));
@@ -287,7 +325,7 @@ fn mixed_errors_stay_internal_regardless_of_order_and_independent_of_text() {
     // Internal with EnvLifetime-like wording -> Internal diagnostic.
     let only_int = Rejected { function: "f".into(), errors: vec![internal_env_like_text.clone()], dump: String::new(), span: Some(sp) };
     assert!(!only_int.is_env_lifetime_only());
-    let d_int = only_int.into_diagnostic(None, Some("hello world"));
+    let d_int = only_int.into_diagnostic(true, Some("hello world"));
     assert!(d_int.message.contains("internal error: invalid MIR for `f`"), "{d_int:?}");
     assert_eq!(d_int.span, None);
 
@@ -295,7 +333,7 @@ fn mixed_errors_stay_internal_regardless_of_order_and_independent_of_text() {
     for errors in [vec![internal_env_like_text.clone(), env_weird_text.clone()], vec![env_weird_text, internal_env_like_text]] {
         let rej = Rejected { function: "f".into(), errors, dump: String::new(), span: Some(sp) };
         assert!(!rej.is_env_lifetime_only());
-        let d = rej.into_diagnostic(None, Some("hello world"));
+        let d = rej.into_diagnostic(true, Some("hello world"));
         assert!(d.message.contains("internal error: invalid MIR for `f`"), "{d:?}");
         assert!(d.message.contains("env home: fake"), "must report Internal error, got {d:?}");
         assert_eq!(d.span, None);
@@ -304,7 +342,7 @@ fn mixed_errors_stay_internal_regardless_of_order_and_independent_of_text() {
     // Empty error list defaults to Internal.
     let empty = Rejected { function: "f".into(), errors: Vec::new(), dump: String::new(), span: Some(sp) };
     assert!(!empty.is_env_lifetime_only());
-    assert!(empty.into_diagnostic(None, Some("hello world")).message.contains("internal error: invalid MIR"));
+    assert!(empty.into_diagnostic(true, Some("hello world")).message.contains("internal error: invalid MIR"));
 }
 
 #[test]
@@ -335,20 +373,66 @@ fn located_span_and_source_bounds_never_fabricate_or_leak_prelude_spans() {
     assert_eq!(located_span(&body, Some(BlockId(3)), None), None);
     assert_eq!(located_span(&body, None, None), None);
     assert_eq!(located_span(&body, Some(BlockId(99)), Some(0)), None);
-    assert_eq!(located_span(&body, Some(BlockId(0)), Some(99)), Some(Span::new(30, 35)));
+    assert_eq!(located_span(&body, Some(BlockId(0)), Some(99)), None);
 
-    // Prelude body (`body_source = Some(...)`) never leaks a span or note span into user source.
+    // Prelude or unmatched function body (`in_user_source = false`) never leaks a span or note span into user source.
+    let (_, mono_u, _) = build_mono_and_bodies(VALID_CLOSURE_SRC);
+    assert!(crate::mir::safepoint::in_user_source(&mono_u.hir.functions, "main"));
+    assert!(!crate::mir::safepoint::in_user_source(&mono_u.hir.functions, "nonexistent_fn"));
+    if let Some(pre) = mono_u.hir.functions.iter().find(|f| f.source.is_some()) {
+        assert!(!crate::mir::safepoint::in_user_source(&mono_u.hir.functions, &pre.name));
+    }
     let err = VerifyError::env_lifetime(Some(BlockId(0)), Some(0), "m", "n");
     let prelude_rej = Rejected { function: "Vec.push".into(), errors: vec![err.clone()], dump: String::new(), span: Some(Span::new(0, 4)) };
-    let d_pre = prelude_rej.into_diagnostic(Some("prelude/vec.bork"), Some("fun main() {}"));
+    let d_pre = prelude_rej.into_diagnostic(false, Some("fun main() {}"));
     assert_eq!(d_pre.span, None);
     assert_eq!(d_pre.notes[0].span, None);
 
     // Out-of-bounds, inverted, and non-char-boundary spans are dropped rather than pointing outside source.
     for bad in [Span::new(0, 999), Span::new(5, 5), Span::new(5, 2), Span::new(1, 3)] {
         let r = Rejected { function: "f".into(), errors: vec![err.clone()], dump: String::new(), span: Some(bad) };
-        let d = r.into_diagnostic(None, Some("ąb"));
+        let d = r.into_diagnostic(true, Some("ąb"));
         assert_eq!(d.span, None, "bad span {bad:?} must not survive");
+    }
+
+    #[cfg(feature = "codegen")]
+    {
+        // Both `debug: false` and `debug: true` drop out-of-bounds spans identically when `diag_source` is given.
+        let (checked, mono, mut bodies) = build_mono_and_bodies(RETURN_LOCAL_ENV_SRC);
+        let mk = bodies.iter_mut().find(|b| b.name == "mk").unwrap();
+        for blk in &mut mk.blocks {
+            for s in &mut blk.stmts {
+                s.span = Span::new(RETURN_LOCAL_ENV_SRC.len() + 10, RETURN_LOCAL_ENV_SRC.len() + 20);
+            }
+            if let Some(t) = &mut blk.term {
+                t.span = Span::new(RETURN_LOCAL_ENV_SRC.len() + 10, RETURN_LOCAL_ENV_SRC.len() + 20);
+            }
+        }
+        let ctx = inkwell::context::Context::create();
+        let d_rel = crate::codegen::llvm::emit_module_from_with_diag_source(
+            &ctx,
+            &mono,
+            &checked.tcx,
+            None,
+            Some(RETURN_LOCAL_ENV_SRC),
+            bodies.clone().into_iter().map(Ok).collect(),
+        )
+        .err()
+        .expect("non-debug must reject");
+        let d_dbg = crate::codegen::llvm::emit_module_from_with_diag_source(
+            &ctx,
+            &mono,
+            &checked.tcx,
+            Some((RETURN_LOCAL_ENV_SRC, Path::new("repro.bork"))),
+            Some(RETURN_LOCAL_ENV_SRC),
+            bodies.into_iter().map(Ok).collect(),
+        )
+        .err()
+        .expect("debug must reject");
+        assert_eq!(d_rel.span, None, "non-debug must drop out-of-bounds span: {d_rel:?}");
+        assert_eq!(d_dbg.span, None, "debug must drop out-of-bounds span: {d_dbg:?}");
+        assert_eq!(d_rel.notes[0].span, None);
+        assert_eq!(d_dbg.notes[0].span, None);
     }
 }
 
@@ -373,4 +457,81 @@ fn valid_program_still_passes_emit_mir_and_build() {
         .expect("emit_module_from must accept valid program");
         assert!(crate::codegen::llvm::lower_calls() > 0);
     }
+}
+
+#[test]
+fn verify_with_and_verify_executable_with_keep_env_lifetime_verdict() {
+    let (checked, _mono, bodies) = build_mono_and_bodies(RETURN_LOCAL_ENV_SRC);
+    let sums = Summaries::of(&bodies, &checked.tcx);
+    let mk = bodies.iter().find(|b| b.name == "mk").unwrap();
+    let v = crate::mir::verify::verify_with(mk, &checked.tcx, &sums);
+    let vx = crate::mir::safepoint::verify_executable_with(mk, &checked.tcx, &sums);
+    assert!(v.iter().any(|e| e.kind == VerifyKind::EnvLifetime), "verify_with must keep EnvLifetime: {v:?}");
+    assert!(vx.iter().any(|e| e.kind == VerifyKind::EnvLifetime), "verify_executable_with must keep EnvLifetime: {vx:?}");
+}
+
+#[test]
+fn cross_body_stale_c5_beats_later_env_lifetime() {
+    let src = "\
+class H { f: () -> i32 }\n\
+fun good(): i32 { return 1 }\n\
+fun mk(h: H): () -> i32 {\n\
+    var i = 0\n\
+    while (i < 2) {\n\
+        val k = i\n\
+        val t = H(move (k) { -> k })\n\
+        h.f = t.f\n\
+        i = i + 1\n\
+    }\n\
+    return h.f\n\
+}\n\
+fun main(): i32 {\n\
+    val c = mk(H({ -> 0 }))\n\
+    return good() + c()\n\
+}\n";
+    let (checked, _mono, mut bodies) = build_mono_and_bodies(src);
+    // Ensure `good` (stale C5 = Internal) is visited before `mk` (EnvLifetime).
+    let good_i = bodies.iter().position(|b| b.name == "good").unwrap();
+    let mk_i = bodies.iter().position(|b| b.name == "mk").unwrap();
+    bodies.swap(0, good_i);
+    if mk_i == 0 {
+        // swapped with good
+    } else if mk_i == 1 {
+    } else {
+        let cur_mk = bodies.iter().position(|b| b.name == "mk").unwrap();
+        bodies.swap(1, cur_mk);
+    }
+    let mut forged = Summaries::of(&bodies, &checked.tcx);
+    forged.forge_ret_in_sink("good");
+    let rej = verify_with_contracts(bodies, &checked.tcx, &forged, None).err().expect("must reject");
+    assert!(!rej.is_env_lifetime_only(), "earlier stale C5 must beat later EnvLifetime: {:?}", rej.errors);
+    assert_eq!(rej.function, "good", "must report earlier Internal C5 body: {rej:?}");
+    assert!(rej.errors.iter().any(|e| e.kind == VerifyKind::Internal && e.message.contains("(C5)")), "{:?}", rej.errors);
+}
+
+#[test]
+fn env_home_env_lifetime_does_not_hide_internal_errors_in_same_body() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/closure_writes/two_homes.bork")).unwrap();
+    let (checked, _mono, mut bodies) = build_mono_and_bodies(&src);
+    let b = bodies.iter_mut().find(|b| b.name == "main$closure4").unwrap();
+    let arena = b
+        .blocks
+        .iter_mut()
+        .flat_map(|k| &mut k.stmts)
+        .find_map(|s| match &mut s.kind {
+            StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => Some(arena),
+            _ => None,
+        })
+        .unwrap();
+    *arena = ArenaTarget::Current;
+    // Also strip a CollectionSafepoint in the same body so placement (Internal) fires alongside env home (EnvLifetime).
+    let before = b.blocks.iter().map(|k| k.stmts.len()).sum::<usize>();
+    for blk in &mut b.blocks {
+        blk.stmts.retain(|s| s.kind != StmtKind::CollectionSafepoint);
+    }
+    assert!(b.blocks.iter().map(|k| k.stmts.len()).sum::<usize>() < before, "must strip a safepoint");
+    let rej = verify_program(bodies, &checked.tcx).err().expect("must reject");
+    assert!(!rej.is_env_lifetime_only(), "Internal error in same body must beat env home EnvLifetime: {:?}", rej.errors);
+    assert!(rej.errors.iter().any(|e| e.kind == VerifyKind::Internal), "{:?}", rej.errors);
+    assert!(rej.errors.iter().any(|e| e.kind == VerifyKind::EnvLifetime), "{:?}", rej.errors);
 }

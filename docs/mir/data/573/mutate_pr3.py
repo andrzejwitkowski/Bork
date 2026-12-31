@@ -16,7 +16,14 @@ BOUNDS = "mir::safepoint_diag_tests::located_span_and_source_bounds_never_fabric
 CERT = "mir::safepoint_diag_tests::certification_and_placement_errors_stay_internal_and_beat_env_lifetime"
 EMIT = "mir::safepoint_diag_tests::env_lifetime_emits_diagnostic_without_internal_error_and_blocks_lowering"
 ADDR = "mir::lease::addressed_tests::addressed_local_env_emits_typed_env_lifetime_with_user_name"
+LEGACY = "mir::lease::addressed_tests::env_lifetime_stays_visible_in_legacy_into_parts_phase_b_reuse_and_rollback"
+CROSS = "mir::safepoint_diag_tests::cross_body_stale_c5_beats_later_env_lifetime"
+SAME = "mir::safepoint_diag_tests::env_home_env_lifetime_does_not_hide_internal_errors_in_same_body"
+VERIFY_WITH = "mir::safepoint_diag_tests::verify_with_and_verify_executable_with_keep_env_lifetime_verdict"
 AD = "src/mir/lease/addressed.rs"
+CT = "src/mir/lease/certify.rs"
+CG = "src/codegen/mod.rs"
+LS = "src/mir/lease.rs"
 
 MUTATIONS = [
     (61, "mixed error shown as user refusal (all -> any)", SF,
@@ -28,12 +35,12 @@ MUTATIONS = [
      "self.err_env(Some(BlockId(bi as u32)), Some(si), format!(\"env home: `home(_{})` is not a variable captured by address or in the environment\", l.0), \"bad\");",
      HOME),
     (72, "prelude body allowed to leak span into user source", SF,
-     "let span = if body_source.is_some() {",
-     "let span = if false && body_source.is_some() {",
+     "let span = if !in_user_source {",
+     "let span = if false && !in_user_source {",
      BOUNDS),
     (73, "located_span fabricates 0..0 instead of None", SF,
-     "own.into_iter().chain(later).find_map(nonempty)",
-     "own.into_iter().chain(later).find_map(nonempty).or(Some(Span::default()))",
+     "std::iter::once(own).chain(later).find_map(nonempty)",
+     "std::iter::once(own).chain(later).find_map(nonempty).or(Some(Span::default()))",
      BOUNDS),
     (74, "check_body masks Internal placement/SP error behind EnvLifetime", SF,
      "if !sp_errs.is_empty() {",
@@ -55,6 +62,34 @@ MUTATIONS = [
      "                    self.push_env_err(\n                        si,\n                        format!(\"Conf: a closure environment from a local region is stored in `_{}`, a variable of the caller\", l.0),\n                        note,\n                    );",
      "                    _rep(si, format!(\"Conf: a closure environment from a local region is stored in `_{}`, a variable of the caller\", l.0));",
      ADDR),
+    (79, "LocallyChecked::into_parts drops env_found", CT,
+     "        if !self.env_found.is_empty() {",
+     "        if false && !self.env_found.is_empty() {",
+     LEGACY),
+    (80, "verify_with_contracts returns EnvLifetime before earlier stale C5", SF,
+     "            if !r.is_env_lifetime_only() {\n                return Err(r);\n            }",
+     "            if true || !r.is_env_lifetime_only() {\n                return Err(r);\n            }",
+     CROSS),
+    (81, "check_body short-circuits on env home EnvLifetime hiding Internal errors", SF,
+     "    if errors.iter().any(|e| e.kind == VerifyKind::Internal) || !mistyped.is_empty() {",
+     "    if !errors.is_empty() || !mistyped.is_empty() {",
+     SAME),
+    (82, "unmatched function name treated as user source", SF,
+     "functions.iter().find(|f| f.name == name).is_some_and(|f| f.source.is_none())",
+     "functions.iter().find(|f| f.name == name).is_none_or(|f| f.source.is_none())",
+     BOUNDS),
+    (83, "located_span fabricates terminator span on invalid stmt index", SF,
+     "            let own = block.stmts.get(si)?.span;",
+     "            let own = block.stmts.get(si).map(|s| s.span).unwrap_or_default();",
+     BOUNDS),
+    (84, "emit_checked drops diag_source when debug is false", CG,
+     "llvm::emit_module_from_with_diag_source(context, &mono, &tcx, debug, source.map(|s| s.text), bodies)",
+     "llvm::emit_module_from_with_diag_source(context, &mono, &tcx, debug, debug.map(|(t, _)| t), bodies)",
+     EMIT),
+    (85, "lease::check_typed drops env_found in verify_with", LS,
+     "    Ok((found, env))",
+     "    Ok((found, Vec::new()))",
+     VERIFY_WITH),
 ]
 
 

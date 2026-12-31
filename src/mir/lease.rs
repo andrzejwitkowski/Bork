@@ -835,8 +835,14 @@ pub(super) fn site_bases(body: &Body) -> Vec<u32> {
     body.blocks.iter().scan(0u32, |n, b| Some(std::mem::replace(n, *n + b.stmts.len() as u32))).collect()
 }
 
+#[cfg(test)]
 pub(super) fn check(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Result<Found, certify::Uncertified> {
     Ok(run_certified(body, tcx, None, sums, sums.effects.contains_key(&body.name), false, false)?.into_parts().0)
+}
+
+pub(super) fn check_typed(body: &Body, tcx: &TyCtx, sums: &Summaries) -> Result<(Found, EnvFound), certify::Uncertified> {
+    let (found, env, _) = run_certified(body, tcx, None, sums, sums.effects.contains_key(&body.name), false, false)?.into_typed_parts();
+    Ok((found, env))
 }
 
 /// [`check`] plus the safepoint condition (RFC 0008 8.4) at every `CollectionSafepoint` and call from one certified run.

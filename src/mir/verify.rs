@@ -388,6 +388,10 @@ impl<'a> EnvHomes<'a> {
 }
 
 impl Verifier<'_> {
+    fn has_internal(&self) -> bool {
+        self.errors.iter().any(|e| e.kind == VerifyKind::Internal)
+    }
+
     fn err(&mut self, block: Option<BlockId>, stmt: Option<usize>, message: impl Into<String>) {
         self.errors.push(VerifyError::internal(block, stmt, message));
     }
@@ -440,18 +444,22 @@ impl Verifier<'_> {
                 }
             }
         }
-        if self.errors.is_empty() {
+        if !self.has_internal() {
             self.check_env_homes();
         }
-        if self.errors.is_empty() {
+        if !self.has_internal() {
             self.walk_paths();
         }
-        if self.errors.is_empty() {
+        if !self.has_internal() {
             self.check_values();
         }
-        if run_lease && self.errors.is_empty() {
-            for (b, si, m) in super::lease::check(self.body, self.tcx, self.sums)? {
+        if run_lease && !self.has_internal() {
+            let (found, env_found) = super::lease::check_typed(self.body, self.tcx, self.sums)?;
+            for (b, si, m) in found {
                 self.err(Some(b), si, m);
+            }
+            for (b, si, m, note) in env_found {
+                self.err_env(Some(b), si, m, note);
             }
         }
         Ok(())

@@ -94,7 +94,15 @@ impl LocallyChecked {
         &self.outs
     }
 
-    pub(super) fn into_parts(self) -> (Found, BTreeMap<usize, BlockOut>) {
+    /// Losslessly projects any [`VerifyKind::EnvLifetime`] findings into [`Found`] for legacy callers
+    /// (Phase B/C contract publication, `can_reuse`, SCC verification, rollback).
+    pub(super) fn into_parts(mut self) -> (Found, BTreeMap<usize, BlockOut>) {
+        if !self.env_found.is_empty() {
+            for (b, s, m, _) in self.env_found {
+                self.found.push((b, s, m));
+            }
+            self.found.sort_by_key(|d| d.0 .0);
+        }
         (self.found, self.outs)
     }
 

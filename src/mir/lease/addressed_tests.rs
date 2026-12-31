@@ -1636,3 +1636,79 @@ fun main(): i32 {\n\
     assert!(errs[0].1.contains("Conf: a closure environment from a local region is stored in"), "{errs:?}");
     assert!(errs[0].2.contains("`cb`") && !errs[0].2.contains(&format!("_{}", cb.0)), "{errs:?}");
 }
+
+#[test]
+fn env_lifetime_stays_visible_in_legacy_into_parts_phase_b_reuse_and_rollback() {
+    let src = "\
+class H { f: () -> i32 }\n\
+fun ok_sink(): H { return H({ -> 0 }) }\n\
+fun mk(h: H): () -> i32 {\n\
+    var i = 0\n\
+    while (i < 2) {\n\
+        val k = i\n\
+        val t = H(move (k) { -> k })\n\
+        h.f = t.f\n\
+        i = i + 1\n\
+    }\n\
+    return h.f\n\
+}\n\
+fun main(): i32 {\n\
+    val c = mk(ok_sink())\n\
+    return c()\n\
+}\n";
+    let (tcx, bodies) = program_bodies(src);
+    certify::rollbacks_reset();
+    let sums = Summaries::of(&bodies, &tcx);
+    let mk = body_named(&bodies, "mk");
+
+    // 1. Legacy `into_parts()` and `run_with()` retain return-path EnvLifetime findings.
+    let (found_parts, _) = run_certified(mk, &tcx, None, &sums, false, false, false).expect("certifies").into_parts();
+    assert!(
+        found_parts.iter().any(|(_, _, m)| m.contains("Conf: a closure environment from a local region is returned")),
+        "into_parts must not drop EnvLifetime: {found_parts:?}"
+    );
+    let (found_run, ..) = run_with(mk, &tcx, None, &sums, false).expect("certifies");
+    assert!(
+        found_run.iter().any(|(_, _, m)| m.contains("Conf: a closure environment from a local region is returned")),
+        "run_with must not drop EnvLifetime: {found_run:?}"
+    );
+
+    // 2. Phase B/C must not publish contracts from an unverified body, and Phase C rollback must clear Phase B premises.
+    assert!(certify::rollbacks() > 0, "EnvLifetime failure in Phase C must preserve rollback");
+    assert!(sums.ret_in_sink.is_empty(), "rollback must clear Phase B ret_in_sink premise: {:?}", sums.ret_in_sink);
+    assert!(!sums.field_preserving.contains("mk"));
+    assert!(!sums.cap_results.contains_key("mk"));
+    assert!(!sums.effects.contains_key("mk"));
+    assert!(!sums.field_effects.contains_key("mk"));
+
+    // 3. `LocallyChecked::into_parts()` also retains EnvLifetime from `addressed.rs` caller-variable store.
+    let addr_src = "\
+fun main(): i32 {\n\
+    var cb: () -> i32 = { -> 1 }\n\
+    val f = { ->\n\
+        val k = 7\n\
+        cb = move (k) { -> k }\n\
+        0\n\
+    }\n\
+    return f() + cb()\n\
+}\n";
+    let (tcx_a, mut bodies_a) = program_bodies(addr_src);
+    let cl_mut = bodies_a.iter_mut().find(|b| b.name.starts_with("main$closure") && b.env_modes.contains(&crate::hir::CaptureMode::ByAddress)).expect("writer closure");
+    let arena = cl_mut
+        .blocks
+        .iter_mut()
+        .flat_map(|b| &mut b.stmts)
+        .find_map(|s| match &mut s.kind {
+            StmtKind::Assign(_, Rvalue::Closure { captures, arena, .. }) if !captures.is_empty() => Some(arena),
+            _ => None,
+        })
+        .expect("closure literal with capture");
+    *arena = ArenaTarget::Current;
+    let sums_a = Summaries::of(&bodies_a, &tcx_a);
+    let cl_a = bodies_a.iter().find(|b| b.name.starts_with("main$closure") && b.env_modes.contains(&crate::hir::CaptureMode::ByAddress)).unwrap();
+    let (found_a, _) = run_certified(cl_a, &tcx_a, None, &sums_a, false, false, false).expect("certifies").into_parts();
+    assert!(
+        found_a.iter().any(|(_, _, m)| m.contains("Conf: a closure environment from a local region is stored in")),
+        "into_parts must retain addressed EnvLifetime: {found_a:?}"
+    );
+}

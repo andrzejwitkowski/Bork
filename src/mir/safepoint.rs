@@ -239,11 +239,12 @@ impl Rejected {
     }
 
     /// Converts this rejection to a [`Diagnostic`]. Any [`VerifyKind::Internal`] error (or empty list)
-    /// wins regardless of order. Prelude bodies (`body_source.is_some()`) and out-of-bounds spans
-    /// never attach a byte offset from another file.
-    pub fn into_diagnostic(self, body_source: Option<&'static str>, source_text: Option<&str>) -> Diagnostic {
+    /// wins regardless of order. Bodies not known to come from the user file (`!in_user_source`,
+    /// including prelude bodies and unmatched function names) and out-of-bounds spans never attach
+    /// a byte offset from another file.
+    pub fn into_diagnostic(self, in_user_source: bool, source_text: Option<&str>) -> Diagnostic {
         if self.is_env_lifetime_only() {
-            let span = if body_source.is_some() {
+            let span = if !in_user_source {
                 None
             } else {
                 self.span.filter(|sp| {
@@ -268,6 +269,12 @@ impl Rejected {
     }
 }
 
+/// True only when `name` matches a function whose source is the user's file (`source.is_none()`).
+/// Prelude functions and unmatched names return `false` so foreign byte offsets never leak.
+pub(crate) fn in_user_source(functions: &[crate::hir::HirFunction], name: &str) -> bool {
+    functions.iter().find(|f| f.name == name).is_some_and(|f| f.source.is_none())
+}
+
 /// Source span of `stmt` (or the next non-empty span in the same block), or of the terminator (or
 /// the last non-empty statement span in the same block). Returns `None` rather than fabricating `0..0`.
 pub(super) fn located_span(body: &Body, block: Option<BlockId>, stmt: Option<usize>) -> Option<Span> {
@@ -275,9 +282,9 @@ pub(super) fn located_span(body: &Body, block: Option<BlockId>, stmt: Option<usi
     let nonempty = |sp: Span| (sp.start < sp.end).then_some(sp);
     match stmt {
         Some(si) => {
-            let own = block.stmts.get(si).map(|s| s.span);
-            let later = block.stmts.iter().skip(si.saturating_add(1)).map(|s| s.span).chain(block.term.iter().map(|t| t.span));
-            own.into_iter().chain(later).find_map(nonempty)
+            let own = block.stmts.get(si)?.span;
+            let later = block.stmts.iter().skip(si + 1).map(|s| s.span).chain(block.term.iter().map(|t| t.span));
+            std::iter::once(own).chain(later).find_map(nonempty)
         }
         None => block.term.iter().map(|t| t.span).chain(block.stmts.iter().rev().map(|s| s.span)).find_map(nonempty),
     }
@@ -319,42 +326,53 @@ fn check_body(
     is_closure: Option<bool>,
 ) -> (Vec<VerifyError>, Option<super::lease::Uncertified>) {
     let (mut errors, mistyped) = super::verify::check_structure(body, tcx, sums);
-    if !errors.is_empty() {
+    if errors.iter().any(|e| e.kind == VerifyKind::Internal) || !mistyped.is_empty() {
         errors.splice(0..0, mistyped);
         return (errors, None);
     }
+    let struct_env = errors;
     let live = live_points(body, tcx);
     let (found, env_found, c5) = match is_closure {
         Some(cl) => match super::lease::check_body_and_c5(body, tcx, &live, sums, cl) {
             Ok(ok) => ok,
-            Err(u) => return (vec![cert_error(u.to_string(), u.at)], None),
+            Err(u) => {
+                let mut errs = vec![cert_error(u.to_string(), u.at)];
+                errs.extend(struct_env);
+                return (errs, None);
+            }
         },
         None => match super::lease::check_split(body, tcx, &live, sums) {
             Ok((f, e)) => (f, e, None),
-            Err(u) => return (vec![cert_error(u.to_string(), u.at)], None),
+            Err(u) => {
+                let mut errs = vec![cert_error(u.to_string(), u.at)];
+                errs.extend(struct_env);
+                return (errs, None);
+            }
         },
     };
+    let mut env_all = struct_env;
+    env_all.extend(to_env_errors(env_found));
     let (sp_found, lease_found): (super::lease::Found, super::lease::Found) = found.into_iter().partition(|(_, _, m)| m.starts_with("SP:"));
     let mut out = mistyped;
     out.extend(to_verify_errors(lease_found));
     if !out.is_empty() {
-        out.extend(to_env_errors(env_found));
+        out.extend(env_all);
         return (out, None);
     }
     let mut sp_errs = placement(body);
     sp_errs.extend(to_verify_errors(sp_found));
-    if !env_found.is_empty() {
+    if !env_all.is_empty() {
         // Internal placement, safepoint, or C5 failures must never be masked as EnvLifetime.
         if !sp_errs.is_empty() {
-            sp_errs.extend(to_env_errors(env_found));
+            sp_errs.extend(env_all);
             return (sp_errs, None);
         }
         if let Some(u) = c5 {
             let mut errs = vec![cert_error(u.to_string(), u.at)];
-            errs.extend(to_env_errors(env_found));
+            errs.extend(env_all);
             return (errs, None);
         }
-        return (to_env_errors(env_found), None);
+        return (env_all, None);
     }
     (sp_errs, c5)
 }
@@ -382,10 +400,18 @@ pub(super) fn verify_with_contracts(
 ) -> Result<VerifiedProgram, Rejected> {
     let closure_bodies = super::lease::closure_body_names(bodies.iter());
     let mut stale: Option<Rejected> = None;
+    let mut first_env: Option<Rejected> = None;
     for body in &bodies {
         let (errors, c5) = check_body(body, tcx, sums, Some(closure_bodies.contains(body.name.as_str())));
         if !errors.is_empty() {
-            return Err(rejected(body, tcx, errors));
+            let r = rejected(body, tcx, errors);
+            if !r.is_env_lifetime_only() {
+                return Err(r);
+            }
+            if first_env.is_none() {
+                first_env = Some(r);
+            }
+            continue;
         }
         if stale.is_none() {
             if let Some(u) = c5 {
@@ -398,6 +424,9 @@ pub(super) fn verify_with_contracts(
     }
     if let Some((function, u)) = super::lease::check_program_c5(&bodies, tcx, sums, evidence) {
         return Err(reject_cert(&bodies, tcx, function, u));
+    }
+    if let Some(r) = first_env {
+        return Err(r);
     }
     Ok(VerifiedProgram(bodies))
 }
