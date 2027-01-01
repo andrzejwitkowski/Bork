@@ -409,6 +409,9 @@ impl<'a> FnBuilder<'a> {
         use crate::hir::CaptureMode;
         let has_in_place = modes.contains(&CaptureMode::InPlace);
         let arena = if (is_move || has_in_place) && !captures.is_empty() { self.env_arena() } else { ArenaTarget::Current };
+        if !captures.is_empty() {
+            self.note_opening(e.id);
+        }
         let mut operands = Vec::with_capacity(captures.len());
         for (c, &mode) in captures.iter().zip(modes) {
             if mode == CaptureMode::ByAddress {

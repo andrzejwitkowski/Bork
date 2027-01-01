@@ -15,6 +15,7 @@ with tempfile.TemporaryDirectory(dir='target') as tmp:
         mir = pathlib.Path(tmp, f'{i}.mir')
         r = subprocess.run([bork, 'build', '--emit-mir', '-o', str(mir), path], capture_output=True, text=True, timeout=120)
         said = next((l for l in r.stderr.split('\n') if re.search(r'error|panicked', l)), '-').replace('\t', ' ').replace(tmp, 'TMP')
+        said = re.sub(r' \(\d+\) panicked', ' panicked', said)
         return f'{name}\t{r.returncode}\t{hashlib.sha256(mir.read_bytes()).hexdigest() if mir.exists() else "-"}\t{said}'
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         lines = list(pool.map(one, enumerate(files)))

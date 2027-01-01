@@ -120,6 +120,7 @@ impl<'a> FnBuilder<'a> {
     /// The arena a `Class(..)` / `Enum.V(..)` slot goes into, creating a dynamic one first when the plan says so.
     fn construct_arena(&mut self, e: &HirExpr, values: &[HirExpr], fields: &[HirClassField]) -> ArenaTarget {
         let span = span_of(e);
+        self.note_opening(e.id);
         if self.neutral() {
             return self.sink.clone();
         }
@@ -157,7 +158,7 @@ impl<'a> FnBuilder<'a> {
         let arena = self.construct_arena(e, fields, &class.fields);
         self.allocated.insert(e.id, arena.clone());
         self.note_held(fields, &class.fields);
-        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
+        let ops = self.with_sink(arena.clone(), |b| b.arguments_of(e.id, |b| b.exprs(fields)))?;
         let dst = self.temp(e.ty);
         let construct = DebugLabel { name: class_name.to_string(), ty: e.ty, span, source: self.function.source, declaration: false, argument: None, owner: None, index: None };
         self.stmt_with(StmtKind::Alloc { dst: Place::local(dst), kind: AllocKind::Object { class: class_name.to_string() }, arena: arena.clone() }, span, Some(e.id), Some(construct));
@@ -175,7 +176,7 @@ impl<'a> FnBuilder<'a> {
         let arena = self.construct_arena(e, fields, &decl.variants[index as usize].fields);
         self.allocated.insert(e.id, arena.clone());
         self.note_held(fields, &decl.variants[index as usize].fields);
-        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
+        let ops = self.with_sink(arena.clone(), |b| b.arguments_of(e.id, |b| b.exprs(fields)))?;
         let dst = self.temp(e.ty);
         // The label marks a source-level construct: its arena is named for the debug registry.
         let construct = DebugLabel { name: enum_name.to_string(), ty: e.ty, span, source: self.function.source, declaration: false, argument: None, owner: None, index: None };

@@ -558,6 +558,7 @@ mod tests {
             ret: Local(0),
             classes: Default::default(),
             env_modes: Vec::new(),
+            openings: Vec::new(),
         }
     }
 

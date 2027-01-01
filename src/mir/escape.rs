@@ -2094,6 +2094,7 @@ mod tests {
             ret: Local(0),
             classes: std::rc::Rc::new(HashMap::new()),
             env_modes: Vec::new(),
+            openings: Vec::new(),
         }
     }
 
@@ -2244,6 +2245,7 @@ mod tests {
             ret: Local(0),
             classes: std::rc::Rc::new(HashMap::new()),
             env_modes: Vec::new(),
+            openings: Vec::new(),
         };
         let stores = Stores::new();
         for (label, mode, arena) in [
@@ -2311,6 +2313,7 @@ mod tests {
                 ret: Local(0),
                 classes: std::rc::Rc::new(HashMap::new()),
                 env_modes: Vec::new(),
+                openings: Vec::new(),
             };
             (body, oa_blocks)
         };

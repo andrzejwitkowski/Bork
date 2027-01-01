@@ -249,6 +249,7 @@ fn lifted_closure_env_home_is_env_lifetime_while_invalid_home_local_stays_intern
         ret: Local(0),
         classes: Default::default(),
         env_modes: Vec::new(),
+        openings: Vec::new(),
     };
     let rej = verify_program(vec![empty], &checked.tcx).err().expect("empty body");
     assert!(!rej.is_env_lifetime_only());
@@ -363,6 +364,7 @@ fn located_span_and_source_bounds_never_fabricate_or_leak_prelude_spans() {
         ret: Local(0),
         classes: Default::default(),
         env_modes: Vec::new(),
+        openings: Vec::new(),
     };
     assert_eq!(located_span(&body, Some(BlockId(0)), Some(1)), Some(Span::new(10, 15)));
     assert_eq!(located_span(&body, Some(BlockId(0)), Some(0)), Some(Span::new(10, 15)));
