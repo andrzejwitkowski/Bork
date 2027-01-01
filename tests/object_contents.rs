@@ -468,3 +468,112 @@ mod executables {
         }
     }
 }
+
+/// #630: the arena of a holder, made early, also takes its closure's environment and what that captured. The bodies as
+/// built without that placement, edited by hand, judged by the unchanged verifier and run.
+#[cfg(feature = "codegen")]
+mod holder_topology {
+    use super::common::{run_built_modes, unique_scratch_dir};
+    use super::{arenas_of, body};
+    use bork::frontend::check;
+    use bork::mir::build::build_program;
+    use bork::mir::safepoint::verify_program;
+    use bork::mir::{AllocKind, ArenaTarget, Body, Rvalue, Statement, StmtKind};
+    use bork::mono::Mono;
+    use bork::ty::TyCtx;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    const MK: &str = "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\n";
+    const AT_TOP: &str = "fun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n";
+    const IN_IF: &str = "fun main(): i32 {\n var f: () -> i32 = { -> 0 }\n if (true) {\n  val tmp = mk()\n  f = move tmp\n }\n val z = noise(3)\n println(f())\n return 0 }\n";
+
+    /// The bodies with `P` and the environment where they were before #630.
+    fn without_the_placement(source: &str) -> (Mono, Vec<Body>, TyCtx) {
+        let mut result = check(source);
+        assert!(result.is_ok(), "frontend rejected: {:?}", result.diagnostics);
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+        let bodies = build_program(&mono, &result.tcx).expect("builds");
+        (mono, bodies, result.tcx)
+    }
+
+    /// Makes `H`'s arena before `P` and puts `P`, the environment of `g`, or both into it. Owners do not change.
+    fn retarget(mk: &mut Body, p: bool, env: bool) {
+        let h = arenas_of(mk, "H")[0];
+        let block = mk.blocks.iter_mut().find(|k| k.stmts.iter().any(|s| matches!(s.kind, StmtKind::ArenaCreateDynamic { dst, .. } if dst.0 == h))).expect("H has its arena");
+        let at = block.stmts.iter().position(|s| matches!(s.kind, StmtKind::ArenaCreateDynamic { dst, .. } if dst.0 == h)).unwrap();
+        let made: Vec<Statement> = block.stmts.drain(at..at + 2).collect();
+        assert!(matches!(made[1].kind, StmtKind::RegisterStrongRoot { arena, .. } if arena.0 == h));
+        let first = block.stmts.iter().position(|s| matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::Object { class }, .. } if class == "P")).expect("P is allocated");
+        block.stmts.splice(first..first, made);
+        let (mut objects, mut environments, mut object) = (0, 0, None);
+        for s in &mut block.stmts {
+            match &mut s.kind {
+                StmtKind::Alloc { dst, kind: AllocKind::Object { class }, arena } if class == "P" => {
+                    (objects, object) = (objects + 1, Some(dst.local));
+                    if p {
+                        *arena = ArenaTarget::Fresh(h);
+                    }
+                }
+                StmtKind::Assign(slot, Rvalue::Closure { arena, .. }) => {
+                    environments += 1;
+                    assert!(slot.is_bare());
+                    if env {
+                        *arena = ArenaTarget::Fresh(h);
+                    }
+                }
+                // The debug registry names the arena of the object a slot is in.
+                StmtKind::Assign(slot, _) if p && Some(slot.local) == object && !slot.is_bare() => {
+                    if let Some(owner) = s.debug.as_mut().and_then(|d| d.owner.as_mut()) {
+                        *owner = ArenaTarget::Fresh(h);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((objects, environments), (1, 1), "one P and one environment in `mk`");
+    }
+
+    /// The executable of `bodies`, through the emitter's own verification.
+    fn link(mono: &Mono, tcx: &TyCtx, bodies: &[Body], dir: &Path, source: &str, debug: bool) -> PathBuf {
+        let (input, exe) = (dir.join("main.bork"), dir.join(if debug { "debug" } else { "release" }));
+        std::fs::write(&input, source).unwrap();
+        let context = inkwell::context::Context::create();
+        let module = bork::codegen::llvm::emit_module_from(&context, mono, tcx, debug.then_some((source, input.as_path())), bodies.iter().cloned().map(Ok).collect()).expect("emits");
+        let object = exe.with_extension("o");
+        bork::codegen::llvm::write_object_with_debug(&module, &object, debug, &Default::default()).expect("writes the object");
+        let runtime = if debug { env!("BORK_RUNTIME_DEBUG_LIB") } else { env!("BORK_RUNTIME_LIB") };
+        let linked = Command::new("clang").arg("-o").arg(&exe).arg(&object).arg(runtime).args(["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl"]).output().expect("clang runs");
+        assert!(linked.status.success(), "{}", String::from_utf8_lossy(&linked.stderr));
+        exe
+    }
+
+    #[test]
+    fn only_the_whole_topology_passes_the_verifier_and_it_runs() {
+        for (name, main) in [("topology_at_top", AT_TOP), ("topology_in_if", IN_IF)] {
+            let source = format!("{MK}{main}");
+            let (mono, bodies, tcx) = without_the_placement(&source);
+            for (p, env) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut edited = bodies.clone();
+                if p || env {
+                    retarget(body(&mut edited, "mk"), p, env);
+                }
+                match verify_program(edited.clone(), &tcx) {
+                    Ok(_) => assert!(p && env, "{name}: accepted with P {p}, environment {env}"),
+                    Err(rejected) => {
+                        assert!(!(p && env), "{name}: the target topology is refused: {:?}\n{}", rejected.errors, rejected.dump);
+                        assert!(rejected.is_env_lifetime_only(), "{name} (P {p}, environment {env}): {:?}", rejected.errors);
+                        continue;
+                    }
+                }
+                let dir = unique_scratch_dir(name);
+                let (release, debug) = (link(&mono, &tcx, &edited, &dir, &source, false), link(&mono, &tcx, &edited, &dir, &source, true));
+                for (mode, report) in run_built_modes(name, &dir, &release, &debug, 0, Some("7\n")) {
+                    assert_eq!(report["hidden_backward_leases"], 0, "{name} ({mode})");
+                }
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
