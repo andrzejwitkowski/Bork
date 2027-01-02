@@ -624,6 +624,7 @@ mod holder_groups {
         // Only the holder built first: moving the other would reorder the two arenas.
         ("p28_the_later_members_do_not_reorder_arenas", &[2]),
         ("p29_a_holder_of_604_after_two_groups", &[3, 3]),
+        ("p30_promoted_late", &[3]),
         ("c_w2_call_between", &[]),
         ("c_w2_call_in_an_argument", &[]),
         ("c_w2_calls_in_an_argument_of_the_member", &[]),
@@ -761,7 +762,7 @@ mod holder_placement {
             .filter(|n| n.starts_with('p'))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 38, "{names:?}");
+        assert_eq!(names.len(), 39, "{names:?}");
         parallel_map_sorted(&names, 4, |name| {
             let source = fixture(name);
             let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");
