@@ -1,0 +1,48 @@
+# verify_573.py --mode both, then matrix.py --mode both, head f1fc739dc0346638ffcb605c036cb72d633ef4ed
+VERIFY_573: UAFs=144/144 controls=21/21
+ok   A00_mkh_ret                          exp=accepted_baseline         got=rel=5 dbg=5
+ok   A01_union_ok                         exp=accepted_d9_a2            got=rel=5 dbg=5
+ok   A02_union_ok_no_rd                   exp=accepted_d9_a2            got=rel=5 dbg=5
+ok   A03_union_ok_in_if_no_ref            exp=accepted_d9_a2            got=rel=5 dbg=5
+skip A04_union_ok_class_mixed_safe        exp=excluded_syntax
+ok   A05_union_ok_fn_no_ref               exp=accepted_baseline         got=rel=5 dbg=5
+ok   A06_union_ok_two_safe_fns            exp=accepted_baseline         got=rel=5 dbg=5
+ok   A07_union_keep_BAD                   exp=refused_uaf               got=rc=1
+ok   A08_union_keep_branch_BAD            exp=refused_uaf               got=rc=1
+ok   A09_union_keep_before_put_BAD        exp=refused_uaf               got=rc=1
+ok   A10_union_keep_alias_BAD             exp=refused_uaf               got=rc=1
+ok   A11_union_keep_fn_ref_BAD            exp=refused_uaf               got=rc=1
+skip A12_union_keep_via_closure_ref_BAD   exp=excluded_syntax
+skip A13_union_keep_mixed_class_BAD       exp=excluded_syntax
+ok   A14_union_keep_returned_in_fn        exp=accepted_baseline         got=rel=5 dbg=5
+ok   A15_union_mkh_if_ref_BAD             exp=refused_uaf               got=rc=1
+ok   A16_union_mkh_obj_if_ref_BAD         exp=refused_uaf               got=rc=1
+ok   A17_union_mkh_local_in_if_no_ref     exp=accepted_baseline         got=rel=5 dbg=5
+skip A18_union_cap_byval_BAD              exp=excluded_syntax
+skip A19_union_store_in_obj_BAD           exp=excluded_syntax
+skip A20_union_vec_push_BAD               exp=excluded_syntax
+ok   A21_union_ok_captured_ref_helper     exp=accepted_d9_a2            got=rel=5 dbg=5
+ok   B00_mkq_opt                          exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B01_opt_leaf_inert                   exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B02_opt_nested_inert                 exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B03_opt_deep_nested_inert            exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B04_opt_leaf_active                  exp=refused_base_b2_contract  got=rc=1
+ok   B05_opt_nested_active                exp=refused_base_b2_contract  got=rc=1
+ok   B06_opt_from_if_block_leaf           exp=deferred_574              got=rc=1
+ok   B07_opt_from_if_block_nested         exp=deferred_574              got=rc=1
+ok   B08_opt_obj_with_opt_field           exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B09_opt_obj_with_nested_opt          exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B10_opt_obj_with_cb                  exp=refused_base_b2_contract  got=rc=1
+skip B11_opt_vec_n_inert                  exp=excluded_syntax
+ok   B12_opt_in_fn_param_direct           exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B13_enum_leaf_no_ref_BAD             exp=refused_uaf               got=rc=1
+ok   B14_enum_nested_ref_BAD              exp=refused_uaf               got=rc=1
+ok   B15_enum_leaf_with_ref               exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B16_enum_cb_variant_read             exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   B17_enum_Z_only_with_cb              exp=deferred_574              got=rc=1
+ok   B18_opt_obj_nested_BAD_two_steps     exp=accepted_d9_b2            got=rel=5 dbg=5
+ok   C01_nocall                           exp=deferred_575_d9c          got=rc=1
+ok   C02_init_nocall                      exp=deferred_575_d9c          got=rc=1
+ok   C03_viafn_BAD                        exp=refused_uaf               got=rc=1
+ok   C04_init_viafn_BAD                   exp=refused_uaf               got=rc=1
+ok   P5_p0_ref_BAD                        exp=refused_uaf               got=rc=1
