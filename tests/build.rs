@@ -1417,6 +1417,16 @@ fn pr491_r2_end_to_end_matrix() {
             "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap(h: H): () -> i32 { return move (h) { -> h.cb() } }\nfun mk(): () -> i32 {\n val h = H({ -> 1 })\n {\n  val p = P(7)\n  val g: () -> i32 = move (p) { -> p.v }\n  val h = H(g)\n  return wrap(h)\n }\n}\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
             "7\n",
         ),
+        (
+            "r3_arenaref_holder",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
+        (
+            "r3_arenaref_holder_if_assign_uaf",
+            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\nfun main(): i32 {\n var f: () -> i32 = { -> 0 }\n if (true) {\n  val tmp = mk()\n  f = move tmp\n }\n val z = noise(3)\n println(f())\n return 0 }\n",
+            "7\n",
+        ),
     ];
     for (name, src, expected) in cases {
         let dir = scratch_dir(name);
@@ -1425,39 +1435,6 @@ fn pr491_r2_end_to_end_matrix() {
         let out = Command::new(&binary).output().unwrap();
         assert_eq!(out.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(String::from_utf8_lossy(&out.stdout), expected, "{name}");
-    }
-
-    // Transitional Option B in #629 (#573 PR 4/5); mandatory placement fix tracked in #630 (next PR before PR 5/5).
-    // Keep the two cases distinct:
-    // - `r3_arenaref_holder`: original source that ran cleanly (`7\n`) in its top-level `main()` context (`result_sink == r0`),
-    //   temporarily and conservatively refused here as an accepted precision loss until #630 lands.
-    // - `r3_arenaref_holder_if_assign_uaf`: variant calling `mk()` inside `if (true)` that exposed the pre-existing UAF on
-    //   `50badcd3` (`RUN_RC=134`, `UnusedInPool` at `h.cb()`), now safely refused until #630 fixes placement.
-    let transitional_r3_refusals = [
-        (
-            "r3_arenaref_holder",
-            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\nfun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n",
-            "7\n",
-            "accepted temporary precision loss (previously passed at top-level main where result_sink == r0); restore target stdout 7\\n in #630",
-        ),
-        (
-            "r3_arenaref_holder_if_assign_uaf",
-            "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\nfun main(): i32 {\n var f: () -> i32 = { -> 0 }\n if (true) {\n  val tmp = mk()\n  f = move tmp\n }\n val z = noise(3)\n println(f())\n return 0 }\n",
-            "7\n",
-            "pre-existing UAF on 50badcd3 (RUN_RC=134 UnusedInPool at h.cb()); safely refused in #629, fix to target stdout 7\\n in #630",
-        ),
-    ];
-    for (name, src, target_stdout, why) in transitional_r3_refusals {
-        let dir = scratch_dir(name);
-        let (build, _binary) = bork_build(&dir, src);
-        let stderr = String::from_utf8_lossy(&build.stderr);
-        assert_eq!(build.status.code(), Some(1), "{name} ({why}; target={target_stdout:?}): {stderr}");
-        assert!(
-            stderr.contains("error: codegen: this closure needs something that is freed before the value that stores it")
-                && stderr.contains("note: a closure environment cannot outlive the location where it is stored")
-                && !stderr.to_lowercase().contains("internal error"),
-            "{name} ({why}; target={target_stdout:?}) unexpected diagnostic: {stderr}"
-        );
     }
 
     // Verify MIR placement for Vec closure variants: captured `P` and capturing closures outlive `mk`,
