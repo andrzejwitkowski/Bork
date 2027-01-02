@@ -16,7 +16,7 @@ fun run(): i32 {
         keep = r
     }
     val z = noise(3)
-    return if val x = keep { x.cb() } else { 7 }
+    return if val x = keep { x.cb() } else { 0 }
 }
 fun main(): i32 {
     println(run())

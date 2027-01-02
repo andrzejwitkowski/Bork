@@ -7,7 +7,10 @@ use crate::mir::{reset_work, work};
 
 /// The planner's input and settled state of program 1.
 fn program() -> (Vec<Body>, TyCtx, State) {
-    let source = include_str!("../../../../tests/fixtures/holder_placement/p01_r3_arenaref_holder.bork");
+    program_of(include_str!("../../../../tests/fixtures/holder_placement/p01_r3_arenaref_holder.bork"))
+}
+
+fn program_of(source: &str) -> (Vec<Body>, TyCtx, State) {
     let mut result = crate::frontend::check(source);
     assert!(result.is_ok(), "{:?}", result.diagnostics);
     let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
@@ -149,6 +152,20 @@ fn a_mention_that_nothing_accounts_for_refuses_the_group() {
         let t = new_local(b, n.g, LocalKind::Val);
         push(b, assign(t, Operand::Copy(place(n.int, vec![Proj::Index(Box::new(Operand::Const(Const::Int(0)))), Proj::Field(0)]))))
     });
+}
+
+/// A closure of the group may only be called: also not handed to its own call (W7).
+#[test]
+fn a_captured_closure_handed_on_by_its_body_refuses_the_group() {
+    let (mut bodies, tcx, st) = program_of(include_str!("../../../../tests/fixtures/holder_placement/p07_closure_in_closure.bork"));
+    assert_eq!(together(&bodies, &tcx, &st).len(), 4);
+    let call = bodies.iter_mut().flat_map(|b| &mut b.blocks).filter_map(|k| k.term.as_mut()).find_map(|t| match &mut t.kind {
+        TermKind::CallClosure { callee: Operand::Copy(c), args, .. } if c.is_bare() && c.local == Local(1) => Some((c.clone(), args)),
+        _ => None,
+    });
+    let (callee, args) = call.expect("`mk$closure1` calls its capture");
+    args.push(Operand::Copy(callee));
+    assert_eq!(together(&bodies, &tcx, &st).len(), 0);
 }
 
 #[test]

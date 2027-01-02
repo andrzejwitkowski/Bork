@@ -625,6 +625,9 @@ mod holder_groups {
         ("p28_the_later_members_do_not_reorder_arenas", &[2]),
         ("p29_a_holder_of_604_after_two_groups", &[3, 3]),
         ("p30_promoted_late", &[3]),
+        ("p31_constant_closure_field", &[3]),
+        ("p32_constant_closure_by_a_name", &[3]),
+        ("p33_named_member_and_scalar_literal", &[4]),
         ("c_w2_call_between", &[]),
         ("c_w2_call_in_an_argument", &[]),
         ("c_w2_calls_in_an_argument_of_the_member", &[]),
@@ -632,7 +635,9 @@ mod holder_groups {
         ("c_w2_holder_within_a_call", &[]),
         ("c_w2_holder_within_a_construct", &[]),
         ("c_w3_holder_stored_in_a_field", &[]),
+        ("c_w3_loop_that_always_returns", &[]),
         ("c_w3_loop_under_a_result_sink", &[]),
+        ("c_w3_while_condition_under_a_result_sink", &[]),
         ("c_w4_array", &[]),
         ("c_w4_call_result", &[]),
         ("c_w4_class_with_a_string", &[]),
@@ -652,7 +657,7 @@ mod holder_groups {
         ("c_w6_arena_between", &[]),
         ("c_w6_arena_in_an_argument", &[]),
         ("c_w6_a_holder_of_604_between_two_holders", &[3]),
-        // The holder built second is the one whose early arena keeps the order.
+        // Only `H(k)`, built first, is grouped: an early arena for `H(g)` would be older than that of `H(k)`.
         ("c_w6_reversed_interleave", &[3]),
         ("c_w7_body_hands_on_the_object", &[]),
         ("c_w7_field_read_as_a_value", &[]),
@@ -763,7 +768,7 @@ mod holder_placement {
             .filter(|n| n.starts_with('p'))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 39, "{names:?}");
+        assert_eq!(names.len(), 42, "{names:?}");
         parallel_map_sorted(&names, 4, |name| {
             let source = fixture(name);
             let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");

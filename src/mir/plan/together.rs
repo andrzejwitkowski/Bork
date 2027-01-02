@@ -513,7 +513,8 @@ fn leaked_by<'a>(body: &'a Body, tcx: &TyCtx, closure_fields: &ClosureFields<'_>
         pending.extend(of_field);
         for e in events {
             match *e {
-                Event::Invoke { callee: Callee::Value(Operand::Copy(c) | Operand::Move(c)), .. } => cancel(&mut pending, c),
+                // `scan` took the call of a whole mention; a field is called by its place.
+                Event::Invoke { callee: Callee::Value(Operand::Copy(c) | Operand::Move(c)), .. } if !c.is_deref_only() => cancel(&mut pending, c),
                 // A second write of a parameter or of a temporary.
                 Event::Write { to: Slot::Place(p), .. } if p.is_deref_only() => bad.extend(names.get(&p.local).filter(|n| n.def != at).map(|n| n.record)),
                 _ => {}
@@ -558,6 +559,51 @@ fn typed(body: &Body, tcx: &TyCtx, local: Local, proj: &[Proj]) -> Option<TyId> 
     Some(ty)
 }
 
+/// Which blocks of `body` can run more than once: those on a cycle of its CFG (Tarjan, iterative).
+fn on_cycle(body: &Body) -> Vec<bool> {
+    let n = body.blocks.len();
+    let next: Vec<Vec<BlockId>> = body.blocks.iter().map(|b| b.term.as_ref().map_or_else(Vec::new, |t| t.kind.successors())).collect();
+    // `index`: 0 not seen, `usize::MAX` in a finished component.
+    let (mut index, mut low, mut open, mut cycle) = (vec![0; n], vec![0; n], Vec::new(), vec![false; n]);
+    let mut seen = 0;
+    for root in 0..n {
+        let mut path: Vec<(usize, usize)> = Vec::new();
+        let mut enter = (index[root] == 0).then_some(root);
+        loop {
+            if let Some(v) = enter.take() {
+                seen += 1;
+                (index[v], low[v]) = (seen, seen);
+                open.push(v);
+                path.push((v, 0));
+            }
+            let Some((u, i)) = path.last_mut().map(|(u, i)| (*u, std::mem::replace(i, *i + 1))) else { break };
+            count!(plan_together, 1);
+            if let Some(v) = next[u].get(i).map(|b| b.0 as usize) {
+                cycle[u] |= u == v;
+                if index[v] == 0 {
+                    enter = Some(v);
+                } else if index[v] != usize::MAX {
+                    low[u] = low[u].min(index[v]);
+                }
+                continue;
+            }
+            path.pop();
+            if let Some(&(parent, _)) = path.last() {
+                low[parent] = low[parent].min(low[u]);
+            }
+            if low[u] == index[u] {
+                let from = open.iter().rposition(|&w| w == u).unwrap_or(0);
+                let many = open.len() - from > 1;
+                for w in open.drain(from..) {
+                    cycle[w] |= many;
+                    index[w] = usize::MAX;
+                }
+            }
+        }
+    }
+    cycle
+}
+
 /// Phases 4 and 5: the holders whose early arena keeps the order of all others (W3, W6), then their members.
 fn accept(f: &Found<'_>, st: &State, group: &mut HashMap<NodeId, NodeId>) {
     let holder_at: HashMap<NodeId, usize> = f.records.iter().enumerate().filter(|(_, r)| matches!(r.kind, Kind::Holder { .. })).map(|(i, r)| (r.node, i)).collect();
@@ -568,6 +614,8 @@ fn accept(f: &Found<'_>, st: &State, group: &mut HashMap<NodeId, NodeId>) {
         let outer = r.parent.is_some_and(|p| in_loop.get(p.0 as usize).copied().unwrap_or(true));
         in_loop.push(outer || matches!(r.site, RegionSite::While | RegionSite::For));
     }
+    // A `while` condition is lowered outside the region of its loop, so the regions alone do not say what repeats.
+    let repeats = if f.body.abi.result_sink { on_cycle(f.body) } else { Vec::new() };
     let mut of: Vec<Option<NodeId>> = vec![None; f.records.len()];
     let (mut run, mut barrier) = (0, 0);
     for (i, o) in f.body.openings.iter().enumerate() {
@@ -579,7 +627,7 @@ fn accept(f: &Found<'_>, st: &State, group: &mut HashMap<NodeId, NodeId>) {
             let r = &f.records[h];
             let (first, made_there) = r.first;
             let rooted = matches!(r.arena, ArenaTarget::Current | ArenaTarget::Region(_) | ArenaTarget::ResultSink);
-            let stays = if f.body.abi.result_sink { !in_loop[r.region.0 as usize] } else { f.records[made_there].arena == r.arena };
+            let stays = if f.body.abi.result_sink { !in_loop[r.region.0 as usize] && !repeats[r.at.0] } else { f.records[made_there].arena == r.arena };
             r.ok && rooted && stays && first >= run.max(barrier) && first < i
         });
         match taken {
