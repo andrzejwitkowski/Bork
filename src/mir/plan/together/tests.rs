@@ -85,6 +85,14 @@ fn a_mention_that_nothing_accounts_for_refuses_the_group() {
         let Rvalue::Closure { modes, .. } = closure_of(b) else { panic!() };
         modes[0] = CaptureMode::ByAddress;
     });
+    // The address of a scalar is no mention of a member: only the modes of the literal say it (W4).
+    refused("the address of a scalar", |b, n| {
+        let int = Operand::Copy(Place::local(n.int));
+        let Rvalue::Closure { captures, modes, owned_refs, .. } = closure_of(b) else { panic!() };
+        captures.push(int);
+        modes.push(CaptureMode::ByAddress);
+        owned_refs.push(false);
+    });
     refused("an alias by a reborrow", |b, n| {
         let s = b.blocks[0].stmts.iter_mut().find(|s| matches!(&s.kind, StmtKind::Assign(to, _) if to.local == n.g)).unwrap();
         let StmtKind::Assign(_, Rvalue::Use(o)) = &mut s.kind else { panic!() };
