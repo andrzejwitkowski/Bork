@@ -1,0 +1,18 @@
+# command: scripts/guarded.sh bench timeout 1200 python3 -B docs/mir/data/630/r2_pinned.py target/630/runtime docs/mir/data/630
+date: 2027-01-02T10:54:40+0100 kernel: 7.0.0-48-generic
+cpu model: AMD Ryzen AI 9 HX 470 w/ Radeon 890M
+cores with max 5297298 kHz: [(0, 12), (1, 13), (2, 14), (3, 15)]
+cores with max 3351352 kHz: [(4, 16), (5, 17), (6, 18), (7, 19), (8, 20), (9, 21), (10, 22), (11, 23)]
+pinned to CPU: 1 SMT siblings: [13] harness on: the 22 other CPUs
+driver: amd-pstate-epp governor: powersave epp: balance_performance boost: 1
+load average before: 0.16845703125 0.107421875 0.1357421875
+sha256 r2-3-ref c631ba83c2291431acf76b4e7b5d63a4e9caede4e46e06505a8c731ecacba4fd
+sha256 r2-3-head 54d97777a2205217aa61056b5d39710accede3e373aa4afaffec91c616ec0d84
+sha256 r2-7-ref 40590db1ee904c78b7e1a4536021c189498570a23f45a7f505d0566d775da08c
+sha256 r2-7-head 565888ded78af83b5c9b1d6aac28530155769899f5527656933159a8123cf5ae
+busy over 10 s before, %: {1: 0.3, 13: 0.2}
+over the timed runs: other work on CPU 1 0.00 %, siblings busy 1.76 % (limit 5 % each)
+load average after: 0.95703125 0.41162109375 0.2451171875
+R2 3 blocks: median ref=2.0640s head=2.0562s again=2.0053s head/ref=-0.4% A/A=-2.8%
+R2 7 blocks: median ref=2.1238s head=2.1614s again=2.1371s head/ref=+1.8% A/A=+0.6%
+VERDICT: BLOCKED: ['3 blocks: A/A -2.8%']

@@ -17,6 +17,7 @@ Heavy commands run as `scripts/guarded.sh timeout N ..` (measurements: `scripts/
 | `pass_cost.rs`, `pass_cost.sh`, `pass_cost.txt` | M2 and M3: the pass alone | `pass_cost.sh OUT` |
 | `runtime.py`, `runtime.tsv`, `runtime.txt` | R1–R4 against `7872b524`, the last version that built these programs (`crates/` is the same) | `runtime.py REF_BORK HEAD_BORK OUT` |
 | `runtime-run1-blocked.{txt,tsv}` | the first runtime run of this head, BLOCKED; `runtime.txt` is the one repeat | as `runtime.py` |
+| `r2_pinned.py`, `runtime-r2-pinned.{txt,tsv}` | R2 once more, every timed program on one Zen 5 CPU, ordered by the maintainer | `scripts/guarded.sh bench timeout 1200 python3 -B docs/mir/data/630/r2_pinned.py target/630/runtime docs/mir/data/630`, on the executables `runtime.py` left |
 | `runtime-identity.txt` | the measured head executables against those of `b788f462`'s compiler | see the file |
 | `builds.txt` | SHA of every binary measured | `sha256sum` |
 | `embedded-groups.txt` | which programs inside Rust tests get a group | temporary log, see the file |
@@ -27,24 +28,18 @@ those of `b788f462`, before the fix of W7 across generic instances.
 
 ## Decisions against plan V3
 
-**Accepted** by the maintainer after the review of `b788f462`; no leave to recover further shapes.
+**Accepted** by the maintainer after the reviews of `b788f462` and `9920cbe1`; no leave to recover further shapes.
 
 1. **W3 also asks the CFG.** A `while` condition is lowered outside the region of its loop, so under a result arena a holder whose
    block is on a CFG cycle gets no group, whatever its region says.
 2. **Programs beyond the 26 positions of section 12.1**, by the same conditions W1–W7 and with no exception: `p11_holder_with_concat`,
-   `p27`, `p29`, `p30`, `p31`–`p33`, `p34`. The base refuses each.
-
-**Verified, awaiting confirmation: partial groups.** Section 12.2 lists the reversed interleave as "no group"; the algorithm of
-section 8 groups the holder built first and leaves the other, and so does a holder of #604 between two holders. The arenas keep their
-order: a group opens early only across nothing that opens a foreign dynamic arena. Refused programs stay refused (`c_w6_*`); the
-accepted ones keep their output (`p28`, `p36`), where an arena moved past another would turn a weak reference strong (`100` into `15`).
-
-**Open for decision**: accepted by the head, refused by the base, not on the list.
-
-* `p35_generic_instances_scalar_read_{first,last}`: two generic instances, a scalar read through one. `b788f462` accepted one of the
-  two orders. Without the callable check of the W7 correction, that read would refuse every group of the class again.
-* `p37`: `h.cb` read as a value where the group holds no object, and the copy escapes. V3 has W7 only for groups with an object.
-* `p38`: a constant closure stored over `h.cb` after the construct.
+   `p27`, `p29`, `p30`, `p31`–`p33`, `p34`, `p35` (both orders of the two instances), `p37` (`h.cb` read and copied where the group
+   holds no object), `p38` (a closure without captures stored over `h.cb`). The base refuses each.
+3. **Partial groups**, in the reversed interleave and beside a holder of #604. Section 12.2 lists the former as "no group"; the
+   algorithm of section 8 groups the holder built first. The arenas keep their order: a group opens early only across nothing that
+   opens a foreign dynamic arena. Refused programs stay refused (`c_w6_*`); accepted ones keep their output (`p28`, `p36`), where an
+   arena moved past another would turn a weak reference strong (`100` into `15`).
+4. **W7 across generic instances** (below), and the **three equivalent mutants** 9b, 13a, C2 with their reasons in `mutations.txt`.
 
 Two corrections of the implementation, within the contract of V3:
 
@@ -61,13 +56,23 @@ earlier is `embedded-groups.txt`, which says when.
 
 ## R2 is not passed on this head
 
-3 blocks: the first run was BLOCKED (A/A +2.7 %, head/ref +1.4 %), the one repeat FAILED (head/ref +8.0 %, A/A -0.3 %; 7 blocks +3.2 %).
-BLOCKED and FAIL are not PASS, and nothing was measured a third time; the maintainer decides (plan section 15, item 9).
+The last, controlled run is **BLOCKED** for 3 blocks: |A/A| 2.8 % against 2.5 %. BLOCKED is not PASS. Nothing more was measured.
 
-What is known: the machine has 4 Zen5 and 8 Zen5c cores under the `powersave` governor and the program has one thread; slow rounds of
-about 2.3 s against 2.05 s occur in `ref` and `again` too, and in the failing run 5 of 9 rounds of `head` were slow against 1 of 9 of
-each other. The head executables measured are byte for byte those the compiler before the W7 fix produces (`runtime-identity.txt`),
-and that code was measured at +1.1 % (3 blocks) and +1.3 % (7 blocks) in `before-w7-fix/`. This explains the number; it does not pass the gate.
+| R2 run | 3 blocks head/ref | A/A | 7 blocks head/ref | A/A | verdict |
+|---|---|---|---|---|---|
+| head before the W3 fix (`before-w3-fix/`) | -0.4 % | -1.6 % | +4.4 % | -1.1 % | held, older code |
+| head before the W7 fix (`before-w7-fix/`) | +1.1 % | -1.0 % | +1.3 % | +0.2 % | held, older code |
+| `b93016d3`, first (`runtime-run1-blocked.txt`) | +1.4 % | +2.7 % | +0.8 % | -0.9 % | BLOCKED |
+| `b93016d3`, repeat (`runtime.txt`) | +8.0 % | -0.3 % | +3.2 % | -2.0 % | FAIL |
+| `b93016d3`, pinned to CPU 1 (`runtime-r2-pinned.txt`) | -0.4 % | -2.8 % | +1.8 % | +0.6 % | **BLOCKED** |
+
+The pinned run used the executables of the repeat, CPU 1 (Zen 5), its SMT sibling 1.8 % busy and nothing else on CPU 1 that the
+counters show, `powersave` with `balance_performance`, no system setting changed. CPU and limits were committed before it (`625ee930`
+in the branch). Slow rounds of about 2.3–2.4 s against 2.0 s still occur in `ref`, `head` and `again`: one core did not remove them,
+so the placement on unlike cores, suggested before, does not explain the noise alone. Its cause is not established.
+
+The head executables measured are byte for byte those the compiler before the W7 fix produces (`runtime-identity.txt`). That is
+evidence about the code, not a pass of the gate.
 
 ## Memory
 
