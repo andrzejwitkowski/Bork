@@ -11,7 +11,7 @@ Heavy commands run as `scripts/guarded.sh timeout N ..` (measurements: `scripts/
 | `e0.txt` | `../569/e0.rs` over cases `p`, `m`, `b`: base and head | `e0.rs` copied into `tests/` of each, `CASES=../569/cases-X.tsv` |
 | `d9.txt` | `verify_573.py --mode both` and `matrix.py --mode both` | `../573/d9/` |
 | `mutate.py`, `mutations.txt` | 38 mutants, each against one named test | `python3 docs/mir/data/630/mutate.py` |
-| `scaling.txt` | the 13 shapes of `plan::together::tests` for N = 100, 1000, 10 000 | `cargo test --lib mir::plan::together -- --nocapture --test-threads=1` |
+| `scaling.txt` | the 14 shapes of `plan::together::tests` for N = 100, 1000, 10 000 | `cargo test --lib mir::plan::together -- --nocapture --test-threads=1` |
 | `cost.tsv`, `cost.txt` | D11 | `../569/cost-build.sh`, `../569/cost.sh`, `../569/cost.py` |
 | `m1.rs`, `m1.sh`, `m1.py`, `m1.tsv`, `m1.txt` | M1 (time) and M4 (peak RSS) | `m1.rs` into `tests/` of both, `cargo test --release --no-run --test m1`, `m1.sh OUT base=.. head=.. again=..`, `m1.py OUT` |
 | `pass_cost.rs`, `pass_cost.sh`, `pass_cost.txt` | M2 and M3: the pass alone | `pass_cost.sh OUT` |
@@ -20,6 +20,9 @@ Heavy commands run as `scripts/guarded.sh timeout N ..` (measurements: `scripts/
 
 | `embedded-groups.txt` | which programs inside Rust tests get a group | temporary log, see the file |
 | `e0.sh`, `bench-build.sh`, `bench.sh` | the jobs behind `e0.txt` and the measurements | see their headers |
+
+The results name the head they were made at. Commits after `66c2da45` add tests, and work counters that compile to nothing outside
+tests; `scaling.txt` is that of the later head.
 
 `before-w3-fix/` holds the results of the head before the fix of W3 (a `while` condition under a result arena) and of W7; the files here
 are those of the head after it.

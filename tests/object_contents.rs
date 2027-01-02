@@ -628,10 +628,12 @@ mod holder_groups {
         ("p31_constant_closure_field", &[3]),
         ("p32_constant_closure_by_a_name", &[3]),
         ("p33_named_member_and_scalar_literal", &[4]),
+        ("p34_while_condition_without_a_result_sink", &[3]),
         ("c_w2_call_between", &[]),
         ("c_w2_call_in_an_argument", &[]),
         ("c_w2_calls_in_an_argument_of_the_member", &[]),
-        ("c_w2_closure_from_an_if", &[]),
+        ("c_w2_closure_through_an_if", &[]),
+        ("c_w2_holder_in_another_region", &[]),
         ("c_w2_holder_within_a_call", &[]),
         ("c_w2_holder_within_a_construct", &[]),
         ("c_w3_holder_stored_in_a_field", &[]),
@@ -768,7 +770,7 @@ mod holder_placement {
             .filter(|n| n.starts_with('p'))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 42, "{names:?}");
+        assert_eq!(names.len(), 43, "{names:?}");
         parallel_map_sorted(&names, 4, |name| {
             let source = fixture(name);
             let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");

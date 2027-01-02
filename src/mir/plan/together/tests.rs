@@ -398,6 +398,14 @@ fn shaped(shape: &str, n: usize) -> (Shaped, usize) {
             });
             0
         }
+        "a long cycle after the holder" => {
+            s.group();
+            let term = |to: usize| Some(Terminator { span: Default::default(), node: None, kind: TermKind::Goto(BlockId(to as u32)), region: RegionId(0) });
+            let blocks = &mut s.body().blocks;
+            blocks.resize_with(n + 1, Block::default);
+            blocks.iter_mut().enumerate().for_each(|(i, b)| b.term = term(if i == n { 1 } else { i + 1 }));
+            1
+        }
         "wide captures" => {
             let objects: Vec<Local> = (0..n).map(|_| s.object()).collect();
             let g = s.closure(&objects);
@@ -424,6 +432,7 @@ fn the_pass_is_linear_also_where_it_refuses() {
         "holders refused by a read of the field",
         "no closure",
         "closures and no holder",
+        "a long cycle after the holder",
         "wide captures",
     ] {
         let mut smaller: Option<usize> = None;

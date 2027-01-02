@@ -1,39 +1,42 @@
-independent holders 100: 10536 counted, 100 groups, 370.596µs
-independent holders 1000: 105036 counted, 1000 groups, 2.858094ms
-independent holders 10000: 1050036 counted, 10000 groups, 24.779966ms
-chain of aliases 100: 1541 counted, 1 groups, 24.636µs
-chain of aliases 1000: 14141 counted, 1 groups, 198.387µs
-chain of aliases 10000: 140141 counted, 1 groups, 1.989094ms
-nested closures 100: 3641 counted, 1 groups, 56.414µs
-nested closures 1000: 35141 counted, 1 groups, 534.19µs
-nested closures 10000: 350141 counted, 1 groups, 6.105698ms
-one group per body 100: 10734 counted, 100 groups, 183.059µs
-one group per body 1000: 107034 counted, 1000 groups, 1.825371ms
-one group per body 10000: 1070034 counted, 10000 groups, 36.216117ms
-a holder deep in regions 100: 241 counted, 1 groups, 5.129µs
-a holder deep in regions 1000: 1141 counted, 1 groups, 5.35µs
-a holder deep in regions 10000: 10141 counted, 1 groups, 12.703µs
-holders of one member 100: 2342 counted, 0 groups, 47.298µs
-holders of one member 1000: 23042 counted, 0 groups, 430.718µs
-holders of one member 10000: 230042 counted, 0 groups, 4.704944ms
-each holder shares with the next 100: 6322 counted, 0 groups, 117.839µs
-each holder shares with the next 1000: 63022 counted, 0 groups, 1.116788ms
-each holder shares with the next 10000: 630022 counted, 0 groups, 19.119262ms
-a group refused by its last member 100: 2051 counted, 0 groups, 40.736µs
-a group refused by its last member 1000: 20051 counted, 0 groups, 338.998µs
-a group refused by its last member 10000: 200051 counted, 0 groups, 3.765094ms
-an arena between every member and its holder 100: 13036 counted, 0 groups, 183.22µs
-an arena between every member and its holder 1000: 130036 counted, 0 groups, 1.748498ms
-an arena between every member and its holder 10000: 1300036 counted, 0 groups, 25.697375ms
-holders refused by a read of the field 100: 11736 counted, 0 groups, 163.954µs
-holders refused by a read of the field 1000: 117036 counted, 0 groups, 1.640148ms
-holders refused by a read of the field 10000: 1170036 counted, 0 groups, 25.965522ms
-no closure 100: 0 counted, 0 groups, 150ns
-no closure 1000: 0 counted, 0 groups, 181ns
-no closure 10000: 0 counted, 0 groups, 170ns
-closures and no holder 100: 0 counted, 0 groups, 241ns
-closures and no holder 1000: 0 counted, 0 groups, 250ns
-closures and no holder 10000: 0 counted, 0 groups, 741ns
-wide captures 100: 3606 counted, 1 groups, 56.554µs
-wide captures 1000: 35106 counted, 1 groups, 480.56µs
-wide captures 10000: 350106 counted, 1 groups, 6.040979ms
+independent holders 100: 10537 counted, 100 groups, 493.724µs
+independent holders 1000: 105037 counted, 1000 groups, 4.597535ms
+independent holders 10000: 1050037 counted, 10000 groups, 29.597697ms
+chain of aliases 100: 1542 counted, 1 groups, 30.677µs
+chain of aliases 1000: 14142 counted, 1 groups, 229.545µs
+chain of aliases 10000: 140142 counted, 1 groups, 2.199444ms
+nested closures 100: 3642 counted, 1 groups, 68.407µs
+nested closures 1000: 35142 counted, 1 groups, 618.215µs
+nested closures 10000: 350142 counted, 1 groups, 6.642592ms
+one group per body 100: 10834 counted, 100 groups, 227.882µs
+one group per body 1000: 108034 counted, 1000 groups, 2.188593ms
+one group per body 10000: 1080034 counted, 10000 groups, 40.449156ms
+a holder deep in regions 100: 242 counted, 1 groups, 9.257µs
+a holder deep in regions 1000: 1142 counted, 1 groups, 8.005µs
+a holder deep in regions 10000: 10142 counted, 1 groups, 17.352µs
+holders of one member 100: 2343 counted, 0 groups, 59.64µs
+holders of one member 1000: 23043 counted, 0 groups, 522.708µs
+holders of one member 10000: 230043 counted, 0 groups, 5.365878ms
+each holder shares with the next 100: 6323 counted, 0 groups, 144.388µs
+each holder shares with the next 1000: 63023 counted, 0 groups, 1.305659ms
+each holder shares with the next 10000: 630023 counted, 0 groups, 20.560339ms
+a group refused by its last member 100: 2052 counted, 0 groups, 45.133µs
+a group refused by its last member 1000: 20052 counted, 0 groups, 402.355µs
+a group refused by its last member 10000: 200052 counted, 0 groups, 4.957011ms
+an arena between every member and its holder 100: 13037 counted, 0 groups, 224.416µs
+an arena between every member and its holder 1000: 130037 counted, 0 groups, 2.20306ms
+an arena between every member and its holder 10000: 1300037 counted, 0 groups, 29.696822ms
+holders refused by a read of the field 100: 11737 counted, 0 groups, 207.334µs
+holders refused by a read of the field 1000: 117037 counted, 0 groups, 2.004984ms
+holders refused by a read of the field 10000: 1170037 counted, 0 groups, 28.83795ms
+no closure 100: 0 counted, 0 groups, 431ns
+no closure 1000: 0 counted, 0 groups, 310ns
+no closure 10000: 0 counted, 0 groups, 280ns
+closures and no holder 100: 0 counted, 0 groups, 801ns
+closures and no holder 1000: 0 counted, 0 groups, 2.906µs
+closures and no holder 10000: 0 counted, 0 groups, 24.095µs
+a long cycle after the holder 100: 1655 counted, 1 groups, 22.301µs
+a long cycle after the holder 1000: 15155 counted, 1 groups, 125.453µs
+a long cycle after the holder 10000: 150155 counted, 1 groups, 1.202247ms
+wide captures 100: 3607 counted, 1 groups, 66.914µs
+wide captures 1000: 35107 counted, 1 groups, 582.96µs
+wide captures 10000: 350107 counted, 1 groups, 7.428157ms

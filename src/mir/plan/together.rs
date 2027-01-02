@@ -593,6 +593,7 @@ fn on_cycle(body: &Body) -> Vec<bool> {
             }
             if low[u] == index[u] {
                 let from = open.iter().rposition(|&w| w == u).unwrap_or(0);
+                count!(plan_together, open.len() - from);
                 let many = open.len() - from > 1;
                 for w in open.drain(from..) {
                     cycle[w] |= many;
