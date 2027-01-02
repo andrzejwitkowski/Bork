@@ -11,7 +11,7 @@ use crate::hir::{CaptureMode, NodeId};
 use crate::mir::body::*;
 use crate::mir::event::{ArenaEvent, Callee, Event, LeaseOp, Of, ObserveEvent, Slot, Src, WriteKind};
 use crate::region_walk::RegionSite;
-use crate::ty::{TyCtx, TyData, TyId};
+use crate::ty::{TyCtx, TyId};
 
 /// Where an instruction stands: block and statement; the terminator and its edges come after the statements.
 type At = (usize, usize);
@@ -47,6 +47,11 @@ struct Record<'a> {
     consumers: u32,
     consumer: usize,
     bad: bool,
+    /// Settled by `judge`: whether the record and all it takes may be in a group, the first opening among them with the
+    /// record made there, and whether an object is among them.
+    ok: bool,
+    first: (usize, usize),
+    has_object: bool,
 }
 
 /// A local that names a record as a whole. `callee`: a temporary a call is made through, so nothing else may mention it.
@@ -66,10 +71,6 @@ struct Found<'a> {
     holders: HashMap<Local, usize>,
     /// The index in `openings` of each record's node; of a node chosen twice, none.
     opened: HashMap<NodeId, Option<usize>>,
-    ok: Vec<bool>,
-    /// The first opening of a record and its members, and the record made there.
-    first: Vec<(usize, usize)>,
-    has_object: Vec<bool>,
 }
 
 impl<'a> Found<'a> {
@@ -223,12 +224,8 @@ fn shape<'a, 's>(shapes: &'s mut HashMap<&'a str, Shape>, body: &Body, tcx: &TyC
         count!(plan_together, fields.len() + 1);
         let takes_handle = |t: TyId| tcx.is_nullable(t) || tcx.class_def(t).is_some() || tcx.enum_args(t).is_some() || tcx.is_vec(t);
         let closures = if fields.iter().any(|t| takes_handle(*t)) { HashSet::new() } else { (0..).zip(fields).filter(|(_, t)| tcx.is_callable(**t)).map(|(i, _)| i).collect() };
-        Shape { scalar: fields.iter().all(|t| scalar(tcx, *t)), closures }
+        Shape { scalar: fields.iter().all(|t| tcx.is_trivially_copy(*t)), closures }
     })
-}
-
-fn scalar(tcx: &TyCtx, ty: TyId) -> bool {
-    matches!(tcx.data(ty), TyData::Prim(_))
 }
 
 /// First walk: the records and the locals that name them.
@@ -237,7 +234,7 @@ fn define<'a>(body: &'a Body, tcx: &TyCtx, st: &State, shapes: &mut HashMap<&'a 
     for (i, o) in body.openings.iter().enumerate() {
         opened.entry(o.node).and_modify(|at| *at = None).or_insert(Some(i));
     }
-    let mut f = Found { body, records: Vec::new(), names: HashMap::new(), holders: HashMap::new(), opened, ok: Vec::new(), first: Vec::new(), has_object: Vec::new() };
+    let mut f = Found { body, records: Vec::new(), names: HashMap::new(), holders: HashMap::new(), opened };
     instructions(body, |at, region, node, events| {
         let Some((to, from, kind)) = write_of(events).filter(|(to, ..)| to.is_bare()) else { return };
         let decl = &body.locals[to.local.0 as usize];
@@ -282,7 +279,7 @@ fn define<'a>(body: &'a Body, tcx: &TyCtx, st: &State, shapes: &mut HashMap<&'a 
             if !matches!(kind, Kind::Holder { .. }) {
                 f.names.entry(to.local).or_insert(Name { record: f.records.len(), def: at, callee: false });
             }
-            f.records.push(Record { node, kind, at, region, arena, children: Vec::new(), consumers: 0, consumer: 0, bad: false });
+            f.records.push(Record { node, kind, at, region, arena, children: Vec::new(), consumers: 0, consumer: 0, bad: false, ok: false, first: (usize::MAX, 0), has_object: false });
         }
     });
     f
@@ -329,24 +326,15 @@ fn consumers(f: &mut Found<'_>, shapes: &HashMap<&str, Shape>) {
                     (Kind::Holder { class, .. }, [Proj::Field(i)]) if records[h].at.0 == at.0 && shapes[class].closures.contains(i) => Some((h, *i)),
                     _ => None,
                 });
-                let mut accounted = false;
-                if let Some((s, name)) = source.filter(|(_, n)| !n.callee) {
-                    // Another `val` name, or the temporary a call is made through.
+                let accounted = source.filter(|(_, n)| !n.callee).is_some_and(|(s, name)| {
+                    // Another `val` name or the temporary a call is made through; else a closure field of a holder, once.
                     let alias = to.is_bare() && names.get(&to.local).is_some_and(|n| n.def == at && n.record == name.record);
-                    if alias {
-                        accounted = true;
-                    } else if let Some((h, i)) = field {
-                        if let Kind::Holder { filled, .. } = &mut records[h].kind {
-                            accounted = filled.insert(i);
-                        }
-                        if accounted && !matches!(records[name.record].kind, Kind::Free) {
-                            take(records, h, name.record);
-                        }
-                    }
-                    if accounted {
+                    let handed = alias || field.is_some_and(|(h, i)| fill(records, h, i, name.record));
+                    if handed {
                         cancel(&mut pending, s);
                     }
-                }
+                    handed
+                });
                 // A closure field given anything else is no holder's.
                 if let Some((h, _)) = field.filter(|_| !accounted) {
                     spoiled.push(h);
@@ -359,6 +347,18 @@ fn consumers(f: &mut Found<'_>, shapes: &HashMap<&str, Shape>) {
             records[r].bad = true;
         }
     });
+}
+
+/// Puts `value` into closure field `field` of holder `holder`, which is the construct's write if the field is still empty.
+fn fill(records: &mut [Record<'_>], holder: usize, field: u32, value: usize) -> bool {
+    let Kind::Holder { filled, .. } = &mut records[holder].kind else { return false };
+    if !filled.insert(field) {
+        return false;
+    }
+    if !matches!(records[value].kind, Kind::Free) {
+        take(records, holder, value);
+    }
+    true
 }
 
 fn take(records: &mut [Record<'_>], maker: usize, member: usize) {
@@ -382,26 +382,23 @@ fn judge(f: &mut Found<'_>, tcx: &TyCtx, shapes: &HashMap<&str, Shape>) {
             count!(plan_together, 1);
             let member = &f.records[c];
             // A member is made before what takes it; one out of that order is in another block.
-            ok &= c < i && f.ok[c] && member.consumers == 1 && member.at.0 == r.at.0 && member.region == r.region;
+            ok &= c < i && member.ok && member.consumers == 1 && member.at.0 == r.at.0 && member.region == r.region;
             // Only a literal written into a field of the holder is inside a construct.
             ok &= f.open(member.node).is_some_and(|(_, o)| o.within.is_none() || (holder && o.within == Some(r.node)));
-            if c < i {
-                first = first.min(f.first[c]);
-                has_object |= f.has_object[c];
-            }
+            first = first.min(member.first);
+            has_object |= member.has_object;
         }
         ok &= match &r.kind {
             Kind::Holder { class, filled, .. } => filled.len() == shapes[class].closures.len(),
             Kind::Closure { captures, modes, .. } => {
                 let local = |c: &Operand| c.place().filter(|p| p.is_bare()).map(|p| f.body.locals[p.local.0 as usize].ty);
-                let taken = captures.iter().filter(|c| !matches!(c, Operand::Const(_)) && !local(c).is_some_and(|t| scalar(tcx, t))).count();
+                let taken = captures.iter().filter(|c| !matches!(c, Operand::Const(_)) && !local(c).is_some_and(|t| tcx.is_trivially_copy(t))).count();
                 modes.len() == captures.len() && modes.iter().all(|m| matches!(m, CaptureMode::ByValue | CaptureMode::InPlace)) && taken == r.children.len()
             }
             Kind::Object | Kind::Free => true,
         };
-        f.ok.push(ok);
-        f.first.push(first);
-        f.has_object.push(has_object);
+        let r = &mut f.records[i];
+        (r.ok, r.first, r.has_object) = (ok, first, has_object);
     }
 }
 
@@ -416,7 +413,7 @@ fn leaks<'a>(bodies: &'a [Body], tcx: &TyCtx, st: &State, found: &mut [Found<'a>
     for (k, f) in found.iter().enumerate() {
         for (h, r) in f.records.iter().enumerate() {
             let Kind::Holder { class, def, .. } = &r.kind else { continue };
-            if !(f.ok[h] && f.has_object[h]) {
+            if !(r.ok && r.has_object) {
                 continue;
             }
             classes.insert(*def, &shapes[class].closures);
@@ -453,17 +450,13 @@ fn leaks<'a>(bodies: &'a [Body], tcx: &TyCtx, st: &State, found: &mut [Found<'a>
         refused.extend(leaked_by(body, tcx, &closure_fields, params, &mut leaked));
     }
     let leaked: HashSet<DefId> = order.iter().zip(&leaked).filter(|(_, l)| **l || leaked[order.len()]).map(|(d, _)| *d).collect();
-    for f in found.iter_mut() {
-        for (h, r) in f.records.iter().enumerate() {
-            if let Kind::Holder { def, .. } = &r.kind {
-                if f.has_object[h] && leaked.contains(def) {
-                    f.ok[h] = false;
-                }
-            }
+    for r in found.iter_mut().flat_map(|f| &mut f.records) {
+        if let Kind::Holder { def, .. } = &r.kind {
+            r.ok &= !(r.has_object && leaked.contains(def));
         }
     }
     for (k, h) in refused {
-        found[k].ok[h] = false;
+        found[k].records[h].ok = false;
     }
 }
 
@@ -583,15 +576,16 @@ fn accept(f: &Found<'_>, st: &State, group: &mut HashMap<NodeId, NodeId>) {
             run = i;
         }
         let taken = holder_at.get(&o.node).copied().filter(|&h| {
-            let (r, (first, made_there)) = (&f.records[h], f.first[h]);
+            let r = &f.records[h];
+            let (first, made_there) = r.first;
             let rooted = matches!(r.arena, ArenaTarget::Current | ArenaTarget::Region(_) | ArenaTarget::ResultSink);
             let stays = if f.body.abi.result_sink { !in_loop[r.region.0 as usize] } else { f.records[made_there].arena == r.arena };
-            f.ok[h] && rooted && stays && first >= run.max(barrier) && first < i
+            r.ok && rooted && stays && first >= run.max(barrier) && first < i
         });
         match taken {
             Some(h) => {
                 of[h] = Some(o.node);
-                barrier = f.first[h].0 + 1;
+                barrier = f.records[h].first.0 + 1;
             }
             None if st.dynamic.contains(&o.node) => barrier = i + 1,
             None => {}
