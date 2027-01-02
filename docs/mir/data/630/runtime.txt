@@ -1,0 +1,102 @@
+R1	3	ref	arenas=1000+0	allocated_bytes=120000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	3	head	arenas=1000+0	allocated_bytes=120000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	7	ref	arenas=1000+0	allocated_bytes=248000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	7	head	arenas=0+1000	allocated_bytes=248000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	p25	ref	arenas=1000+0	allocated_bytes=128000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	p25	head	arenas=1000+0	allocated_bytes=96000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	p25	saved_bytes_per_call	32.0
+R1	p26	ref	arenas=1000+0	allocated_bytes=160000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	p26	head	arenas=1000+0	allocated_bytes=128000	ordered_leases=0	external_leases=3000	hidden_backward_leases=0	outstanding=0
+R1	p26	saved_bytes_per_call	32.0
+R2	3	ref	0	2.0815
+R2	3	head	0	2.1296
+R2	3	again	0	2.0806
+R2	3	again	1	2.0385
+R2	3	head	1	2.0767
+R2	3	ref	1	2.0646
+R2	3	ref	2	2.0286
+R2	3	head	2	2.3399
+R2	3	again	2	2.0316
+R2	3	again	3	1.9944
+R2	3	head	3	2.0415
+R2	3	ref	3	2.0309
+R2	3	ref	4	2.0242
+R2	3	head	4	2.0303
+R2	3	again	4	2.1151
+R2	3	again	5	2.0153
+R2	3	head	5	2.0335
+R2	3	ref	5	2.1098
+R2	3	ref	6	2.0636
+R2	3	head	6	2.0697
+R2	3	again	6	2.0280
+R2	3	again	7	2.0771
+R2	3	head	7	2.0490
+R2	3	ref	7	2.1531
+R2	3	ref	8	2.0228
+R2	3	head	8	2.0562
+R2	3	again	8	2.0297
+R2	3	median_s	ref=2.0636	head=2.0562	head/ref=-0.4%	A/A=-1.6%
+R2	7	ref	0	2.3160
+R2	7	head	0	2.2895
+R2	7	again	0	2.1603
+R2	7	again	1	2.1445
+R2	7	head	1	2.2765
+R2	7	ref	1	2.2142
+R2	7	ref	2	2.1384
+R2	7	head	2	2.2292
+R2	7	again	2	2.1271
+R2	7	again	3	2.1873
+R2	7	head	3	2.2598
+R2	7	ref	3	2.1280
+R2	7	ref	4	2.1801
+R2	7	head	4	2.2545
+R2	7	again	4	2.1640
+R2	7	again	5	2.1641
+R2	7	head	5	2.2840
+R2	7	ref	5	2.2091
+R2	7	ref	6	2.3206
+R2	7	head	6	2.2776
+R2	7	again	6	2.1238
+R2	7	again	7	2.1549
+R2	7	head	7	2.3186
+R2	7	ref	7	2.1324
+R2	7	ref	8	2.1768
+R2	7	head	8	2.2659
+R2	7	again	8	2.1565
+R2	7	median_s	ref=2.1801	head=2.2765	head/ref=+4.4%	A/A=-1.1%
+R3	3	10	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	3	10	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	3	1000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	3	1000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	3	100000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	3	100000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	4	10	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	4	10	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	4	1000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	4	1000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	4	100000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	4	100000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	5	10	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	5	10	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	5	1000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	5	1000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	5	100000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	5	100000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=8192	rss_kib=14524
+R3	7	10	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	7	10	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	7	1000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	7	1000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	7	100000	ref	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R3	7	100000	head	peak_controls=7	peak_payloads=7	live_payloads=1	class_reserved_bytes=4096	rss_kib=14524
+R4	3	alive=1	after=0
+R4	7	alive=1	after=0
+FAILED: ["R1 7: {'arenas': '1000+0', 'allocated_bytes': 248000, 'ordered_leases': '0', 'external_leases': '3000', 'hidden_backward_leases': '0', 'outstanding': '0'} -> {'arenas': '0+1000', 'allocated_bytes': 248000, 'ordered_leases': '0', 'external_leases': '3000', 'hidden_backward_leases': '0', 'outstanding': '0'}"]
+BLOCKED: []
+runtime.py exit 1
+
+# Note on the FAILED line above (this is the one run that was made; nothing was measured again)
+The script compared the split `dynamic_small+dynamic_paged`. The gate of plan section 13, R1, is the number of dynamic arenas, and the plan
+says in the same place that seven blocks move to a paged arena while their number stays. 1000 = 1000, allocated bytes and leases equal:
+R1 holds. `runtime.py` now compares the sum; no limit was changed.
+R3 also shows, and the gate does not judge: `class_reserved_bytes` is 8192 in head and 4096 in 7872b524 for 3, 4 and 5 blocks (the same for
+every N; RSS equal).

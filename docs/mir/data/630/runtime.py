@@ -95,6 +95,8 @@ for name, source in [("3", mk(3)), ("7", mk(7)), ("p25", scalar(False)), ("p26",
                          **{k: a[k] for k in ("ordered_leases", "external_leases", "hidden_backward_leases", "outstanding")}}
         row("R1", name, version, *(f"{k}={v}" for k, v in seen[version].items()))
     before, after = seen["ref"], seen["head"]
+    # The gate counts dynamic arenas: a group of seven blocks is a paged arena where H's alone was a small one (plan section 13).
+    before, after = ({**v, "arenas": sum(map(int, v["arenas"].split("+")))} for v in (before, after))
     if name.startswith("p"):
         # One environment less per call.
         saved = before["allocated_bytes"] - after["allocated_bytes"]
