@@ -254,6 +254,8 @@ pub(super) struct FnBuilder<'a> {
     openings: Option<Vec<Opening>>,
     /// The construct whose arguments are being built.
     within: Option<NodeId>,
+    /// The arena of each group whose holder is not built yet, by the holder, and its owner (#630).
+    opened: HashMap<NodeId, (Local, ArenaTarget)>,
 }
 
 impl<'a> FnBuilder<'a> {
@@ -301,6 +303,7 @@ impl<'a> FnBuilder<'a> {
             mode,
             openings: None,
             within: None,
+            opened: HashMap::new(),
         }
     }
 
@@ -332,6 +335,9 @@ impl<'a> FnBuilder<'a> {
                 // Typeck guarantees a non-unit function returns on every path.
                 self.terminate(TermKind::Unreachable, span, None);
             }
+        }
+        if !self.opened.is_empty() {
+            return Err(BuildError::Internal(format!("function `{}` left the arena of a group without its holder", function.name)));
         }
         if self.cursors.last().is_some_and(|(n, next)| *next != n.children.len()) {
             return Err(BuildError::Internal(format!("function `{}` left report regions unconsumed", function.name)));

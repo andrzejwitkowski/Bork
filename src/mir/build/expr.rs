@@ -444,6 +444,7 @@ impl<'a> FnBuilder<'a> {
                 *op = Operand::Move(Place::local(dst));
             }
         }
+        let arena = self.together_arena(e.id, span_of(e))?.map_or(arena, |(_, together)| together);
         Ok(self.assign_temp(e, Rvalue::Closure { function: function.to_string(), captures: operands, modes: modes.to_vec(), owned_refs, arena }))
     }
 

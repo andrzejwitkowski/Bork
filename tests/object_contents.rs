@@ -493,7 +493,8 @@ mod holder_topology {
         let mut result = check(source);
         assert!(result.is_ok(), "frontend rejected: {:?}", result.diagnostics);
         let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
-        let mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+        let mut mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+        mono.memory_plan.together.clear();
         let bodies = build_program(&mono, &result.tcx).expect("builds");
         (mono, bodies, result.tcx)
     }
@@ -618,6 +619,10 @@ mod holder_groups {
         ("p24_field_of_a_temporary", &[3]),
         ("p25_scalar_named_move", &[2]),
         ("p26_scalar_wrapped_literal", &[3]),
+        ("p27_in_a_block_without_an_arena", &[3]),
+        // Only the holder built first: moving the other would reorder the two arenas.
+        ("p28_the_later_members_do_not_reorder_arenas", &[2]),
+        ("p29_a_holder_of_604_after_two_groups", &[3, 3]),
         ("c_w2_call_between", &[]),
         ("c_w2_call_in_an_argument", &[]),
         ("c_w2_calls_in_an_argument_of_the_member", &[]),
@@ -643,6 +648,7 @@ mod holder_groups {
         ("c_w5_var", &[]),
         ("c_w6_arena_between", &[]),
         ("c_w6_arena_in_an_argument", &[]),
+        ("c_w6_a_holder_of_604_between_two_holders", &[3]),
         // The holder built second is the one whose early arena keeps the order.
         ("c_w6_reversed_interleave", &[3]),
         ("c_w7_body_hands_on_the_object", &[]),
@@ -680,5 +686,77 @@ mod holder_groups {
             })
             .collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+
+/// #630: the executable MIR of a group.
+mod holder_placement {
+    use super::*;
+    use bork::mir::Rvalue;
+
+    const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/holder_placement");
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{DIRECTORY}/{name}.bork")).unwrap()
+    }
+
+    fn statements<'a>(body: &'a Body) -> impl Iterator<Item = &'a StmtKind> {
+        body.blocks.iter().flat_map(|k| &k.stmts).map(|s| &s.kind)
+    }
+
+    fn environments(body: &Body) -> Vec<ArenaTarget> {
+        statements(body).filter_map(|s| match s { StmtKind::Assign(_, Rvalue::Closure { arena, .. }) => Some(arena.clone()), _ => None }).collect()
+    }
+
+    #[test]
+    fn the_holder_its_environment_and_what_it_captured_share_one_arena() {
+        let (mut bodies, tcx) = built(&fixture("p01_r3_arenaref_holder"));
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
+        let mk = body(&mut bodies, "mk");
+        let holder = arenas_of(mk, "H")[0];
+        assert_eq!(arenas_of(mk, "P"), [holder]);
+        assert_eq!(environments(mk), [ArenaTarget::Fresh(holder)]);
+        // Of `mk`'s own result, not of the block its caller happens to call it in.
+        assert_eq!(*root_of(mk, holder), ArenaTarget::ResultSink);
+    }
+
+    /// Only the member itself moves (plan §4): what it is built from keeps its own arena.
+    #[test]
+    fn what_a_member_is_built_from_stays_where_it_was() {
+        let (mut bodies, _) = built(&fixture("p24_field_of_a_temporary"));
+        let mk = body(&mut bodies, "mk");
+        let holder = arenas_of(mk, "H")[0];
+        assert_eq!(arenas_of(mk, "P"), [holder]);
+        assert_eq!(place_of(mk, "Q"), ArenaTarget::ResultSink);
+    }
+
+    #[test]
+    fn a_member_handed_to_its_holder_is_not_copied() {
+        for name in ["p05_move_into_holder", "p06_aliases", "p25_scalar_named_move"] {
+            let (mut bodies, _) = built(&fixture(name));
+            let mk = body(&mut bodies, "mk");
+            assert!(!statements(mk).any(|s| matches!(s, StmtKind::CopyInto { .. })), "{name}");
+        }
+    }
+
+    /// Every program of the matrix, in every mode, with the audit of `-g` clean and no lease backwards.
+    #[cfg(feature = "codegen")]
+    #[test]
+    fn every_program_with_a_group_runs_under_every_collector() {
+        use super::common::{parallel_map_sorted, run_all_modes_printing};
+        let mut names: Vec<String> = std::fs::read_dir(DIRECTORY)
+            .unwrap()
+            .map(|f| f.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('p'))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 37, "{names:?}");
+        parallel_map_sorted(&names, 4, |name| {
+            let source = fixture(name);
+            let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");
+            for (mode, report) in run_all_modes_printing(name, &source, 0, Some(&expected)) {
+                assert_eq!(report["hidden_backward_leases"], 0, "{name} ({mode})");
+            }
+        });
     }
 }

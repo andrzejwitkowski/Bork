@@ -189,12 +189,13 @@ pub const ALL_MODES: [(&str, bool, bool, Option<&str>); 5] = [
 /// Builds `src` twice (release and `-g` debug) and runs the 5 configurations of [`ALL_MODES`] in separate processes and working directories.
 #[cfg(feature = "codegen")]
 pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
-    run_all_modes_printing(name, src, want_exit, None)
+    run_all_modes_printing(name, src, want_exit, None);
 }
 
-/// [`run_all_modes`] that also compares the standard output of every configuration, where `want_stdout` is given.
+/// [`run_all_modes`] that also compares the standard output of every configuration, where `want_stdout` is given. Returns
+/// the audit report of every audited mode.
 #[cfg(feature = "codegen")]
-pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout: Option<&str>) {
+pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout: Option<&str>) -> Vec<(&'static str, std::collections::BTreeMap<String, u64>)> {
     use std::os::unix::process::ExitStatusExt;
     use std::{fs, process::Command, time::Duration};
 
@@ -241,7 +242,7 @@ pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout
 
     let release_bin = build_one(false);
     let debug_bin = build_one(true);
-    run_built_modes(name, &dir.0, &release_bin, &debug_bin, want_exit, want_stdout);
+    run_built_modes(name, &dir.0, &release_bin, &debug_bin, want_exit, want_stdout)
 }
 
 /// The run half of [`run_all_modes_printing`], for binaries already built. Returns the audit report of every audited mode.
