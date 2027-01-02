@@ -61,6 +61,9 @@ pub(crate) struct Work {
     pub addr_joins: usize,
     pub addr_checks: usize,
     pub addr_lex_max: usize,
+    /// The holder placement (#630): events, aliases, edges, classes typed and decisions of its pass, and openings recorded.
+    pub plan_together: usize,
+    pub plan_openings: usize,
 }
 
 #[cfg(test)]
@@ -77,6 +80,7 @@ thread_local! {
             lease_iters: 0,
             plan_rounds: 0, plan_facts: 0, plan_walked: 0,
             addr_edges: 0, addr_grow: 0, addr_joins: 0, addr_checks: 0, addr_lex_max: 0,
+            plan_together: 0, plan_openings: 0,
         })
     };
 }

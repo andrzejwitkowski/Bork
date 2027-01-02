@@ -1,0 +1,27 @@
+// stdout: 15\n
+class P { v: i32 }
+class H { cb: () -> i32 }
+fun noise(x: i32): i32 {
+    val p = P(x)
+    val q = P(x + 1)
+    return p.v + q.v
+}
+fun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }
+fun wrap_two(a: ArenaRef<H>, b: ArenaRef<H>): () -> i32 {
+    return move (a, b) { -> (if val x = a { x.cb() } else { 0 }) + (if val y = b { y.cb() } else { 0 }) }
+}
+fun mk(): () -> i32 {
+    val p = P(7)
+    val q = P(8)
+    val g: () -> i32 = move (p) { -> p.v }
+    val k: () -> i32 = move (q) { -> q.v }
+    val a: ArenaRef<H> = H(g)
+    val b: ArenaRef<H> = H(k)
+    return wrap_two(a, b)
+}
+fun main(): i32 {
+    val f = mk()
+    val z = noise(3)
+    println(f())
+    return 0
+}

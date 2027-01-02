@@ -1,0 +1,27 @@
+class P { v: i32 }
+class H { cb: () -> i32 }
+fun noise(x: i32): i32 {
+    val p = P(x)
+    val q = P(x + 1)
+    return p.v + q.v
+}
+fun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }
+class HG<T> {
+    cb: () -> i32
+    x: T
+}
+fun wrapg(r: ArenaRef<HG<i32>>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }
+fun run(): i32 {
+    val p = P(7)
+    val g: () -> i32 = move (p) { -> p.v }
+    val a = HG(g, 1)
+    val r: ArenaRef<HG<i32>> = a
+    val other = HG({ -> 2 }, true)
+    val t = other.cb
+    val f = wrapg(r)
+    return f() + t()
+}
+fun main(): i32 {
+    println(run())
+    return 0
+}

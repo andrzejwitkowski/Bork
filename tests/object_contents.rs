@@ -577,3 +577,108 @@ mod holder_topology {
         }
     }
 }
+
+/// #630: which programs of `fixtures/holder_placement` get a group, and of what size (holder, environments, objects).
+mod holder_groups {
+    use bork::frontend::check;
+    use std::collections::HashMap;
+
+    const EXPECTED: &[(&str, &[usize])] = &[
+        ("p01_r3_arenaref_holder", &[3]),
+        ("p02_in_if", &[3]),
+        ("p03_literal_in_field", &[3]),
+        ("p04_scalar_capture", &[2]),
+        ("p05_move_into_holder", &[3]),
+        ("p06_aliases", &[3]),
+        ("p07_closure_in_closure", &[4]),
+        ("p08_two_objects", &[4]),
+        ("p09_two_closure_fields", &[5]),
+        ("p10_five_objects", &[7]),
+        ("p11_holder_with_arenaref", &[3]),
+        ("p11_holder_with_i32", &[3]),
+        ("p11_holder_with_string", &[3]),
+        ("p12_handle_in_val", &[3]),
+        ("p13_construct_as_argument", &[3]),
+        ("p14_two_holders_in_turn", &[3, 3]),
+        ("p14_two_holders_interleaved", &[3, 3]),
+        ("p15_unrelated_between", &[3]),
+        ("p16_call_after_holder", &[3]),
+        ("p17_kept_arenaref", &[3]),
+        ("p17_kept_ref", &[3]),
+        ("p18_used_locally", &[3]),
+        ("p19_loop_without_result_sink", &[3]),
+        ("p20_beside_604_after", &[3]),
+        ("p20_beside_604_before", &[3]),
+        ("p21_literal_moving_a_region_object", &[3]),
+        ("p22_closure_with_parameter", &[3]),
+        ("p23_weak_field_to_an_older_holder", &[3]),
+        ("p24_array_length", &[3]),
+        ("p24_field_of_a_moved_object", &[3]),
+        ("p24_field_of_a_string_holder", &[3]),
+        ("p24_field_of_a_temporary", &[3]),
+        ("p25_scalar_named_move", &[2]),
+        ("p26_scalar_wrapped_literal", &[3]),
+        ("c_w2_call_between", &[]),
+        ("c_w2_call_in_an_argument", &[]),
+        ("c_w2_calls_in_an_argument_of_the_member", &[]),
+        ("c_w2_closure_from_an_if", &[]),
+        ("c_w2_holder_within_a_call", &[]),
+        ("c_w2_holder_within_a_construct", &[]),
+        ("c_w3_holder_stored_in_a_field", &[]),
+        ("c_w3_loop_under_a_result_sink", &[]),
+        ("c_w4_array", &[]),
+        ("c_w4_call_result", &[]),
+        ("c_w4_class_with_a_string", &[]),
+        ("c_w4_class_with_an_object", &[]),
+        ("c_w4_enum", &[]),
+        ("c_w4_member_with_its_own_arena", &[]),
+        ("c_w4_nullable", &[]),
+        ("c_w4_parameter", &[]),
+        ("c_w4_reference", &[]),
+        ("c_w4_string", &[]),
+        ("c_w4_vec", &[]),
+        ("c_w5_field_write_names_the_member_arena", &[]),
+        ("c_w5_stored_after_construction", &[]),
+        ("c_w5_two_consumers_through_an_alias", &[]),
+        ("c_w5_var", &[]),
+        ("c_w6_arena_between", &[]),
+        ("c_w6_arena_in_an_argument", &[]),
+        // The holder built second is the one whose early arena keeps the order.
+        ("c_w6_reversed_interleave", &[3]),
+        ("c_w7_body_hands_on_the_object", &[]),
+        ("c_w7_field_read_as_a_value", &[]),
+        ("c_w7_read_through_another_instance", &[]),
+    ];
+
+    fn groups(source: &str) -> Vec<usize> {
+        let mut result = check(source);
+        assert!(result.is_ok(), "frontend rejected: {:?}", result.diagnostics);
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+        let mut sizes = HashMap::new();
+        for holder in mono.memory_plan.together.values() {
+            *sizes.entry(*holder).or_insert(0) += 1;
+        }
+        let mut sizes: Vec<usize> = sizes.into_values().collect();
+        sizes.sort_unstable();
+        sizes
+    }
+
+    #[test]
+    fn the_planner_groups_only_what_the_conditions_allow() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/holder_placement");
+        let mut listed: Vec<&str> = EXPECTED.iter().map(|(name, _)| *name).collect();
+        let mut on_disk: Vec<String> = std::fs::read_dir(&directory).unwrap().map(|f| f.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned()).collect();
+        listed.sort_unstable();
+        on_disk.sort_unstable();
+        assert_eq!(on_disk, listed, "every fixture has an expectation");
+        let wrong: Vec<String> = EXPECTED
+            .iter()
+            .filter_map(|(name, expected)| {
+                let got = groups(&std::fs::read_to_string(directory.join(format!("{name}.bork"))).unwrap());
+                (got != *expected).then(|| format!("{name}: {got:?}, expected {expected:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}

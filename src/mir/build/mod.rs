@@ -453,6 +453,7 @@ impl<'a> FnBuilder<'a> {
     pub(super) fn note_opening(&mut self, node: NodeId) {
         if let Some(openings) = &mut self.openings {
             openings.push(Opening { node, within: self.within, block: self.cur });
+            count!(plan_openings, 1);
         }
     }
 

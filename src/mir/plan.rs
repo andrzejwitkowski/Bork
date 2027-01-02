@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 mod closures;
 mod objects;
+mod together;
 use closures::{Captures, Index, OUTSIDE};
 use objects::{Held, Identity, Objects};
 
@@ -45,6 +46,9 @@ pub struct MemoryPlan {
     pub allocations: Vec<ArenaPlan>,
     /// What the result of each callee (by mono instance name) may alias; a name that is absent is `Unknown`.
     pub result_origins: HashMap<String, RetOrigin>,
+    /// Object and closure literals that go into the arena of a holder, each by the holder's node; the holder by its own
+    /// (#630). Read by the builder only.
+    pub together: HashMap<NodeId, NodeId>,
 }
 
 impl MemoryPlan {
@@ -1958,7 +1962,7 @@ fn plan_of(bodies: &[Body], tcx: &TyCtx, st: State, sites: HashMap<NodeId, Arena
             result_origins.insert(body.name.clone(), RetOrigin::Fresh);
         }
     }
-    MemoryPlan { allocations, result_origins }
+    MemoryPlan { allocations, result_origins, together: together::together(bodies, tcx, &st) }
 }
 
 /// `ArenaNode::id`s of the regions of `body` that need a real `arena_push` (RFC 0006 3.3): the function root, and
