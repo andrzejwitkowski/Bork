@@ -1,0 +1,21 @@
+# The head executables of R1-R4 measured in the last runs, against the same sources built by the compiler of b788f462 (before the
+# W7 fix), same runtime archive. bork-head: 2636cfe3d372e3a4, code of b93016d3; old: b788f462.
+r1-3-head identical 16fbcdb1db0628be
+r1-7-head identical f3a2c8145af9fdcb
+r1-p25-head identical 664aac34edf8c799
+r1-p26-head identical b5decb7b0a50d706
+r2-3-head identical 54d97777a2205217
+r2-7-head identical 565888ded78af83b
+r3-3-100000-head identical 200522f29c378db9
+r3-3-1000-head identical 16fbcdb1db0628be
+r3-3-10-head identical 6cfae6e0640eb236
+r3-4-100000-head identical 18f62559f6e0ec8d
+r3-4-1000-head identical 7ab7c0b032c5e270
+r3-4-10-head identical e0d64b22e660875d
+r3-5-100000-head identical 56205c279d067e6d
+r3-5-1000-head identical 9ec6af219da021f4
+r3-5-10-head identical 5b476173a4cef38e
+r3-7-100000-head identical 237b44f82cb64412
+r3-7-1000-head identical f3a2c8145af9fdcb
+r3-7-10-head identical c8a4a9b598238e68
+identical=18 different=0

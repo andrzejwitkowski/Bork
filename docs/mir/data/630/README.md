@@ -16,6 +16,8 @@ Heavy commands run as `scripts/guarded.sh timeout N ..` (measurements: `scripts/
 | `m1.rs`, `m1.sh`, `m1.py`, `m1.tsv`, `m1.txt` | M1 (time) and M4 (peak RSS) | `m1.rs` into `tests/` of both, `cargo test --release --no-run --test m1`, `m1.sh OUT base=.. head=.. again=..`, `m1.py OUT` |
 | `pass_cost.rs`, `pass_cost.sh`, `pass_cost.txt` | M2 and M3: the pass alone | `pass_cost.sh OUT` |
 | `runtime.py`, `runtime.tsv`, `runtime.txt` | R1–R4 against `7872b524`, the last version that built these programs (`crates/` is the same) | `runtime.py REF_BORK HEAD_BORK OUT` |
+| `runtime-run1-blocked.{txt,tsv}` | the first runtime run of this head, BLOCKED; `runtime.txt` is the one repeat | as `runtime.py` |
+| `runtime-identity.txt` | the measured head executables against those of `b788f462`'s compiler | see the file |
 | `builds.txt` | SHA of every binary measured | `sha256sum` |
 | `embedded-groups.txt` | which programs inside Rust tests get a group | temporary log, see the file |
 | `e0.sh`, `bench-build.sh`, `bench.sh` | the jobs behind `e0.txt` and the measurements | see their headers |
@@ -46,6 +48,16 @@ Two corrections of the implementation, within the contract of V3:
 **Not decided:** `p35_generic_instances_scalar_read_{first,last}` are accepted by the head and refused by the base, and are not in the
 list above. They show that the W7 correction does not over-refuse: `b788f462` accepted one of the two orders. Without the
 callable check of that correction, a scalar read through one instance would refuse every group of the class again.
+
+## R2 is not passed on this head
+
+3 blocks: the first run was BLOCKED (A/A +2.7 %, head/ref +1.4 %), the one repeat FAILED (head/ref +8.0 %, A/A -0.3 %; 7 blocks +3.2 %).
+BLOCKED and FAIL are not PASS, and nothing was measured a third time; the maintainer decides (plan section 15, item 9).
+
+What is known: the machine has 4 Zen5 and 8 Zen5c cores under the `powersave` governor and the program has one thread; slow rounds of
+about 2.3 s against 2.05 s occur in `ref` and `again` too, and in the failing run 5 of 9 rounds of `head` were slow against 1 of 9 of
+each other. The head executables measured are byte for byte those the compiler before the W7 fix produces (`runtime-identity.txt`),
+and that code was measured at +1.1 % (3 blocks) and +1.3 % (7 blocks) in `before-w7-fix/`. This explains the number; it does not pass the gate.
 
 ## Memory
 
