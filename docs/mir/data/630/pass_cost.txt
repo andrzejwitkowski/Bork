@@ -1,0 +1,6 @@
+PASS	corpus0	plan_ms=10.2418	together_ms=0.03658	0.36%	plan_together=4305	openings=97
+PASS	shared41	plan_ms=6.0406	together_ms=0.01987	0.33%	plan_together=2626	openings=82
+PASS	shared41-chain	plan_ms=26.9659	together_ms=0.02216	0.08%	plan_together=2081	openings=50
+PASS	captures	plan_ms=3.9265	together_ms=0.08933	2.27%	plan_together=10879	openings=121
+PASS	chain4000	plan_ms=25532.5577	together_ms=0.00002	0.00%	plan_together=0	openings=0
+PASS	self1000	plan_ms=8.4439	together_ms=0.00002	0.00%	plan_together=0	openings=0
