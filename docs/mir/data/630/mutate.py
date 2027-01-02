@@ -95,7 +95,9 @@ MUTATIONS = [
      "!local(c).is_some_and(|t| tcx.is_trivially_copy(t) || tcx.is_managed_ref(t))", GROUPS),
     ("17c: an object with text is a member", PASS, "fields.iter().all(|t| tcx.is_trivially_copy(*t))",
      "fields.iter().all(|t| tcx.is_trivially_copy(*t) || tcx.is_string(*t))", GROUPS),
-    ("18: the own decision of a member is ignored", PASS, "Some(_) if dynamic == (false, false) && shape.scalar", "Some(_) if shape.scalar", GROUPS),
+    ("18: the own decision of a member is ignored", PASS, "Some(_) if dynamic == (false, false) && shape.scalar", "Some(_) if shape.scalar", GROUPS,
+     "what is program-lived is dynamic (`mark_program_quiet` marks both), and the opening of a dynamic node that is no "
+     "holder raises the barrier past itself (W6), so no holder whose first opening is at or before it is accepted"),
     ("19a: no W7", PASS, "    if classes.is_empty() {\n        return;", "    if !classes.is_empty() {\n        return;", GROUPS),
     ("19b: W7 looks at one instance of a generic class", PASS,
      "own.contains(i).then_some(*number)", "(own.contains(i) && !format!(\"{}\", tcx.display(tcx.deref_ty(t))).contains(\"bool\")).then_some(*number)", GROUPS),

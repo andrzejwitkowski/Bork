@@ -1,0 +1,43 @@
+0	caught	1: no group at all	--test object_contents every_program_with_a_group_runs_under_every_collector
+1	caught	2: the captured object is left out of the arena	--test object_contents the_holder_its_environment_and_what_it_captured_share_one_arena
+2	caught	3: what a member is built from goes to the group arena	--test object_contents what_a_member_is_built_from_stays_where_it_was
+3	caught	4: the captures of a literal in the holder are taken at the group arena	--test object_contents every_program_with_a_group_runs_under_every_collector
+4	caught	5: a closure argument of the holder is built at the group arena	--test object_contents a_member_handed_to_its_holder_is_not_copied
+5	caught	6: another argument of the holder keeps the sink from before	--test object_contents what_else_a_holder_takes_is_made_in_its_arena
+6	caught	7: the construct around an opening is ignored	--test object_contents the_planner_groups_only_what_the_conditions_allow
+7	equivalent	8: the block of an opening is not compared with that of the allocation	--test object_contents the_planner_groups_only_what_the_conditions_allow
+	the members of a group are in the block of the holder's allocation, and `run` refuses a holder whose first opening is before the run of openings of one block that ends at its own: so every opening from `first` to the holder is in one block. A literal opened after the holder's own opening and in another block than it can only capture what was made before the construct, in an earlier block, which the members' blocks refuse; with no such capture `first` is the holder and nothing moves
+8	caught	9a: no barrier after a group	--test object_contents every_program_with_a_group_runs_under_every_collector
+9	equivalent	9b: the barrier after a group is at its first member	--test object_contents the_planner_groups_only_what_the_conditions_allow
+	the first opening of two groups is never the same one: a member has one consumer
+10	caught	10a: a group is rooted in the current region	--test object_contents the_holder_its_environment_and_what_it_captured_share_one_arena
+11	caught	10b: a group is rooted in the result sink	--test object_contents every_program_with_a_group_runs_under_every_collector
+12	caught	11a: the group arena is not forgotten at its holder	--test object_contents every_program_with_a_group_runs_under_every_collector
+13	caught	11b: the group arena is forgotten before the arguments of the holder	--test object_contents every_program_with_a_group_runs_under_every_collector
+14	caught	12: consumers are counted by name, not by time	--test object_contents the_planner_groups_only_what_the_conditions_allow
+15	equivalent	13a: the address of a variable is an ordinary mention	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+	the literal then captures by address, and W4 refuses it by its modes (13b)
+16	caught	13b: a literal may capture by address	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+17	caught	14a: a call takes its arguments too	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+18	caught	14b: naming the arena of a member is no mention	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+19	equivalent	15a: a write through another name of the holder is its construct	--test object_contents the_planner_groups_only_what_the_conditions_allow
+	the construct fills every closure field first, so any later write of one is a second write of it (15b)
+20	caught	15b: a closure field may be filled twice	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+21	caught	16: a value behind a dereference is read as a scalar	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+22	caught	17a: captured text is a scalar	--test object_contents the_planner_groups_only_what_the_conditions_allow
+23	caught	17b: a captured reference is a scalar	--test object_contents the_planner_groups_only_what_the_conditions_allow
+24	caught	17c: an object with text is a member	--test object_contents the_planner_groups_only_what_the_conditions_allow
+25	equivalent	18: the own decision of a member is ignored	--test object_contents the_planner_groups_only_what_the_conditions_allow
+	what is program-lived is dynamic (`mark_program_quiet` marks both), and the opening of a dynamic node that is no holder raises the barrier past itself (W6), so no holder whose first opening is at or before it is accepted
+26	caught	19a: no W7	--test object_contents the_planner_groups_only_what_the_conditions_allow
+27	caught	19b: W7 looks at one instance of a generic class	--test object_contents the_planner_groups_only_what_the_conditions_allow
+28	caught	20: W3 without the loop	--test object_contents the_planner_groups_only_what_the_conditions_allow
+29	caught	21: the group is decided before unknown values are promoted	--test object_contents the_planner_groups_only_what_the_conditions_allow
+30	caught	22: only the last body analysed keeps its groups	--lib mir::plan::together::tests::the_pass_is_linear_also_where_it_refuses
+31	caught	23: every holder walks the records again	--lib mir::plan::together::tests::the_pass_is_linear_also_where_it_refuses
+32	caught	A: each capture of an environment is searched for among them all	--lib mir::plan::together::tests::the_pass_is_linear_also_where_it_refuses
+33	caught	C1: a reborrow hands on a value	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+34	equivalent	C2: any write of a value makes another name	--lib mir::plan::together::tests::a_mention_that_nothing_accounts_for_refuses_the_group
+	a `Move` statement is accepted by the first walk only: the second takes the mention for a hand-on only under `Assign`, and refuses it
+35	caught	C3: a second consumer of one member is allowed	--test object_contents the_planner_groups_only_what_the_conditions_allow
+36 mutations: {'caught': 30, 'equivalent': 6} (25 run again alone after its reason was written down)
