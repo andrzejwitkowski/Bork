@@ -57,6 +57,7 @@ fn body(e: &Env, stmts: Vec<StmtKind>, t: TermKind) -> Body {
         ret: Local(0),
         classes: Default::default(),
         env_modes: Vec::new(),
+        openings: Vec::new(),
     }
 }
 
@@ -373,6 +374,7 @@ fn lbody(e: &Env, blocks: Vec<Vec<(RegionId, StmtKind)>>, terms: Vec<TermKind>) 
         ret: Local(0),
         classes: Default::default(),
         env_modes: Vec::new(),
+        openings: Vec::new(),
     }
 }
 
@@ -2750,6 +2752,7 @@ fn read_only_captures_scales_linearly_and_handles_all_cases() {
                 ret: Local(0),
                 classes: Default::default(),
                 env_modes,
+                openings: Vec::new(),
             },
             temp_local,
         )
@@ -2774,6 +2777,7 @@ fn read_only_captures_scales_linearly_and_handles_all_cases() {
             ret: Local(0),
             classes: Default::default(),
             env_modes: Vec::new(),
+            openings: Vec::new(),
         }
     };
     let measure = |bodies: &[Body]| {
@@ -2897,6 +2901,7 @@ fn read_only_captures_non_contiguous_locals_and_exhaustive_ops() {
         ret: Local(0),
         classes: Default::default(),
         env_modes: vec![CaptureMode::InPlace, CaptureMode::InPlace, CaptureMode::ByValue],
+        openings: Vec::new(),
     };
     assert_eq!(crate::mir::lease::read_only_captures(&b, &e.tcx), vec![false, false, true]);
 
@@ -2924,6 +2929,7 @@ fn read_only_captures_non_contiguous_locals_and_exhaustive_ops() {
         ret: Local(0),
         classes: Default::default(),
         env_modes: Vec::new(),
+        openings: Vec::new(),
     };
     let empty_sums = crate::mir::Summaries::of(&[ref_caller.clone()], &e.tcx);
     assert_eq!(empty_sums.capture_read_only("unknown_clo", 0), None);

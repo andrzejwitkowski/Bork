@@ -1509,3 +1509,35 @@ fn elvis_on_weak_field_observes_the_field_clone_without_rehome() {
     assert!(cloned_from_field, "IsNone's operand is a clone of the field");
     assert!(!stmts.iter().any(|k| matches!(k, StmtKind::Ref(RefOp::Rehome { .. }))), "no Rehome before the observation");
 }
+
+/// #630: the order in which arenas are chosen, for the planner: before the arguments, with the construct around.
+#[test]
+fn openings_record_the_order_arenas_are_chosen_in() {
+    use bork::mir::build::build_program_for_planner;
+    use bork::mir::{AllocKind, Body, StmtKind};
+    let planner = |source: &str| {
+        let mut result = check(source);
+        assert!(result.is_ok(), "{:?}", result.diagnostics);
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mono = monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+        let main = |bodies: Vec<Body>| bodies.into_iter().find(|b| b.name == "main").unwrap();
+        (main(build_program_for_planner(&mono, &result.tcx).unwrap()), main(build_program(&mono, &result.tcx).unwrap()))
+    };
+    let source = "class H { cb: () -> i32 }\nclass Y { h: H }\nclass B { f: bool }\nfun nop(): i32 { return 0 }\nfun main(): i32 {\n val k = 1\n val g = move (k) { -> k }\n val y = Y(H(g))\n val b = B(nop() == nop())\n return 0\n}\n";
+    let (body, executable) = planner(source);
+    assert!(executable.openings.is_empty(), "only the planner asks for them");
+    // The block of the allocation of `class`, and the construct it is.
+    let alloc = |class: &str| {
+        body.blocks.iter().enumerate().find_map(|(i, k)| k.stmts.iter().find_map(|s| matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::Object { class: c }, .. } if c == class).then(|| (i as u32, s.node.unwrap())))).unwrap()
+    };
+    let ((y_block, y), (h_block, h), (b_block, b)) = (alloc("Y"), alloc("H"), alloc("B"));
+    let [literal, outer, inner, calls] = &body.openings[..] else { panic!("{:?}", body.openings) };
+    assert_eq!((literal.within, literal.block.0), (None, outer.block.0), "the literal of `g`, then `Y`");
+    assert_eq!((outer.node, outer.within, outer.block.0), (y, None, y_block), "`Y` before its argument");
+    assert_eq!((inner.node, inner.within, inner.block.0), (h, Some(y), h_block));
+    assert_eq!((calls.node, calls.within), (b, None));
+    assert_ne!(calls.block.0, b_block, "`B` is chosen before the calls in its argument, and allocated after them");
+    // Without a closure that captures, nothing is recorded.
+    let (body, _) = planner("class H { cb: () -> i32 }\nfun main(): i32 {\n val h = H({ -> 1 })\n return 0\n}\n");
+    assert!(body.openings.is_empty(), "{:?}", body.openings);
+}

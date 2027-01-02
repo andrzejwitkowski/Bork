@@ -468,3 +468,350 @@ mod executables {
         }
     }
 }
+
+/// #630: the arena of a holder, made early, also takes its closure's environment and what that captured. The bodies as
+/// built without that placement, edited by hand, judged by the unchanged verifier and run.
+#[cfg(feature = "codegen")]
+mod holder_topology {
+    use super::common::{run_built_modes, unique_scratch_dir};
+    use super::{arenas_of, body};
+    use bork::frontend::check;
+    use bork::mir::build::build_program;
+    use bork::mir::safepoint::verify_program;
+    use bork::mir::{AllocKind, ArenaTarget, Body, Rvalue, Statement, StmtKind};
+    use bork::mono::Mono;
+    use bork::ty::TyCtx;
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    const MK: &str = "class P { v: i32 }\nclass H { cb: () -> i32 }\nfun noise(x: i32): i32 { val p = P(x)\n val q = P(x + 1)\n return p.v + q.v }\nfun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\nfun mk(): () -> i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> p.v }\n val r: ArenaRef<H> = H(g)\n return wrap_r(r) }\n";
+    const AT_TOP: &str = "fun main(): i32 { val f = mk()\n val z = noise(3)\n println(f())\n return 0 }\n";
+    const IN_IF: &str = "fun main(): i32 {\n var f: () -> i32 = { -> 0 }\n if (true) {\n  val tmp = mk()\n  f = move tmp\n }\n val z = noise(3)\n println(f())\n return 0 }\n";
+
+    /// The bodies with `P` and the environment where they were before #630.
+    fn without_the_placement(source: &str) -> (Mono, Vec<Body>, TyCtx) {
+        let mut result = check(source);
+        assert!(result.is_ok(), "frontend rejected: {:?}", result.diagnostics);
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mut mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+        mono.memory_plan.together.clear();
+        let bodies = build_program(&mono, &result.tcx).expect("builds");
+        (mono, bodies, result.tcx)
+    }
+
+    /// Makes `H`'s arena before `P` and puts `P`, the environment of `g`, or both into it. Owners do not change.
+    fn retarget(mk: &mut Body, p: bool, env: bool) {
+        let h = arenas_of(mk, "H")[0];
+        let block = mk.blocks.iter_mut().find(|k| k.stmts.iter().any(|s| matches!(s.kind, StmtKind::ArenaCreateDynamic { dst, .. } if dst.0 == h))).expect("H has its arena");
+        let at = block.stmts.iter().position(|s| matches!(s.kind, StmtKind::ArenaCreateDynamic { dst, .. } if dst.0 == h)).unwrap();
+        let made: Vec<Statement> = block.stmts.drain(at..at + 2).collect();
+        assert!(matches!(made[1].kind, StmtKind::RegisterStrongRoot { arena, .. } if arena.0 == h));
+        let first = block.stmts.iter().position(|s| matches!(&s.kind, StmtKind::Alloc { kind: AllocKind::Object { class }, .. } if class == "P")).expect("P is allocated");
+        block.stmts.splice(first..first, made);
+        let (mut objects, mut environments, mut object) = (0, 0, None);
+        for s in &mut block.stmts {
+            match &mut s.kind {
+                StmtKind::Alloc { dst, kind: AllocKind::Object { class }, arena } if class == "P" => {
+                    (objects, object) = (objects + 1, Some(dst.local));
+                    if p {
+                        *arena = ArenaTarget::Fresh(h);
+                    }
+                }
+                StmtKind::Assign(slot, Rvalue::Closure { arena, .. }) => {
+                    environments += 1;
+                    assert!(slot.is_bare());
+                    if env {
+                        *arena = ArenaTarget::Fresh(h);
+                    }
+                }
+                // The debug registry names the arena of the object a slot is in.
+                StmtKind::Assign(slot, _) if p && Some(slot.local) == object && !slot.is_bare() => {
+                    if let Some(owner) = s.debug.as_mut().and_then(|d| d.owner.as_mut()) {
+                        *owner = ArenaTarget::Fresh(h);
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((objects, environments), (1, 1), "one P and one environment in `mk`");
+    }
+
+    /// The executable of `bodies`, through the emitter's own verification.
+    fn link(mono: &Mono, tcx: &TyCtx, bodies: &[Body], dir: &Path, source: &str, debug: bool) -> PathBuf {
+        let (input, exe) = (dir.join("main.bork"), dir.join(if debug { "debug" } else { "release" }));
+        std::fs::write(&input, source).unwrap();
+        let context = inkwell::context::Context::create();
+        let module = bork::codegen::llvm::emit_module_from(&context, mono, tcx, debug.then_some((source, input.as_path())), bodies.iter().cloned().map(Ok).collect()).expect("emits");
+        let object = exe.with_extension("o");
+        bork::codegen::llvm::write_object_with_debug(&module, &object, debug, &Default::default()).expect("writes the object");
+        let runtime = if debug { env!("BORK_RUNTIME_DEBUG_LIB") } else { env!("BORK_RUNTIME_LIB") };
+        let linked = Command::new("clang").arg("-o").arg(&exe).arg(&object).arg(runtime).args(["-lgcc_s", "-lutil", "-lrt", "-lpthread", "-lm", "-ldl"]).output().expect("clang runs");
+        assert!(linked.status.success(), "{}", String::from_utf8_lossy(&linked.stderr));
+        exe
+    }
+
+    #[test]
+    fn only_the_whole_topology_passes_the_verifier_and_it_runs() {
+        for (name, main) in [("topology_at_top", AT_TOP), ("topology_in_if", IN_IF)] {
+            let source = format!("{MK}{main}");
+            let (mono, bodies, tcx) = without_the_placement(&source);
+            for (p, env) in [(false, false), (false, true), (true, false), (true, true)] {
+                let mut edited = bodies.clone();
+                if p || env {
+                    retarget(body(&mut edited, "mk"), p, env);
+                }
+                match verify_program(edited.clone(), &tcx) {
+                    Ok(_) => assert!(p && env, "{name}: accepted with P {p}, environment {env}"),
+                    Err(rejected) => {
+                        assert!(!(p && env), "{name}: the target topology is refused: {:?}\n{}", rejected.errors, rejected.dump);
+                        assert!(rejected.is_env_lifetime_only(), "{name} (P {p}, environment {env}): {:?}", rejected.errors);
+                        continue;
+                    }
+                }
+                let dir = unique_scratch_dir(name);
+                let (release, debug) = (link(&mono, &tcx, &edited, &dir, &source, false), link(&mono, &tcx, &edited, &dir, &source, true));
+                for (mode, report) in run_built_modes(name, &dir, &release, &debug, 0, Some("7\n")) {
+                    assert_eq!(report["hidden_backward_leases"], 0, "{name} ({mode})");
+                }
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+}
+
+/// #630: which programs of `fixtures/holder_placement` get a group, and of what size (holder, environments, objects).
+mod holder_groups {
+    use bork::frontend::check;
+    use std::collections::HashMap;
+
+    const EXPECTED: &[(&str, &[usize])] = &[
+        ("p01_r3_arenaref_holder", &[3]),
+        ("p02_in_if", &[3]),
+        ("p03_literal_in_field", &[3]),
+        ("p04_scalar_capture", &[2]),
+        ("p05_move_into_holder", &[3]),
+        ("p06_aliases", &[3]),
+        ("p07_closure_in_closure", &[4]),
+        ("p08_two_objects", &[4]),
+        ("p09_two_closure_fields", &[5]),
+        ("p10_five_objects", &[7]),
+        ("p11_holder_with_arenaref", &[3]),
+        ("p11_holder_with_concat", &[3]),
+        ("p11_holder_with_i32", &[3]),
+        ("p11_holder_with_string", &[3]),
+        ("p12_handle_in_val", &[3]),
+        ("p13_construct_as_argument", &[3]),
+        ("p14_two_holders_in_turn", &[3, 3]),
+        ("p14_two_holders_interleaved", &[3, 3]),
+        ("p15_unrelated_between", &[3]),
+        ("p16_call_after_holder", &[3]),
+        ("p17_kept_arenaref", &[3]),
+        ("p17_kept_ref", &[3]),
+        ("p18_used_locally", &[3]),
+        ("p19_loop_without_result_sink", &[3]),
+        ("p20_beside_604_after", &[3]),
+        ("p20_beside_604_before", &[3]),
+        ("p21_literal_moving_a_region_object", &[3]),
+        ("p22_closure_with_parameter", &[3]),
+        ("p23_weak_field_to_an_older_holder", &[3]),
+        ("p24_array_length", &[3]),
+        ("p24_field_of_a_moved_object", &[3]),
+        ("p24_field_of_a_string_holder", &[3]),
+        ("p24_field_of_a_temporary", &[3]),
+        ("p25_scalar_named_move", &[2]),
+        ("p26_scalar_wrapped_literal", &[3]),
+        ("p27_in_a_block_without_an_arena", &[3]),
+        // Only the holder built first: moving the other would reorder the two arenas.
+        ("p28_the_later_members_do_not_reorder_arenas", &[2]),
+        ("p29_a_holder_of_604_after_two_groups", &[3, 3]),
+        ("p30_promoted_late", &[3]),
+        ("p31_constant_closure_field", &[3]),
+        ("p32_constant_closure_by_a_name", &[3]),
+        ("p33_named_member_and_scalar_literal", &[4]),
+        ("p34_while_condition_without_a_result_sink", &[3]),
+        ("p35_generic_instances_scalar_read_first", &[3, 4]),
+        ("p35_generic_instances_scalar_read_last", &[3, 4]),
+        // Only `older`: the other would have to open its arena before that one.
+        ("p36_partial_group_around_a_holder_of_604", &[2]),
+        ("p37_environment_only_group_read_as_a_value", &[3]),
+        ("p38_constant_closure_stored_after_construction", &[3]),
+        ("c_w2_call_between", &[]),
+        ("c_w2_call_in_an_argument", &[]),
+        ("c_w2_calls_in_an_argument_of_the_member", &[]),
+        ("c_w2_closure_through_an_if", &[]),
+        ("c_w2_holder_in_another_region", &[]),
+        ("c_w2_holder_within_a_call", &[]),
+        ("c_w2_holder_within_a_construct", &[]),
+        ("c_w3_holder_stored_in_a_field", &[]),
+        ("c_w3_loop_that_always_returns", &[]),
+        ("c_w3_loop_under_a_result_sink", &[]),
+        ("c_w3_while_condition_under_a_result_sink", &[]),
+        ("c_w4_array", &[]),
+        ("c_w4_call_result", &[]),
+        ("c_w4_class_with_a_string", &[]),
+        ("c_w4_class_with_an_object", &[]),
+        ("c_w4_enum", &[]),
+        ("c_w4_member_with_its_own_arena", &[]),
+        ("c_w4_nullable", &[]),
+        ("c_w4_member_promoted_late", &[]),
+        ("c_w4_parameter", &[]),
+        ("c_w4_reference", &[]),
+        ("c_w4_string", &[]),
+        ("c_w4_vec", &[]),
+        ("c_w5_field_write_names_the_member_arena", &[]),
+        ("c_w5_stored_after_construction", &[]),
+        ("c_w5_two_consumers_through_an_alias", &[]),
+        ("c_w5_var", &[]),
+        ("c_w6_arena_between", &[]),
+        ("c_w6_arena_in_an_argument", &[]),
+        ("c_w6_a_holder_of_604_between_two_holders", &[3]),
+        // Only `H(k)`, built first, is grouped: an early arena for `H(g)` would be older than that of `H(k)`.
+        ("c_w6_reversed_interleave", &[3]),
+        ("c_w7_body_hands_on_the_object", &[]),
+        ("c_w7_field_read_as_a_value", &[]),
+        ("c_w7_generic_instances_scalar_first", &[]),
+        ("c_w7_generic_instances_scalar_last", &[]),
+        // The holder of `HG<i32>` keeps its group: the other one is refused before W7 and watches nothing.
+        ("c_w7_refused_holder_with_a_call_in_a_member", &[3]),
+        ("c_w7_refused_holder_with_its_own_arena_member", &[3]),
+        ("c_w7_read_through_another_instance", &[]),
+    ];
+
+    fn groups(source: &str) -> Vec<usize> {
+        let mut result = check(source);
+        assert!(result.is_ok(), "frontend rejected: {:?}", result.diagnostics);
+        let (hir, report) = (result.hir.take().unwrap(), result.report.take().unwrap());
+        let mono = bork::mono::monomorphize(&hir, &mut result.tcx, &report).expect("monomorphizes");
+        let mut sizes = HashMap::new();
+        for holder in mono.memory_plan.together.values() {
+            *sizes.entry(*holder).or_insert(0) += 1;
+        }
+        let mut sizes: Vec<usize> = sizes.into_values().collect();
+        sizes.sort_unstable();
+        sizes
+    }
+
+    #[test]
+    fn the_planner_groups_only_what_the_conditions_allow() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/holder_placement");
+        let mut listed: Vec<&str> = EXPECTED.iter().map(|(name, _)| *name).collect();
+        let mut on_disk: Vec<String> = std::fs::read_dir(&directory).unwrap().map(|f| f.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned()).collect();
+        listed.sort_unstable();
+        on_disk.sort_unstable();
+        assert_eq!(on_disk, listed, "every fixture has an expectation");
+        let wrong: Vec<String> = EXPECTED
+            .iter()
+            .filter_map(|(name, expected)| {
+                let got = groups(&std::fs::read_to_string(directory.join(format!("{name}.bork"))).unwrap());
+                (got != *expected).then(|| format!("{name}: {got:?}, expected {expected:?}"))
+            })
+            .collect();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+
+/// #630: the executable MIR of a group.
+mod holder_placement {
+    use super::*;
+    use bork::mir::Rvalue;
+
+    const DIRECTORY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/holder_placement");
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(format!("{DIRECTORY}/{name}.bork")).unwrap()
+    }
+
+    fn statements<'a>(body: &'a Body) -> impl Iterator<Item = &'a StmtKind> {
+        body.blocks.iter().flat_map(|k| &k.stmts).map(|s| &s.kind)
+    }
+
+    fn environments(body: &Body) -> Vec<ArenaTarget> {
+        statements(body).filter_map(|s| match s { StmtKind::Assign(_, Rvalue::Closure { arena, .. }) => Some(arena.clone()), _ => None }).collect()
+    }
+
+    #[test]
+    fn the_holder_its_environment_and_what_it_captured_share_one_arena() {
+        let (mut bodies, tcx) = built(&fixture("p01_r3_arenaref_holder"));
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
+        let mk = body(&mut bodies, "mk");
+        let holder = arenas_of(mk, "H")[0];
+        assert_eq!(arenas_of(mk, "P"), [holder]);
+        assert_eq!(environments(mk), [ArenaTarget::Fresh(holder)]);
+        // Of `mk`'s own result, not of the block its caller happens to call it in.
+        assert_eq!(*root_of(mk, holder), ArenaTarget::ResultSink);
+    }
+
+    /// Only the member itself moves (plan §4): what it is built from keeps its own arena.
+    #[test]
+    fn what_a_member_is_built_from_stays_where_it_was() {
+        let (mut bodies, _) = built(&fixture("p24_field_of_a_temporary"));
+        let mk = body(&mut bodies, "mk");
+        let holder = arenas_of(mk, "H")[0];
+        assert_eq!(arenas_of(mk, "P"), [holder]);
+        assert_eq!(place_of(mk, "Q"), ArenaTarget::ResultSink);
+    }
+
+    /// Every other argument of the holder is made for its arena, as without the group.
+    #[test]
+    fn what_else_a_holder_takes_is_made_in_its_arena() {
+        let (mut bodies, _) = built(&fixture("p11_holder_with_concat"));
+        let mk = body(&mut bodies, "mk");
+        let holder = arenas_of(mk, "HF")[0];
+        let concat: Vec<_> = statements(mk).filter_map(|s| match s { StmtKind::Intrinsic { arena, .. } => arena.clone(), _ => None }).collect();
+        assert_eq!(concat, [ArenaTarget::Fresh(holder)]);
+    }
+
+    /// The programs beside #604 run it: its holder is built in the arena of its content, around the groups.
+    #[test]
+    fn the_programs_beside_604_build_its_holder_beside_its_content() {
+        for name in ["p20_beside_604_before", "p20_beside_604_after", "p29_a_holder_of_604_after_two_groups", "p36_partial_group_around_a_holder_of_604"] {
+            let (mut bodies, _) = built(&fixture(name));
+            let run = body(&mut bodies, "run");
+            assert!(matches!(place_of(run, "Box"), ArenaTarget::ObjectArena(_)), "{name}");
+        }
+    }
+
+    /// Only `older` moves (K1): its arena still opens before that of `h`, which stays where it was.
+    #[test]
+    fn a_partial_group_keeps_the_order_of_the_arenas() {
+        let (mut bodies, tcx) = built(&fixture("p36_partial_group_around_a_holder_of_604"));
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
+        let run = body(&mut bodies, "run");
+        let [older, h] = arenas_of(run, "HL")[..] else { panic!("two holders") };
+        let made: Vec<u32> = statements(run).filter_map(|s| match s { StmtKind::ArenaCreateDynamic { dst, .. } => Some(dst.0), _ => None }).collect();
+        let at = |arena: u32| made.iter().position(|&a| a == arena).expect("the arena is made in `run`");
+        assert!(at(older) < at(h), "{made:?}");
+        // The environment of `older` is in its arena, that of `h` is copied into its arena, as before.
+        assert_eq!(environments(run)[1], ArenaTarget::Fresh(older));
+    }
+
+    #[test]
+    fn a_member_handed_to_its_holder_is_not_copied() {
+        for name in ["p05_move_into_holder", "p06_aliases", "p25_scalar_named_move"] {
+            let (mut bodies, _) = built(&fixture(name));
+            let mk = body(&mut bodies, "mk");
+            assert!(!statements(mk).any(|s| matches!(s, StmtKind::CopyInto { .. })), "{name}");
+        }
+    }
+
+    /// Every program of the matrix, in every mode, with the audit of `-g` clean and no lease backwards.
+    #[cfg(feature = "codegen")]
+    #[test]
+    fn every_program_with_a_group_runs_under_every_collector() {
+        use super::common::{parallel_map_sorted, run_all_modes_printing};
+        let mut names: Vec<String> = std::fs::read_dir(DIRECTORY)
+            .unwrap()
+            .map(|f| f.unwrap().path().file_stem().unwrap().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with('p'))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 48, "{names:?}");
+        parallel_map_sorted(&names, 4, |name| {
+            let source = fixture(name);
+            let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");
+            for (mode, report) in run_all_modes_printing(name, &source, 0, Some(&expected)) {
+                assert_eq!(report["hidden_backward_leases"], 0, "{name} ({mode})");
+            }
+        });
+    }
+}

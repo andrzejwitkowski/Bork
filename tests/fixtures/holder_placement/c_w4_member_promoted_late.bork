@@ -1,0 +1,17 @@
+// `P` has a decision of its own, from the promotion of what an unknown `Ref<P>` may name: it is no member (W4).
+class P { v: i32 }
+class H { cb: () -> i32 }
+fun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }
+fun some(): Ref<P> { return P(1) }
+fun run(): i32 {
+    val p = P(7)
+    val g: () -> i32 = move (p) { -> p.v }
+    val r: ArenaRef<H> = H(g)
+    val f = wrap_r(r)
+    return f()
+}
+fun main(): i32 {
+    val x = some()
+    println(run())
+    return 0
+}

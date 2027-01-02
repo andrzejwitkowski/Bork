@@ -196,6 +196,8 @@ A closure is a pointer to an **environment** `{ code pointer, captures… }` (RF
 | Plain, assigns (`FnMut`) | the current region's arena | the **addresses** of the outer variables |
 | `move` | the current region, or the **result sink** when the function returns a closure | owned: numbers copied, a `String` or array copied into that arena (so it outlives the callee) |
 
+An object with closure fields that is referred to past its scope (`val r: ArenaRef<H> = H(g)`, then `r` leaves the function) keeps what those closures need: its arena is made when the first of them is built and holds the captured objects, the environments and the object. That holds for objects of numbers and for literals capturing numbers, such objects and such closures, all built in one block with the holder, each used by nothing else than that holder or literal. Otherwise, as for a parameter, a call result, a `String` or a reference among the captures, the environment stays where it was and the program is refused if that arena ends first (#574, #575).
+
 A plain closure that captures anything holds borrows, so it cannot leave the region of what it captures (no `var`, field, array element or return). A `move` closure can: its environment goes to the caller's arena through the same result-sink convention as a returned `String`. A capture that needs a registered drop (a `Ref`, a `Vec` of them) is released with that arena, also if the closure is an `FnOnce` that is never called.
 
 ### Borrow (`&`)

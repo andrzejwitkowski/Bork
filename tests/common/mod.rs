@@ -189,12 +189,13 @@ pub const ALL_MODES: [(&str, bool, bool, Option<&str>); 5] = [
 /// Builds `src` twice (release and `-g` debug) and runs the 5 configurations of [`ALL_MODES`] in separate processes and working directories.
 #[cfg(feature = "codegen")]
 pub fn run_all_modes(name: &str, src: &str, want_exit: i32) {
-    run_all_modes_printing(name, src, want_exit, None)
+    run_all_modes_printing(name, src, want_exit, None);
 }
 
-/// [`run_all_modes`] that also compares the standard output of every configuration, where `want_stdout` is given.
+/// [`run_all_modes`] that also compares the standard output of every configuration, where `want_stdout` is given. Returns
+/// the audit report of every audited mode.
 #[cfg(feature = "codegen")]
-pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout: Option<&str>) {
+pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout: Option<&str>) -> Vec<(&'static str, std::collections::BTreeMap<String, u64>)> {
     use std::os::unix::process::ExitStatusExt;
     use std::{fs, process::Command, time::Duration};
 
@@ -241,11 +242,28 @@ pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout
 
     let release_bin = build_one(false);
     let debug_bin = build_one(true);
+    run_built_modes(name, &dir.0, &release_bin, &debug_bin, want_exit, want_stdout)
+}
+
+/// The run half of [`run_all_modes_printing`], for binaries already built. Returns the audit report of every audited mode.
+#[cfg(feature = "codegen")]
+pub fn run_built_modes(
+    name: &str,
+    dir: &std::path::Path,
+    release_bin: &std::path::Path,
+    debug_bin: &std::path::Path,
+    want_exit: i32,
+    want_stdout: Option<&str>,
+) -> Vec<(&'static str, std::collections::BTreeMap<String, u64>)> {
+    use std::os::unix::process::ExitStatusExt;
+    use std::{fs, process::Command, time::Duration};
+
+    let mut reports = Vec::new();
     let mut ran_modes = Vec::with_capacity(ALL_MODES.len());
 
     for (tag, debug, audit, gc_policy) in ALL_MODES {
-        let bin = if debug { &debug_bin } else { &release_bin };
-        let cwd = dir.0.join(format!("cwd_{tag}"));
+        let bin = if debug { debug_bin } else { release_bin };
+        let cwd = dir.join(format!("cwd_{tag}"));
         fs::create_dir_all(&cwd).unwrap();
         let mut run = Command::new(bin);
         run.current_dir(&cwd)
@@ -277,11 +295,13 @@ pub fn run_all_modes_printing(name: &str, src: &str, want_exit: i32, want_stdout
             let report = parse_audit_report(&stderr)
                 .unwrap_or_else(|e| panic!("{name} ({tag}) lease audit failed: {e}\n{stderr}"));
             assert_eq!(report["outstanding"], 0, "{name} ({tag}) leaked leases: {report:?}");
+            reports.push((tag, report));
         }
         ran_modes.push(tag.to_string());
     }
     let expected: Vec<String> = ALL_MODES.iter().map(|(tag, ..)| (*tag).to_string()).collect();
     verify_exact_set(&format!("{name} modes"), &expected, &ran_modes).unwrap();
+    reports
 }
 
 /// Maps `items` across up to `max_workers` threads while returning results in exact input order.

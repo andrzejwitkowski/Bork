@@ -141,6 +141,8 @@ fn build_each(mono: &Mono, tcx: &TyCtx, mode: Mode) -> Res<Vec<Res<Body>>> {
         return Err(BuildError::Internal(format!("{} functions but {} report roots", functions.len(), roots.len())));
     }
     let abis: HashMap<&str, CallAbi> = functions.iter().map(|f| (f.name.as_str(), call_abi(f, tcx))).collect();
+    // Only a program with a closure that captures has something to place with a holder (#630).
+    let openings = mode == Mode::Planner && functions.iter().any(|f| !f.env_modes.is_empty());
     Ok(functions
         .iter()
         .zip(roots)
@@ -148,7 +150,9 @@ fn build_each(mono: &Mono, tcx: &TyCtx, mode: Mode) -> Res<Vec<Res<Body>>> {
             if root.label.strip_prefix("fun ") != Some(function.name.as_str()) {
                 return Err(BuildError::Internal(format!("report root `{}` for function `{}`", root.label, function.name)));
             }
-            FnBuilder::new(mono, tcx, &abis, function, root, mode).build()
+            let mut builder = FnBuilder::new(mono, tcx, &abis, function, root, mode);
+            builder.openings = openings.then(Vec::new);
+            builder.build()
         })
         .collect())
 }
@@ -246,6 +250,12 @@ pub(super) struct FnBuilder<'a> {
     allocated: HashMap<NodeId, ArenaTarget>,
     built_in: HashMap<Local, ArenaTarget>,
     mode: Mode,
+    /// [`Body::openings`], where they are asked for.
+    openings: Option<Vec<Opening>>,
+    /// The construct whose arguments are being built.
+    within: Option<NodeId>,
+    /// The arena of each group whose holder is not built yet, by the holder, and its owner (#630).
+    opened: HashMap<NodeId, (Local, ArenaTarget)>,
 }
 
 impl<'a> FnBuilder<'a> {
@@ -291,6 +301,9 @@ impl<'a> FnBuilder<'a> {
             allocated: HashMap::new(),
             built_in: HashMap::new(),
             mode,
+            openings: None,
+            within: None,
+            opened: HashMap::new(),
         }
     }
 
@@ -322,6 +335,9 @@ impl<'a> FnBuilder<'a> {
                 // Typeck guarantees a non-unit function returns on every path.
                 self.terminate(TermKind::Unreachable, span, None);
             }
+        }
+        if !self.opened.is_empty() {
+            return Err(BuildError::Internal(format!("function `{}` left the arena of a group without its holder", function.name)));
         }
         if self.cursors.last().is_some_and(|(n, next)| *next != n.children.len()) {
             return Err(BuildError::Internal(format!("function `{}` left report regions unconsumed", function.name)));
@@ -371,6 +387,7 @@ impl<'a> FnBuilder<'a> {
                     .collect(),
             ),
             env_modes: function.env_modes.clone(),
+            openings: self.openings.unwrap_or_default(),
         })
     }
 
@@ -436,6 +453,22 @@ impl<'a> FnBuilder<'a> {
         self.ensure_open();
         let region = self.cur_region();
         self.blocks[self.cur.0 as usize].stmts.push(Statement { span, node, kind, debug, region });
+    }
+
+    /// An arena is chosen for `node` here (see [`Body::openings`]).
+    pub(super) fn note_opening(&mut self, node: NodeId) {
+        if let Some(openings) = &mut self.openings {
+            openings.push(Opening { node, within: self.within, block: self.cur });
+            count!(plan_openings, 1);
+        }
+    }
+
+    /// Builds the arguments of the construct `node`.
+    pub(super) fn arguments_of<T>(&mut self, node: NodeId, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        let saved = self.within.replace(node);
+        let r = f(self);
+        self.within = saved;
+        r
     }
 
     pub(super) fn terminate(&mut self, kind: TermKind, span: Span, node: Option<NodeId>) {

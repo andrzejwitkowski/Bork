@@ -372,6 +372,16 @@ pub struct CallAbi {
     pub result_sink: bool,
 }
 
+/// The moment an arena is chosen for a construct or for a closure literal with captures: before its arguments (#630). What the
+/// allocation itself is says its `Alloc` or `Closure`. Recorded for the planner only, and read by `plan::together` alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Opening {
+    pub node: NodeId,
+    /// The construct whose argument this one is in.
+    pub within: Option<NodeId>,
+    pub block: BlockId,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Body {
     /// Mono instance name (`id<i32>` or a plain function name).
@@ -386,6 +396,8 @@ pub struct Body {
     pub classes: std::rc::Rc<std::collections::HashMap<String, Vec<TyId>>>,
     /// Per-capture modes of a lifted closure body (empty for ordinary functions; `INV-2.1`, `#558`).
     pub env_modes: Vec<crate::hir::CaptureMode>,
+    /// In the order of the choices; empty unless the program has a closure that captures and the planner builds.
+    pub openings: Vec<Opening>,
 }
 
 impl Body {

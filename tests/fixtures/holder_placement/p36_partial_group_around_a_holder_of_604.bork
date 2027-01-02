@@ -1,0 +1,32 @@
+// stdout: 5\n100\n
+
+// Accepted before. Only `older` moves to its first member: `h` would have to open its arena before that of `older`,
+// across the holder of #604, and its weak reference to `older` would become strong (100 would turn into 15).
+class HL {
+    k: () -> i32
+    r: ArenaRef<HL>
+}
+class N { id: i32 }
+class Box { n: N }
+fun run(): i32 {
+    var kept: ArenaRef<HL> = None
+    var boxed: ArenaRef<Box> = None
+    if (true) {
+        val one = 7
+        val two = 8
+        val g: () -> i32 = move (one) { -> one }
+        val k: () -> i32 = move (two) { -> two }
+        val older: ArenaRef<HL> = HL(move k, None)
+        val n = N(5)
+        val box = Box(n)
+        boxed = box
+        println(if val x = boxed { x.n.id } else { 1 })
+        val h: ArenaRef<HL> = HL(move g, older)
+        kept = h
+    }
+    return if val x = kept { if val m = x.r { x.k() + m.k() } else { 100 } } else { 0 }
+}
+fun main(): i32 {
+    println(run())
+    return 0
+}

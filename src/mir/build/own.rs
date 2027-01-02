@@ -120,6 +120,7 @@ impl<'a> FnBuilder<'a> {
     /// The arena a `Class(..)` / `Enum.V(..)` slot goes into, creating a dynamic one first when the plan says so.
     fn construct_arena(&mut self, e: &HirExpr, values: &[HirExpr], fields: &[HirClassField]) -> ArenaTarget {
         let span = span_of(e);
+        self.note_opening(e.id);
         if self.neutral() {
             return self.sink.clone();
         }
@@ -141,23 +142,69 @@ impl<'a> FnBuilder<'a> {
                     (None, LifetimeDomain::Program) => (sink_or_result, ArenaTarget::Root, false),
                     (None, LifetimeDomain::LexicalScope(_)) => (ArenaTarget::Current, ArenaTarget::Current, true),
                 };
-                let dst = self.new_local(self.unit, LocalKind::Hidden(HiddenKind::DynamicArena), None);
-                self.stmt(StmtKind::ArenaCreateDynamic { dst, parent, scoped }, span, Some(e.id));
-                self.made_with.extend(self.innermost_pushed().map(|r| (dst, r)));
-                self.stmt(StmtKind::RegisterStrongRoot { owner, arena: dst }, span, Some(e.id));
-                self.newest_arena = (!scoped).then_some(dst);
-                ArenaTarget::Fresh(dst.0)
+                ArenaTarget::Fresh(self.open_arena(owner, parent, scoped, span, e.id).0)
             }
         }
+    }
+
+    /// A new dynamic arena, rooted in `owner`.
+    fn open_arena(&mut self, owner: ArenaTarget, parent: ArenaTarget, scoped: bool, span: Span, node: NodeId) -> Local {
+        let dst = self.new_local(self.unit, LocalKind::Hidden(HiddenKind::DynamicArena), None);
+        self.stmt(StmtKind::ArenaCreateDynamic { dst, parent, scoped }, span, Some(node));
+        self.made_with.extend(self.innermost_pushed().map(|r| (dst, r)));
+        self.stmt(StmtKind::RegisterStrongRoot { owner, arena: dst }, span, Some(node));
+        self.newest_arena = (!scoped).then_some(dst);
+        dst
+    }
+
+    /// For a holder or a member of its group (`MemoryPlan::together`): the holder's node and the arena the group is made in,
+    /// opened at whichever of them comes first (#630).
+    pub(super) fn together_arena(&mut self, node: NodeId, span: Span) -> Res<Option<(NodeId, ArenaTarget)>> {
+        if self.neutral() {
+            return Ok(None);
+        }
+        let Some(&holder) = self.mono.memory_plan.together.get(&node) else { return Ok(None) };
+        let owner = if self.abi.result_sink { ArenaTarget::ResultSink } else { self.sink.clone() };
+        let (arena, root) = match self.opened.get(&holder) {
+            Some(opened) => opened.clone(),
+            None => {
+                let arena = self.open_arena(owner.clone(), ArenaTarget::Root, false, span, node);
+                self.opened.insert(holder, (arena, owner.clone()));
+                (arena, owner.clone())
+            }
+        };
+        // The holder's own rule for the owner must give the one the first member gave.
+        if node == holder && owner != root {
+            return Err(BuildError::Internal(format!("the holder of a group at {span:?} is rooted in {owner:?}, its first member in {root:?}")));
+        }
+        Ok(Some((holder, ArenaTarget::Fresh(arena.0))))
     }
 
     pub(super) fn object_construct(&mut self, e: &HirExpr, class_name: &str, fields: &[HirExpr]) -> Res<Operand> {
         let span = span_of(e);
         let class = self.mono.hir.classes.iter().find(|c| c.name == class_name).ok_or_else(|| BuildError::Internal(format!("no class `{class_name}`")))?;
-        let arena = self.construct_arena(e, fields, &class.fields);
+        let sink = self.sink.clone();
+        let together = self.together_arena(e.id, span)?;
+        let arena = match &together {
+            Some((_, arena)) => arena.clone(),
+            None => self.construct_arena(e, fields, &class.fields),
+        };
         self.allocated.insert(e.id, arena.clone());
         self.note_held(fields, &class.fields);
-        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
+        let ops = self.with_sink(arena.clone(), |b| {
+            b.arguments_of(e.id, |b| match together {
+                // What a member is built from, and a closure a holder takes, are made as without the group (#630).
+                Some((holder, _)) => {
+                    let value = |(value, field): (&HirExpr, &HirClassField)| {
+                        let own = holder != e.id || b.tcx.is_callable(field.ty);
+                        if own { b.with_sink(sink.clone(), |b| b.expr(value)) } else { b.expr(value) }
+                    };
+                    fields.iter().zip(&class.fields).map(value).collect()
+                }
+                None => b.exprs(fields),
+            })
+        })?;
+        self.opened.remove(&e.id);
         let dst = self.temp(e.ty);
         let construct = DebugLabel { name: class_name.to_string(), ty: e.ty, span, source: self.function.source, declaration: false, argument: None, owner: None, index: None };
         self.stmt_with(StmtKind::Alloc { dst: Place::local(dst), kind: AllocKind::Object { class: class_name.to_string() }, arena: arena.clone() }, span, Some(e.id), Some(construct));
@@ -175,7 +222,7 @@ impl<'a> FnBuilder<'a> {
         let arena = self.construct_arena(e, fields, &decl.variants[index as usize].fields);
         self.allocated.insert(e.id, arena.clone());
         self.note_held(fields, &decl.variants[index as usize].fields);
-        let ops = self.with_sink(arena.clone(), |b| b.exprs(fields))?;
+        let ops = self.with_sink(arena.clone(), |b| b.arguments_of(e.id, |b| b.exprs(fields)))?;
         let dst = self.temp(e.ty);
         // The label marks a source-level construct: its arena is named for the debug registry.
         let construct = DebugLabel { name: enum_name.to_string(), ty: e.ty, span, source: self.function.source, declaration: false, argument: None, owner: None, index: None };

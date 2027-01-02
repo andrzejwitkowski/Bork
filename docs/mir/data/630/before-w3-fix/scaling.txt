@@ -1,0 +1,39 @@
+independent holders 100: 10535 counted, 100 groups, 411.169µs
+independent holders 1000: 105035 counted, 1000 groups, 1.714015ms
+independent holders 10000: 1050035 counted, 10000 groups, 24.918077ms
+chain of aliases 100: 1540 counted, 1 groups, 30.897µs
+chain of aliases 1000: 14140 counted, 1 groups, 169.664µs
+chain of aliases 10000: 140140 counted, 1 groups, 1.745232ms
+nested closures 100: 3640 counted, 1 groups, 53.579µs
+nested closures 1000: 35140 counted, 1 groups, 487.019µs
+nested closures 10000: 350140 counted, 1 groups, 5.566187ms
+one group per body 100: 10634 counted, 100 groups, 180.473µs
+one group per body 1000: 106034 counted, 1000 groups, 1.77669ms
+one group per body 10000: 1060034 counted, 10000 groups, 35.119712ms
+a holder deep in regions 100: 240 counted, 1 groups, 5.951µs
+a holder deep in regions 1000: 1140 counted, 1 groups, 6.142µs
+a holder deep in regions 10000: 10140 counted, 1 groups, 13.264µs
+holders of one member 100: 2341 counted, 0 groups, 44.251µs
+holders of one member 1000: 23041 counted, 0 groups, 404.327µs
+holders of one member 10000: 230041 counted, 0 groups, 4.812616ms
+each holder shares with the next 100: 6321 counted, 0 groups, 115.744µs
+each holder shares with the next 1000: 63021 counted, 0 groups, 1.069935ms
+each holder shares with the next 10000: 630021 counted, 0 groups, 18.578471ms
+a group refused by its last member 100: 2050 counted, 0 groups, 36.868µs
+a group refused by its last member 1000: 20050 counted, 0 groups, 328.657µs
+a group refused by its last member 10000: 200050 counted, 0 groups, 5.55146ms
+an arena between every member and its holder 100: 13035 counted, 0 groups, 181.746µs
+an arena between every member and its holder 1000: 130035 counted, 0 groups, 1.843804ms
+an arena between every member and its holder 10000: 1300035 counted, 0 groups, 26.444665ms
+holders refused by a read of the field 100: 11735 counted, 0 groups, 164.955µs
+holders refused by a read of the field 1000: 117035 counted, 0 groups, 1.725416ms
+holders refused by a read of the field 10000: 1170035 counted, 0 groups, 26.705807ms
+no closure 100: 0 counted, 0 groups, 301ns
+no closure 1000: 0 counted, 0 groups, 291ns
+no closure 10000: 0 counted, 0 groups, 281ns
+closures and no holder 100: 0 counted, 0 groups, 340ns
+closures and no holder 1000: 0 counted, 0 groups, 340ns
+closures and no holder 10000: 0 counted, 0 groups, 621ns
+wide captures 100: 3605 counted, 1 groups, 54.13µs
+wide captures 1000: 35105 counted, 1 groups, 469.928µs
+wide captures 10000: 350105 counted, 1 groups, 7.075744ms

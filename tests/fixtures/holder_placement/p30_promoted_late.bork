@@ -1,0 +1,16 @@
+// stdout: 7\n
+// The holder is program-lived only after the planner promoted what an unknown `Ref<H>` may name: the group is decided after that.
+class P { v: i32 }
+class H { cb: () -> i32 }
+fun some(): Ref<H> { return H({ -> 1 }) }
+fun run(): i32 {
+    val p = P(7)
+    val g: () -> i32 = move (p) { -> p.v }
+    val r: ArenaRef<H> = H(g)
+    return if val h = r { h.cb() } else { 0 }
+}
+fun main(): i32 {
+    val x = some()
+    println(run())
+    return 0
+}
