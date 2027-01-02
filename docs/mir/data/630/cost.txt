@@ -1,0 +1,8 @@
+input              base ms     A/A       r3        k     k/r3   peak MB base, r3, k
+corpus0            104.996   -0.7%    -3.0%    -2.2%    +0.8%   17, 18, 18  held
+chain4000          254.099   -1.4%    +0.6%    +0.7%    +0.1%   43, 44, 44  held
+self1000           113.176   -1.5%    -0.0%    +0.7%    +0.7%   21, 21, 21  held
+shared41            17.417   -0.0%    +5.5%    +5.4%    -0.2%   22, 22, 22  held (base: reported only)
+shared41-chain       9.162   -0.2%    +5.7%    +5.2%    -0.5%   12, 13, 13  held (base: reported only)
+captures            31.217   +0.4%    +5.3%    +3.4%    -1.8%   11, 11, 11  held (base: reported only)
+cost.py exit 0
