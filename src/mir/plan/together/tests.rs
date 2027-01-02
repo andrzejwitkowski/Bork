@@ -128,6 +128,14 @@ fn a_mention_that_nothing_accounts_for_refuses_the_group() {
         push(b, assign(u, Operand::Copy(t)));
     });
     refused("a second value in the closure field", |b, n| push(b, assign(place(n.h, vec![Proj::Field(0)]), Operand::Copy(Place::local(n.g)))));
+    // A constant closure counts for no consumer, so only the field having its value already says this.
+    refused("a constant closure written over the closure field", |b, n| {
+        let t = new_local(b, n.g, LocalKind::Temp);
+        let constant = Rvalue::Closure { function: "mk$closure0".to_string(), captures: Vec::new(), modes: Vec::new(), owned_refs: Vec::new(), arena: ArenaTarget::Current };
+        push(b, StmtKind::Assign(t.clone(), constant));
+        b.blocks[0].stmts.last_mut().unwrap().node = Some(NodeId::synthetic(1));
+        push(b, assign(place(n.h, vec![Proj::Field(0)]), Operand::Move(t)))
+    });
     // Program 1 has an object in its environment, so the closure field of `H` must not be read (W7).
     refused("the closure field read as a value", |b, n| {
         let t = new_local(b, n.g, LocalKind::Val);

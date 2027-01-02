@@ -94,7 +94,7 @@ MUTATIONS = [
     ("18: the own decision of a member is ignored", PASS, "Some(_) if dynamic == (false, false) && shape.scalar", "Some(_) if shape.scalar", GROUPS),
     ("19a: no W7", PASS, "    if classes.is_empty() {\n        return;", "    if !classes.is_empty() {\n        return;", GROUPS),
     ("19b: W7 looks at one instance of a generic class", PASS,
-     "own.contains(i).then_some(*number)", "(own.contains(i) && !tcx.display(tcx.deref_ty(t)).contains(\"bool\")).then_some(*number)", GROUPS),
+     "own.contains(i).then_some(*number)", "(own.contains(i) && !format!(\"{}\", tcx.display(tcx.deref_ty(t))).contains(\"bool\")).then_some(*number)", GROUPS),
     ("20: W3 without the loop", PASS, "!in_loop[r.region.0 as usize]", "true", GROUPS),
     ("21: the group is decided before unknown values are promoted", PLAN,
      "together: together::together(bodies, tcx, &st) }",
@@ -103,7 +103,7 @@ MUTATIONS = [
     ("22: only the last body analysed keeps its groups", PASS, "        found.push(f);\n", "        found.clear();\n        found.push(f);\n", LINEAR),
     ("23: every holder walks the records again", PASS,
      "let holder = matches!(r.kind, Kind::Holder { .. });\n",
-     "let holder = matches!(r.kind, Kind::Holder { .. });\n        if holder {\n            f.records.iter().for_each(|_| count!(plan_together, 1));\n        }\n", LINEAR),
+     "let holder = matches!(r.kind, Kind::Holder { .. });\n        if holder {\n            for _ in &f.records {\n                count!(plan_together, 1);\n            }\n        }\n", LINEAR),
     # The three points of the review: work inside one instruction, arena order, the forms of an alias.
     ("A: each capture of an environment is searched for among them all", PASS,
      "// A constant closure is no member.\n", "count!(plan_together, records[maker].children.len());\n                        // A constant closure is no member.\n", LINEAR),

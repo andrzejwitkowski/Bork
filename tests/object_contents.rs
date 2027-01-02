@@ -640,6 +640,7 @@ mod holder_groups {
         ("c_w4_enum", &[]),
         ("c_w4_member_with_its_own_arena", &[]),
         ("c_w4_nullable", &[]),
+        ("c_w4_member_promoted_late", &[]),
         ("c_w4_parameter", &[]),
         ("c_w4_reference", &[]),
         ("c_w4_string", &[]),
