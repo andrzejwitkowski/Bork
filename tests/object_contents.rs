@@ -596,6 +596,7 @@ mod holder_groups {
         ("p09_two_closure_fields", &[5]),
         ("p10_five_objects", &[7]),
         ("p11_holder_with_arenaref", &[3]),
+        ("p11_holder_with_concat", &[3]),
         ("p11_holder_with_i32", &[3]),
         ("p11_holder_with_string", &[3]),
         ("p12_handle_in_val", &[3]),
@@ -730,6 +731,16 @@ mod holder_placement {
         assert_eq!(place_of(mk, "Q"), ArenaTarget::ResultSink);
     }
 
+    /// Every other argument of the holder is made for its arena, as without the group.
+    #[test]
+    fn what_else_a_holder_takes_is_made_in_its_arena() {
+        let (mut bodies, _) = built(&fixture("p11_holder_with_concat"));
+        let mk = body(&mut bodies, "mk");
+        let holder = arenas_of(mk, "HF")[0];
+        let concat: Vec<_> = statements(mk).filter_map(|s| match s { StmtKind::Intrinsic { arena, .. } => arena.clone(), _ => None }).collect();
+        assert_eq!(concat, [ArenaTarget::Fresh(holder)]);
+    }
+
     #[test]
     fn a_member_handed_to_its_holder_is_not_copied() {
         for name in ["p05_move_into_holder", "p06_aliases", "p25_scalar_named_move"] {
@@ -750,7 +761,7 @@ mod holder_placement {
             .filter(|n| n.starts_with('p'))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 37, "{names:?}");
+        assert_eq!(names.len(), 38, "{names:?}");
         parallel_map_sorted(&names, 4, |name| {
             let source = fixture(name);
             let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");
