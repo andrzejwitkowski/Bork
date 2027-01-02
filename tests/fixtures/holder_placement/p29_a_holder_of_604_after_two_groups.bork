@@ -1,4 +1,5 @@
 // stdout: 5\n15\n
+
 class P { v: i32 }
 class H { cb: () -> i32 }
 fun noise(x: i32): i32 {
@@ -12,22 +13,26 @@ class Box { n: N }
 fun wrap_two(a: ArenaRef<H>, b: ArenaRef<H>): () -> i32 {
     return move (a, b) { -> (if val x = a { x.cb() } else { 0 }) + (if val y = b { y.cb() } else { 0 }) }
 }
-fun mk(): () -> i32 {
-    val p = P(7)
-    val o = P(8)
-    val g: () -> i32 = move (p) { -> p.v }
-    val k: () -> i32 = move (o) { -> o.v }
-    val a: ArenaRef<H> = H(g)
-    val b: ArenaRef<H> = H(k)
-    val n = N(5)
-    val box = Box(n)
-    val q: ArenaRef<Box> = box
-    println(if val x = q { x.n.id } else { 1 })
-    return wrap_two(a, b)
+fun run(): i32 {
+    var kept: ArenaRef<Box> = None
+    var got = 0
+    if (true) {
+        val p = P(7)
+        val o = P(8)
+        val g: () -> i32 = move (p) { -> p.v }
+        val k: () -> i32 = move (o) { -> o.v }
+        val a: ArenaRef<H> = H(g)
+        val b: ArenaRef<H> = H(k)
+        val n = N(5)
+        val box = Box(n)
+        kept = box
+        println(if val x = kept { x.n.id } else { 1 })
+        val f = wrap_two(a, b)
+        got = f()
+    }
+    return got
 }
 fun main(): i32 {
-    val f = mk()
-    val z = noise(3)
-    println(f())
+    println(run())
     return 0
 }

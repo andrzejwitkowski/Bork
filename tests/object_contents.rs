@@ -629,6 +629,10 @@ mod holder_groups {
         ("p32_constant_closure_by_a_name", &[3]),
         ("p33_named_member_and_scalar_literal", &[4]),
         ("p34_while_condition_without_a_result_sink", &[3]),
+        ("p35_generic_instances_scalar_read_first", &[3, 4]),
+        ("p35_generic_instances_scalar_read_last", &[3, 4]),
+        // Only `older`: the other would have to open its arena before that one.
+        ("p36_partial_group_around_a_holder_of_604", &[2]),
         ("c_w2_call_between", &[]),
         ("c_w2_call_in_an_argument", &[]),
         ("c_w2_calls_in_an_argument_of_the_member", &[]),
@@ -663,6 +667,11 @@ mod holder_groups {
         ("c_w6_reversed_interleave", &[3]),
         ("c_w7_body_hands_on_the_object", &[]),
         ("c_w7_field_read_as_a_value", &[]),
+        ("c_w7_generic_instances_scalar_first", &[]),
+        ("c_w7_generic_instances_scalar_last", &[]),
+        // The holder of `HG<i32>` keeps its group: the other one is refused before W7 and watches nothing.
+        ("c_w7_refused_holder_with_a_call_in_a_member", &[3]),
+        ("c_w7_refused_holder_with_its_own_arena_member", &[3]),
         ("c_w7_read_through_another_instance", &[]),
     ];
 
@@ -750,6 +759,30 @@ mod holder_placement {
         assert_eq!(concat, [ArenaTarget::Fresh(holder)]);
     }
 
+    /// The programs beside #604 run it: its holder is built in the arena of its content, around the groups.
+    #[test]
+    fn the_programs_beside_604_build_its_holder_beside_its_content() {
+        for name in ["p20_beside_604_before", "p20_beside_604_after", "p29_a_holder_of_604_after_two_groups", "p36_partial_group_around_a_holder_of_604"] {
+            let (mut bodies, _) = built(&fixture(name));
+            let run = body(&mut bodies, "run");
+            assert!(matches!(place_of(run, "Box"), ArenaTarget::ObjectArena(_)), "{name}");
+        }
+    }
+
+    /// Only `older` moves (K1): its arena still opens before that of `h`, which stays where it was.
+    #[test]
+    fn a_partial_group_keeps_the_order_of_the_arenas() {
+        let (mut bodies, tcx) = built(&fixture("p36_partial_group_around_a_holder_of_604"));
+        assert_eq!(findings(&bodies, &tcx), Vec::<String>::new());
+        let run = body(&mut bodies, "run");
+        let [older, h] = arenas_of(run, "HL")[..] else { panic!("two holders") };
+        let made: Vec<u32> = statements(run).filter_map(|s| match s { StmtKind::ArenaCreateDynamic { dst, .. } => Some(dst.0), _ => None }).collect();
+        let at = |arena: u32| made.iter().position(|&a| a == arena).expect("the arena is made in `run`");
+        assert!(at(older) < at(h), "{made:?}");
+        // The environment of `older` is in its arena, that of `h` is copied into its arena, as before.
+        assert_eq!(environments(run)[1], ArenaTarget::Fresh(older));
+    }
+
     #[test]
     fn a_member_handed_to_its_holder_is_not_copied() {
         for name in ["p05_move_into_holder", "p06_aliases", "p25_scalar_named_move"] {
@@ -770,7 +803,7 @@ mod holder_placement {
             .filter(|n| n.starts_with('p'))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 43, "{names:?}");
+        assert_eq!(names.len(), 46, "{names:?}");
         parallel_map_sorted(&names, 4, |name| {
             let source = fixture(name);
             let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");

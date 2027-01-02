@@ -27,6 +27,7 @@ GROUPS = contents("the_planner_groups_only_what_the_conditions_allow")
 RUNS = contents("every_program_with_a_group_runs_under_every_collector")
 EVENTS = unit("a_mention_that_nothing_accounts_for_refuses_the_group")
 LINEAR = unit("the_pass_is_linear_also_where_it_refuses")
+INSTANCES = unit("every_instance_of_a_holder_class_is_watched")
 
 MUTATIONS = [
     # The numbers of plan section 12.4.
@@ -50,11 +51,7 @@ MUTATIONS = [
      "let mut ok = !r.bad && opening.is_some_and(|(_, o)| o.block.0 as usize == r.at.0);", GROUPS),
     ("8: the block of an opening is not compared with that of the allocation", PASS,
      "opening.is_some_and(|(_, o)| o.block.0 as usize == r.at.0 && (!holder || o.within.is_none()))",
-     "opening.is_some_and(|(_, o)| !holder || o.within.is_none())", GROUPS,
-     "the members of a group are in the block of the holder's allocation, and `run` refuses a holder whose first opening is "
-     "before the run of openings of one block that ends at its own: so every opening from `first` to the holder is in one block. "
-     "A literal opened after the holder's own opening and in another block than it can only capture what was made before the "
-     "construct, in an earlier block, which the members' blocks refuse; with no such capture `first` is the holder and nothing moves"),
+     "opening.is_some_and(|(_, o)| !holder || o.within.is_none())", GROUPS),
     ("9a: no barrier after a group", PASS, "                barrier = f.records[h].first.0 + 1;\n", "", RUNS),
     ("9b: the barrier after a group is at its first member", PASS,
      "barrier = f.records[h].first.0 + 1;", "barrier = f.records[h].first.0;", GROUPS,
@@ -84,7 +81,7 @@ MUTATIONS = [
     ("15a: a write through another name of the holder is its construct", PASS,
      "                if let (Some(s), Some(callee)) = (source, callee) {\n",
      "                if let Some(&h) = handed_on(from).and_then(|s| f.holders.get(&s.local)) {\n                    f.holders.insert(to.local, h);\n                }\n                if let (Some(s), Some(callee)) = (source, callee) {\n",
-     GROUPS, "the construct fills every closure field first, so any later write of one is a second write of it (15b)"),
+     EVENTS),
     ("15b: a closure field may be filled twice", PASS, "if !filled.insert(field) {", "if !(filled.insert(field) || true) {", EVENTS),
     ("16: a value behind a dereference is read as a scalar", PASS,
      "scan(events, |p| if p.is_deref_only() { named(p.local) } else { None }, named, &mut pending, &mut |r| spoiled.push(r));",
@@ -95,12 +92,16 @@ MUTATIONS = [
      "!local(c).is_some_and(|t| tcx.is_trivially_copy(t) || tcx.is_managed_ref(t))", GROUPS),
     ("17c: an object with text is a member", PASS, "fields.iter().all(|t| tcx.is_trivially_copy(*t))",
      "fields.iter().all(|t| tcx.is_trivially_copy(*t) || tcx.is_string(*t))", GROUPS),
-    ("18: the own decision of a member is ignored", PASS, "Some(_) if dynamic == (false, false) && shape.scalar", "Some(_) if shape.scalar", GROUPS,
-     "what is program-lived is dynamic (`mark_program_quiet` marks both), and the opening of a dynamic node that is no "
-     "holder raises the barrier past itself (W6), so no holder whose first opening is at or before it is accepted"),
+    ("18: the own decision of a member is ignored", PASS, "Some(_) if dynamic == (false, false) && shape.scalar", "Some(_) if shape.scalar", GROUPS),
     ("19a: no W7", PASS, "    if classes.is_empty() {\n        return;", "    if !classes.is_empty() {\n        return;", GROUPS),
     ("19b: W7 looks at one instance of a generic class", PASS,
-     "own.contains(i).then_some(*number)", "(own.contains(i) && !format!(\"{}\", tcx.display(tcx.deref_ty(t))).contains(\"bool\")).then_some(*number)", GROUPS),
+     "closure.then_some(*number)", "(closure && !format!(\"{}\", tcx.display(tcx.deref_ty(t))).contains(\"bool\")).then_some(*number)", GROUPS),
+    ("W7: an instance overwrites what another of its class has", PASS,
+     "classes.entry(*def).or_default().extend(&shapes[class].closures);", "classes.insert(*def, shapes[class].closures.clone());", INSTANCES),
+    ("W7: only the first instance of a class is added", PASS, "if added.insert(class) {", "if !classes.contains_key(def) {", INSTANCES),
+    ("W7: a scalar of another instance is read as a closure", PASS,
+     "let closure = own.contains(i) && typed(body, tcx, p.local, &p.proj).is_none_or(|f| tcx.is_callable(tcx.base(f)));",
+     "let closure = own.contains(i);", INSTANCES),
     ("20: W3 without the loop", PASS, "!in_loop[r.region.0 as usize]", "true", GROUPS),
     ("20b: W3 takes the regions to say what repeats", PASS, " && !repeats[r.at.0]", "", GROUPS),
     ("W7: a call in a closure body takes a whole mention twice", PASS, "if !c.is_deref_only() => cancel(&mut pending, c),", "=> cancel(&mut pending, c),",
@@ -119,7 +120,7 @@ MUTATIONS = [
     ("C1: a reborrow hands on a value", PASS,
      "Some(Src::Op(Operand::Copy(p) | Operand::Move(p))) if p.is_bare() => Some(p),", "Some(Src::Op(Operand::Copy(p) | Operand::Move(p) | Operand::Reborrow(p))) if p.is_bare() => Some(p),", EVENTS),
     ("C2: any write of a value makes another name", PASS, "(WriteKind::Assign, _) => {", "(WriteKind::Assign | WriteKind::Move, _) => {", EVENTS,
-     "a `Move` statement is accepted by the first walk only: the second takes the mention for a hand-on only under `Assign`, and refuses it"),
+     "a `Move` statement names its source as a place (`Src::Place`), which `handed_on` does not take, so the arm finds nothing to name"),
     ("C3: a second consumer of one member is allowed", PASS, "member.consumers == 1 &&", "member.consumers >= 1 &&", GROUPS),
 ]
 

@@ -406,7 +406,9 @@ fn judge(f: &mut Found<'_>, tcx: &TyCtx, shapes: &HashMap<&str, Shape>) {
 /// it goes. Refuses the holders whose closure field is read as a value anywhere in the program, by the definition of the class,
 /// and those with a closure body that hands on what it captured.
 fn leaks<'a>(bodies: &'a [Body], tcx: &TyCtx, st: &State, found: &mut [Found<'a>], shapes: &HashMap<&str, Shape>) {
-    let mut classes: HashMap<DefId, &HashSet<u32>> = HashMap::new();
+    // By the definition of the class, so what any grouped instance of it has as a closure field; each instance is added once.
+    let mut classes: HashMap<DefId, HashSet<u32>> = HashMap::new();
+    let mut added: HashSet<&str> = HashSet::new();
     // For a closure body of a group: each parameter that took a member, whether that is a closure, and the holder.
     let mut watched: HashMap<usize, Vec<(Local, bool, (usize, usize))>> = HashMap::new();
     let mut refused: Vec<(usize, usize)> = Vec::new();
@@ -416,7 +418,10 @@ fn leaks<'a>(bodies: &'a [Body], tcx: &TyCtx, st: &State, found: &mut [Found<'a>
             if !(r.ok && r.has_object) {
                 continue;
             }
-            classes.insert(*def, &shapes[class].closures);
+            if added.insert(class) {
+                count!(plan_together, shapes[class].closures.len());
+                classes.entry(*def).or_default().extend(&shapes[class].closures);
+            }
             let mut work = r.children.clone();
             while let Some(m) = work.pop() {
                 count!(plan_together, 1);
@@ -441,7 +446,7 @@ fn leaks<'a>(bodies: &'a [Body], tcx: &TyCtx, st: &State, found: &mut [Found<'a>
     let order: Vec<DefId> = classes.keys().copied().collect();
     let closure_fields = ClosureFields {
         any: classes.values().flat_map(|c| c.iter().copied()).collect(),
-        of: order.iter().enumerate().map(|(i, d)| (*d, (i, classes[d]))).collect(),
+        of: order.iter().enumerate().map(|(i, d)| (*d, (i, &classes[d]))).collect(),
     };
     // By the number of each class; the last one stands for a place of no known type, and so for every class.
     let mut leaked = vec![false; order.len() + 1];
@@ -481,7 +486,9 @@ fn leaked_by<'a>(body: &'a Body, tcx: &TyCtx, closure_fields: &ClosureFields<'_>
         match typed(body, tcx, p.local, base) {
             Some(t) => {
                 let (number, own) = closure_fields.of.get(&tcx.class_def(tcx.deref_ty(t))?)?;
-                own.contains(i).then_some(*number)
+                // Another instance of the class may hold a scalar at this index, which is no read of a closure.
+                let closure = own.contains(i) && typed(body, tcx, p.local, &p.proj).is_none_or(|f| tcx.is_callable(tcx.base(f)));
+                closure.then_some(*number)
             }
             None => Some(first_param - 1),
         }

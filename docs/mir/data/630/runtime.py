@@ -44,6 +44,15 @@ def scalar(wrapped):
             f"    val r: ArenaRef<H> = H({value})\n    return wrap_r(r)\n}}\n")
 
 
+def value(blocks):
+    """What one call of `mk(blocks)` gives: the sum of its objects."""
+    return sum(range(1, blocks - 1))
+
+
+def printed(calls, each):
+    return f"{calls * each}\n"
+
+
 def loop(body, calls):
     return (HEAD + body + "fun main(): i32 {\n    var i = 0\n    var s = 0\n"
             f"    while (i < {calls}) {{\n        val f = mk()\n        s = s + f()\n        i = i + 1\n    }}\n    println(s)\n    return 0\n}}\n")
@@ -57,8 +66,8 @@ def build(compiler, source, name, debug=False):
     return exe
 
 
-def run(exe, **variables):
-    """(stdout, stderr, peak RSS in KiB, seconds)."""
+def run(exe, expect, **variables):
+    """(stdout, stderr, peak RSS in KiB, seconds). The output has to be `expect`, checked after the clock stops."""
     e = {k: v for k, v in env.items() if not k.startswith(("BORK_ARENA", "BORK_LEASE", "BORK_ADAPTIVE"))}
     with open(out / "stdout", "w+") as o, open(out / "stderr", "w+") as err:
         start = time.perf_counter()
@@ -69,6 +78,7 @@ def run(exe, **variables):
         o.seek(0), err.seek(0)
         stdout, stderr = o.read(), err.read()
     assert p.returncode == 0, f"{exe}: {p.returncode}\n{stderr}"
+    assert stdout == expect, f"{exe}: printed {stdout!r}, expected {expect!r}"
     return stdout, stderr, usage.ru_maxrss, seconds
 
 
@@ -85,11 +95,11 @@ def row(*values):
 
 
 # R1: dynamic arenas, allocated bytes and leases of 1000 calls.
-for name, source in [("3", mk(3)), ("7", mk(7)), ("p25", scalar(False)), ("p26", scalar(True))]:
+for name, source, each in [("3", mk(3), value(3)), ("7", mk(7), value(7)), ("p25", scalar(False), 7), ("p26", scalar(True), 7)]:
     seen = {}
     for version, compiler in (("ref", ref), ("head", head)):
-        _, stats, _, _ = run(build(compiler, loop(source, 1000), f"r1-{name}-{version}"), BORK_ARENA_STATS="1")
-        _, audit, _, _ = run(build(compiler, loop(source, 1000), f"r1g-{name}-{version}", debug=True), BORK_LEASE_AUDIT="1")
+        _, stats, _, _ = run(build(compiler, loop(source, 1000), f"r1-{name}-{version}"), printed(1000, each), BORK_ARENA_STATS="1")
+        _, audit, _, _ = run(build(compiler, loop(source, 1000), f"r1g-{name}-{version}", debug=True), printed(1000, each), BORK_LEASE_AUDIT="1")
         s, a = fields(stats), fields(audit)
         seen[version] = {"arenas": s["dynamic_small"] + "+" + s["dynamic_paged"], "allocated_bytes": int(s["allocated_bytes"]),
                          **{k: a[k] for k in ("ordered_leases", "external_leases", "hidden_backward_leases", "outstanding")}}
@@ -115,7 +125,7 @@ for blocks in (3, 7):
     for i in range(9):
         order = list(exes) if i % 2 == 0 else list(exes)[::-1]
         for v in order:
-            times[v].append(run(exes[v])[3])
+            times[v].append(run(exes[v], printed(CALLS, value(blocks)))[3])
             row("R2", blocks, v, i, f"{times[v][-1]:.4f}")
     m = {v: statistics.median(t) for v, t in times.items()}
     noise, change = 100 * (m["again"] / m["ref"] - 1), 100 * (m["head"] / m["ref"] - 1)
@@ -133,8 +143,8 @@ for blocks in (3, 4, 5, 7):
         rss = {}
         for version, compiler in (("ref", ref), ("head", head)):
             exe = build(compiler, loop(mk(blocks), calls), f"r3-{blocks}-{calls}-{version}")
-            _, stats, _, _ = run(exe, BORK_ARENA_STATS="1")
-            rss[version] = statistics.median(run(exe)[2] for _ in range(3))
+            _, stats, _, _ = run(exe, printed(calls, value(blocks)), BORK_ARENA_STATS="1")
+            rss[version] = statistics.median(run(exe, printed(calls, value(blocks)))[2] for _ in range(3))
             s = fields(stats)
             if version == "head":
                 seen[calls] = tuple(s[k] for k in KEYS)
@@ -147,7 +157,7 @@ for blocks in (3, 4, 5, 7):
 # R4: the arena lives while the closure does and goes with its region.
 for blocks in (3, 7):
     source = HEAD + mk(blocks) + "fun main(): i32 {\n    if (true) {\n        val f = mk()\n        println(1001)\n        println(f())\n    }\n    println(1002)\n    return 0\n}\n"
-    _, stderr, _, _ = run(build(head, source, f"r4-{blocks}"), BORK_ARENA_SNAPSHOT_ON="1001,1002")
+    _, stderr, _, _ = run(build(head, source, f"r4-{blocks}"), f"1001\n{value(blocks)}\n1002\n", BORK_ARENA_SNAPSHOT_ON="1001,1002")
     live = {m: n for m, n in re.findall(r"marker=(\d+) .*?live_dynamic_arenas=(\d+)", stderr)}
     row("R4", blocks, f"alive={live.get('1001')}", f"after={live.get('1002')}")
     if live != {"1001": "1", "1002": "0"}:

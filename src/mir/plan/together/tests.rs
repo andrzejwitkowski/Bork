@@ -139,6 +139,19 @@ fn a_mention_that_nothing_accounts_for_refuses_the_group() {
         b.blocks[0].stmts.last_mut().unwrap().node = Some(NodeId::synthetic(1));
         push(b, assign(place(n.h, vec![Proj::Field(0)]), Operand::Move(t)))
     });
+    // Only the construct may fill a closure field for the group; a later write, also under another name, is no construct.
+    assert_eq!(
+        grouped(|b, n| {
+            let (h, t) = (new_local(b, n.h, LocalKind::Val), new_local(b, n.g, LocalKind::Temp));
+            push(b, assign(h.clone(), Operand::Copy(Place::local(n.h))));
+            let constant = Rvalue::Closure { function: "mk$closure0".to_string(), captures: Vec::new(), modes: Vec::new(), owned_refs: Vec::new(), arena: ArenaTarget::Current };
+            push(b, StmtKind::Assign(t.clone(), constant));
+            b.blocks[0].stmts.last_mut().unwrap().node = Some(NodeId::synthetic(1));
+            push(b, assign(place(h.local, vec![Proj::Field(0)]), Operand::Move(t)))
+        }),
+        3,
+        "a constant closure stored after the construct, through an alias"
+    );
     // Program 1 has an object in its environment, so the closure field of `H` must not be read (W7).
     refused("the closure field read as a value", |b, n| {
         let t = new_local(b, n.g, LocalKind::Val);
@@ -166,6 +179,56 @@ fn a_captured_closure_handed_on_by_its_body_refuses_the_group() {
     let (callee, args) = call.expect("`mk$closure1` calls its capture");
     args.push(Operand::Copy(callee));
     assert_eq!(together(&bodies, &tcx, &st).len(), 0);
+}
+
+/// W7 is by the definition of the class: the fields of every grouped instance count, in whatever order the bodies come, and a
+/// scalar that another instance has at the same index does not.
+#[test]
+fn every_instance_of_a_holder_class_is_watched() {
+    const CLASSES: &str = "class P { v: i32 }\nclass HG<T> {\n cb: () -> i32\n x: T\n}\n\
+        fun wrap_c(r: ArenaRef<HG<() -> i32>>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\n\
+        fun wrap_i(r: ArenaRef<HG<i32>>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }\n\
+        fun main(): i32 { return one() + two() }\n";
+    let program = |in_one: &str, in_two: &str| {
+        format!(
+            "{CLASSES}fun one(): i32 {{\n val p = P(1)\n val g: () -> i32 = move (p) {{ -> p.v }}\n val k: () -> i32 = {{ -> 2 }}\n val a = HG(g, k)\n val r: ArenaRef<HG<() -> i32>> = a\n{in_one} val f = wrap_c(r)\n return f()\n}}\n\
+             fun two(): i32 {{\n val s = P(3)\n val m: () -> i32 = move (s) {{ -> s.v }}\n val b = HG(m, 1)\n val r: ArenaRef<HG<i32>> = b\n{in_two} val f = wrap_i(r)\n return f()\n}}\n"
+        )
+    };
+    let both_ways = |source: &str| {
+        let (mut bodies, tcx, _) = program_of(source);
+        let (st, _) = settle(&bodies, &tcx);
+        let forward = together(&bodies, &tcx, &st);
+        bodies.reverse();
+        let (st, _) = settle(&bodies, &tcx);
+        assert_eq!(together(&bodies, &tcx, &st), forward, "the order of the bodies");
+        forward.len()
+    };
+    assert_eq!(both_ways(&program("", "")), 6, "both holders");
+    assert_eq!(both_ways(&program(" val t = a.x\n println(t())\n", "")), 0, "the closure field of one instance read as a value");
+    assert_eq!(both_ways(&program("", " println(b.x)\n")), 6, "a scalar where the other instance holds a closure");
+}
+
+/// A closure body belongs to one literal of one instance, which W7 relies on when it watches the parameters of a body.
+#[test]
+fn every_lifted_body_is_made_by_one_literal() {
+    let (bodies, _, _) = program_of(
+        "class P { v: i32 }\nfun take(p: P): i32 { return p.v }\n\
+         fun mk<T>(t: T): i32 {\n val p = P(7)\n val g: () -> i32 = move (p) { -> take(p) }\n val k: () -> i32 = { -> 1 }\n return g() + k()\n}\n\
+         fun main(): i32 { return mk(1) + mk(true) }\n",
+    );
+    let mut made: Vec<&str> = bodies
+        .iter()
+        .flat_map(|b| b.blocks.iter().flat_map(|k| &k.stmts))
+        .filter_map(|s| match &s.kind {
+            StmtKind::Assign(_, Rvalue::Closure { function, .. }) => Some(function.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(made.len(), 4, "two literals in each of two instances: {made:?}");
+    made.sort_unstable();
+    made.dedup();
+    assert_eq!(made.len(), 4, "{made:?}");
 }
 
 #[test]
@@ -266,11 +329,16 @@ impl Shaped {
 
     /// `H(value)`.
     fn holder(&mut self, value: Local) -> Local {
+        self.holder_of("H", value)
+    }
+
+    /// The same of `class`, an instance of `H`.
+    fn holder_of(&mut self, class: &str, value: Local) -> Local {
         let node = self.open(None);
         self.st.dynamic.insert(node);
         self.st.program.insert(node);
         let temp = self.local(self.holder_ty, LocalKind::Temp);
-        self.stmt(Some(node), StmtKind::Alloc { dst: Place::local(temp), kind: AllocKind::Object { class: "H".to_string() }, arena: ArenaTarget::Current });
+        self.stmt(Some(node), StmtKind::Alloc { dst: Place::local(temp), kind: AllocKind::Object { class: class.to_string() }, arena: ArenaTarget::Current });
         self.stmt(None, assign(place(temp, vec![Proj::Field(0)]), Operand::Copy(Place::local(value))));
         self.alias(temp, self.holder_ty)
     }
@@ -398,6 +466,17 @@ fn shaped(shape: &str, n: usize) -> (Shaped, usize) {
             });
             0
         }
+        "instances of one class" => {
+            (0..n).for_each(|i| {
+                let class = format!("H{i}");
+                let fields = vec![s.closure_ty];
+                std::rc::Rc::make_mut(&mut s.body().classes).insert(class.clone(), fields);
+                let p = s.object();
+                let g = s.closure(&[p]);
+                s.holder_of(&class, g);
+            });
+            n
+        }
         "a long cycle after the holder" => {
             s.group();
             let term = |to: usize| Some(Terminator { span: Default::default(), node: None, kind: TermKind::Goto(BlockId(to as u32)), region: RegionId(0) });
@@ -433,6 +512,7 @@ fn the_pass_is_linear_also_where_it_refuses() {
         "no closure",
         "closures and no holder",
         "a long cycle after the holder",
+        "instances of one class",
         "wide captures",
     ] {
         let mut smaller: Option<usize> = None;
