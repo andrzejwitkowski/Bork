@@ -1,0 +1,12 @@
+# programs written inside Rust tests whose executable MIR changes with #630 (plan section 12.3), found by logging every non-empty group
+# over all test crates but programs and pgo_qualification (their files are in the corpus); the log was temporary code in together().
+# outside the tests of #630 itself and the fixtures:
+22 distinct hits outside object_contents and fixture sources
+qual_fnmut_arena_ref ["main"] 2 x2
+qual_fnmut_generic ["main"] 2 x2
+qual_fnmut_parameter ["main"] 2 x2
+qual_fnmut_ref ["main"] 2 x2
+tmp/r3_arenaref_holder/main.bork ["mk"] 3 x1
+tmp/r3_arenaref_holder_if_assign_uaf/main.bork ["mk"] 3 x1
+# qual_fnmut_*: tests/closure_captures.rs, Q(f) of a named closure over a scalar: the shape of programs 25/26 (one copy of the environment less).
+# r3_arenaref_holder*: tests/build.rs, refused before.

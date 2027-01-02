@@ -18,6 +18,12 @@ Heavy commands run as `scripts/guarded.sh timeout N ..` (measurements: `scripts/
 | `runtime.py`, `runtime.tsv`, `runtime.txt` | R1–R4 against `7872b524`, the last version that built these programs (`crates/` is the same) | `runtime.py REF_BORK HEAD_BORK OUT` |
 | `builds.txt` | SHA of every binary measured | `sha256sum` |
 
+| `embedded-groups.txt` | which programs inside Rust tests get a group | temporary log, see the file |
+| `e0.sh`, `bench-build.sh`, `bench.sh` | the jobs behind `e0.txt` and the measurements | see their headers |
+
+`before-w3-fix/` holds the results of the head before the fix of W3 (a `while` condition under a result arena) and of W7; the files here
+are those of the head after it.
+
 R0 (a program without a group costs nothing): the executable MIR is identical to the base's for every file outside
 `tests/fixtures/holder_placement` (`corpus-*.tsv.gz`).
 
