@@ -1,3 +1,4 @@
+# Made at e7cdf13c, before the fix of W7 across generic instances; not run again.
 # programs written inside Rust tests whose executable MIR changes with #630 (plan section 12.3), found by logging every non-empty group
 # over all test crates but programs and pgo_qualification (their files are in the corpus); the log was temporary code in together().
 # outside the tests of #630 itself and the fixtures:

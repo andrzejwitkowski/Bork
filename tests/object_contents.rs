@@ -633,6 +633,8 @@ mod holder_groups {
         ("p35_generic_instances_scalar_read_last", &[3, 4]),
         // Only `older`: the other would have to open its arena before that one.
         ("p36_partial_group_around_a_holder_of_604", &[2]),
+        ("p37_environment_only_group_read_as_a_value", &[3]),
+        ("p38_constant_closure_stored_after_construction", &[3]),
         ("c_w2_call_between", &[]),
         ("c_w2_call_in_an_argument", &[]),
         ("c_w2_calls_in_an_argument_of_the_member", &[]),
@@ -803,7 +805,7 @@ mod holder_placement {
             .filter(|n| n.starts_with('p'))
             .collect();
         names.sort();
-        assert_eq!(names.len(), 46, "{names:?}");
+        assert_eq!(names.len(), 48, "{names:?}");
         parallel_map_sorted(&names, 4, |name| {
             let source = fixture(name);
             let expected = source.lines().find_map(|l| l.strip_prefix("// stdout: ")).expect("a stdout directive").replace("\\n", "\n");

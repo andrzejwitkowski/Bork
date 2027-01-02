@@ -23,20 +23,28 @@ Heavy commands run as `scripts/guarded.sh timeout N ..` (measurements: `scripts/
 | `e0.sh`, `bench-build.sh`, `bench.sh` | the jobs behind `e0.txt` and the measurements | see their headers |
 
 `before-w3-fix/` holds the results of the head before the fix of W3 (a `while` condition under a result arena); `before-w7-fix/`
-those of `b788f462`, before the fix of W7 across generic instances. The files here are those of the head after both; each names it.
+those of `b788f462`, before the fix of W7 across generic instances.
 
 ## Decisions against plan V3
 
-Accepted by the maintainer after the review of `b788f462`. They are no leave to recover further shapes.
+**Accepted** by the maintainer after the review of `b788f462`; no leave to recover further shapes.
 
 1. **W3 also asks the CFG.** A `while` condition is lowered outside the region of its loop, so under a result arena a holder whose
    block is on a CFG cycle gets no group, whatever its region says.
 2. **Programs beyond the 26 positions of section 12.1**, by the same conditions W1–W7 and with no exception: `p11_holder_with_concat`,
    `p27`, `p29`, `p30`, `p31`–`p33`, `p34`. The base refuses each.
-3. **Partial groups.** Section 12.2 lists the reversed interleave as "no group"; the algorithm of section 8 groups the holder built
-   first and leaves the other, and so does a holder of #604 between two holders. The arenas keep their order: a group opens early only
-   across nothing that opens a foreign dynamic arena. Refused programs stay refused (`c_w6_*`); the accepted ones keep their output
-   (`p28`, `p36`), where an arena moved past another would turn a weak reference strong (`100` into `15`).
+
+**Verified, awaiting confirmation: partial groups.** Section 12.2 lists the reversed interleave as "no group"; the algorithm of
+section 8 groups the holder built first and leaves the other, and so does a holder of #604 between two holders. The arenas keep their
+order: a group opens early only across nothing that opens a foreign dynamic arena. Refused programs stay refused (`c_w6_*`); the
+accepted ones keep their output (`p28`, `p36`), where an arena moved past another would turn a weak reference strong (`100` into `15`).
+
+**Open for decision**: accepted by the head, refused by the base, not on the list.
+
+* `p35_generic_instances_scalar_read_{first,last}`: two generic instances, a scalar read through one. `b788f462` accepted one of the
+  two orders. Without the callable check of the W7 correction, that read would refuse every group of the class again.
+* `p37`: `h.cb` read as a value where the group holds no object, and the copy escapes. V3 has W7 only for groups with an object.
+* `p38`: a constant closure stored over `h.cb` after the construct.
 
 Two corrections of the implementation, within the contract of V3:
 
@@ -45,9 +53,11 @@ Two corrections of the implementation, within the contract of V3:
   `p35_*`): in one order of two constructs a program took a hidden backward lease.
 * The programs beside #604 (`p20`, `p29`, `c_w6_a_holder_of_604_*`) had a result arena, where #604 moves nothing; they now run it.
 
-**Not decided:** `p35_generic_instances_scalar_read_{first,last}` are accepted by the head and refused by the base, and are not in the
-list above. They show that the W7 correction does not over-refuse: `b788f462` accepted one of the two orders. Without the
-callable check of that correction, a scalar read through one instance would refuse every group of the class again.
+## What was measured against what
+
+The results are those of the code of `b93016d3`. Later commits change only tests and `docs/` (`git diff --stat b93016d3 HEAD -- src
+crates Cargo.toml Cargo.lock build.rs` is empty), so `p37` and `p38`, added after, are not in `corpus-head.tsv.gz`. The one file made
+earlier is `embedded-groups.txt`, which says when.
 
 ## R2 is not passed on this head
 

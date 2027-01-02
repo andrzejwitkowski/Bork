@@ -1,0 +1,32 @@
+// stdout: 7\n
+// No object in the group, so reading `a.cb` as a value is allowed (W7 is for environments with objects): the copy escapes.
+class P { v: i32 }
+class H { cb: () -> i32 }
+fun noise(x: i32): i32 {
+    val p = P(x)
+    val q = P(x + 1)
+    return p.v + q.v
+}
+fun wrap_r(r: ArenaRef<H>): () -> i32 { return move (r) { -> if val h = r { h.cb() } else { 0 } } }
+fun mk(): () -> i32 {
+    val k = 7
+    val g0: () -> i32 = move (k) { -> k }
+    val g: () -> i32 = move (g0) { -> g0() }
+    val a = H(g)
+    val ra: ArenaRef<H> = a
+    val t = a.cb
+    val b = H(move t)
+    val rb: ArenaRef<H> = b
+    val unused = wrap_r(ra)
+    return wrap_r(rb)
+}
+fun main(): i32 {
+    var f: () -> i32 = { -> 0 }
+    if (true) {
+        val tmp = mk()
+        f = move tmp
+    }
+    val z = noise(3)
+    println(f())
+    return 0
+}
